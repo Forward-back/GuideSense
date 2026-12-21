@@ -1,0 +1,7 @@
+{
+  "name": "guidesense",
+  "version": "0.0.0",
+  "private": true,
+  "description": "面向知识型讲解者的 Windows 桌面实时演示增强工具：提升鼠标感知力，并支持锚定在展示内容上的实时标注。",
+  "license": "MIT"
+}

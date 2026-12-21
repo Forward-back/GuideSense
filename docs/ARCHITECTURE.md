@@ -1,0 +1,545 @@
+# GuideSense 架构设计（ARCHITECTURE）
+
+| 项目 | 内容 |
+| --- | --- |
+| 文档版本 | v0.1（初稿） |
+| 日期 | 2026-12-21 |
+| 状态 | 初稿。基于需求对齐结论编写，**尚未经过实现或技术 spike 验证** |
+| 关联文档 | `docs/PRD.md`、`docs/ROADMAP.md`、`docs/decisions/ADR-0001` ~ `ADR-0004` |
+
+---
+
+## 1. 状态与原则
+
+本文档描述 GuideSense MVP v0.1 的目标架构。所有涉及 Windows 系统 API 可用性、窗口行为、时序与性能的结论都必须在实现前通过技术 spike（第 15 节，对应 `docs/ROADMAP.md` 阶段 0）验证。**若 spike 结果与本文冲突，以 spike 实测结论为准，并同步修订本文与相关 ADR。**
+
+架构遵循以下原则：
+
+1. **实时优先，视觉克制**：热点路径（输入 → 状态 → 合成 → 呈现）尽量短；动画平滑但不抢镜。
+2. **热路径与控制面分离**：Electron 负责“产品与界面”，Rust sidecar 负责“实时感知与合成”，两者通过本机命名管道解耦。
+3. **不阻塞投屏，失败可降级**：任何缩放/捕获能力失败都不影响投屏与标注基本流程，自动降级并告知原因。
+4. **本地优先，最小权限**：离线、无网络、无需管理员；屏幕内容只存在于内存与 GPU。
+5. **独立实现，许可清洁**：MIT 项目；只借鉴公开思路，不复制 Recordly 或任何 AGPL 代码。
+6. **单一真相源**：sidecar 拥有系统级状态（钩子、捕获、舞台、特效、放大镜、锚点模板与跟踪结果）；Electron 主进程拥有产品状态（设置、标注对象模型、撤销栈、会话）。
+7. **可移植边界**：界面层（Electron）保持可移植；捕获、跟踪、缩放先做 Windows。
+
+## 2. 总体架构
+
+```mermaid
+flowchart TB
+  subgraph CP["Electron 控制面（TypeScript + React）"]
+    Main["main 主进程<br/>生命周期 / 托盘 / 窗口 / 设置 / 标注模型 / 会话编排"]
+    Preload["preload<br/>类型化 contextBridge"]
+    Overlay["renderer/overlay<br/>标注覆盖层：绘制 / 交互 / IME"]
+    Toolbar["renderer/toolbar<br/>浮动工具条"]
+    Settings["renderer/settings<br/>设置窗口"]
+    Main --- Preload
+    Preload --- Overlay
+    Preload --- Toolbar
+    Preload --- Settings
+  end
+
+  subgraph HP["Rust sidecar（单进程，热路径）"]
+    IpcS["IPC 服务端"]
+    Hooks["全局输入钩子<br/>键盘 / 鼠标 / 滚轮"]
+    ZoomSM["点击缩放状态机<br/>ENGAGE → FOLLOW → RELEASE"]
+    Cap["屏幕捕获<br/>舞台捕获 + 跟踪捕获源"]
+    Track["视觉跟踪<br/>锚点模板匹配"]
+    Comp["D3D11 合成<br/>舞台窗口 + 光标特效层"]
+    Mag["局部放大镜<br/>WC_MAGNIFIER"]
+    Hooks --> ZoomSM
+    Hooks --> IpcS
+    ZoomSM --> Comp
+    Cap --> Comp
+    Cap --> Track
+    Track --> IpcS
+    Comp --> IpcS
+  end
+
+  subgraph OS["Windows 与外部"]
+    WGC["Windows.Graphics.Capture"]
+    DComp["D3D11 / DirectComposition / DWM"]
+    MagAPI["Magnification API"]
+    Foreground["前台窗口内容"]
+    Desktop["真实桌面"]
+    Share["投屏 / 会议软件共享整个屏幕"]
+    Audience["现场观众 / 会议远端"]
+  end
+
+  Main <-->|"本机命名管道 IPC（目标 ≤5ms）"| IpcS
+  User["讲解者（鼠标 / 键盘）"] --> Hooks
+  User --> Overlay
+  Cap --> WGC
+  WGC --> Foreground
+  WGC --> Desktop
+  Comp --> DComp
+  DComp --> Desktop
+  Mag --> MagAPI
+  MagAPI --> Desktop
+  Desktop --> Share
+  Share --> Audience
+```
+
+核心数据流：
+
+- **输入**：讲解者的键盘/鼠标事件由 sidecar 的全局输入钩子采集（sidecar 同时处理快捷键与临时穿透键）；绘制手势由 Electron 标注覆盖层采集。
+- **感知**：sidecar 通过 Windows.Graphics.Capture 捕获演示屏画面（用于舞台镜像）与前台窗口内容（用于锚点跟踪）。
+- **呈现**：sidecar 用 D3D11 把缩放后的镜像合成到置顶点击穿透的舞台窗口，并绘制光标特效；Electron 标注覆盖层按 sidecar 给出的视图变换与锚点结果绘制标注。
+- **输出**：所有窗口叠在真实桌面之上，投屏或会议共享“整个屏幕”即可看到。
+
+## 3. 控制面与热路径的职责边界
+
+### 3.1 Electron 控制面
+
+| 模块 | 职责 | 明确不做 |
+| --- | --- | --- |
+| `main`（主进程） | 应用生命周期、单实例、托盘与菜单、窗口创建与 Z 序协调、设置读写（本地 JSON）、标注对象模型与撤销/重做栈、展示会话编排、i18n 资源、启动与监控 sidecar、main ↔ sidecar 的 IPC 路由、演示屏选择 | 不安装全局输入钩子；不捕获屏幕；不做 D3D 合成；不直接操作 `WC_MAGNIFIER` |
+| `preload` | 通过 `contextBridge` 暴露最小化、类型化的 API；`contextIsolation: true`、`nodeIntegration: false` | 不含业务逻辑；不暴露任意 `ipcRenderer` |
+| `renderer/overlay` | 标注覆盖层的绘制与交互：6 种标注的矢量渲染、内联文字输入与中文 IME、按视图变换对齐、标注态/临时穿透态的鼠标模式切换 | 不采集全局输入；不直接与 sidecar 通信（经 main 转发） |
+| `renderer/toolbar` | 浮动工具条：工具选择、配色/线宽、撤销/重做/清空/隐藏、缩放与特效开关、暂停/复位、状态与降级提示 | 不持有权威状态；操作以命令形式发往 main |
+| `renderer/settings` | 设置窗口表单、校验、快捷键录入与冲突提示、诊断信息展示 | 不直接读写配置文件（经 main） |
+| `shared` | 共享 TypeScript 类型、IPC 消息定义、默认参数常量、颜色与线宽常量、文案键 | 无运行时副作用；不依赖 Electron/Node API |
+
+**标注模型归属**：标注对象（ID、类型、样式、相对锚点的几何、锚点 ID）与撤销/重做栈由 Electron `main` 持有，保证覆盖层渲染进程崩溃/重载后可恢复当前会话的标注；覆盖层是视图与交互层。sidecar 持有锚点模板与跟踪结果，以 `annotationId` 关联。
+
+### 3.2 Rust sidecar（单一进程）
+
+| 模块 | 职责 |
+| --- | --- |
+| 全局输入钩子 | 键盘/鼠标/滚轮低级钩子；识别快捷键、点击聚类、双击、停留、临时穿透键按下/松开；钩子回调只做最小工作并转发到内部通道 |
+| 点击缩放状态机 | 事件驱动地输出 `ENGAGE → FOLLOW → RELEASE`，维护暂停/复位/手动倍率；驱动舞台视图变换 |
+| 屏幕捕获 | ① 舞台捕获：演示屏整屏（排除 GuideSense 自身窗口）；② 跟踪捕获源：前台窗口内容（不含量层），用于锚点模板与匹配 |
+| 视觉跟踪 | 锚点模板提取、搜索 ROI 自适应、模板匹配、置信度与滞回、生命周期状态机 |
+| D3D11 合成 | 捕获纹理按缩放/平移矩阵合成到舞台窗口（DirectComposition）；绘制聚光、光标高亮环、点击波纹等光标特效 |
+| 局部放大镜 | 承载 `WC_MAGNIFIER` 原生控件窗口，跟随光标，设置源区域与变换矩阵 |
+| IPC 服务端 | 命名管道监听、握手、命令处理、每帧批量事件推送、健康状态上报 |
+| 能力探测与降级 | 启动时检测系统版本与 API 能力；运行时捕获失败并切换降级状态 |
+
+sidecar **不创建业务 UI**（不显示文字面板、菜单或设置），只拥有系统级视觉窗口（舞台窗口、光标特效层、局部放大镜）。
+
+> 关于“sidecar 叠加聚光/波纹/标注数据”的落层说明：聚光、高亮环、点击波纹由 sidecar 在独立的光标特效层中绘制（与舞台共享 D3D11 设备与合成器）；标注矢量本身由 Electron 标注覆盖层按 sidecar 推送的锚点跟踪结果与每帧视图变换绘制，以保证文本输入（IME）与交互体验留在控制面。两层的屏幕坐标与视图变换严格一致（见第 5、8 节）。
+
+### 3.3 共享约定：临时穿透键与快捷键的归属
+
+- 全局快捷键（`Ctrl+Alt+G/A/Z/H`）、`Esc`、临时穿透键的按下/松开由 sidecar 的全局键盘/鼠标钩子统一识别，因为 sidecar 需要按键的“按住/松开”状态来切换穿透，且不依赖窗口焦点。
+- sidecar 通过 IPC 事件把动作通知 Electron（例如“进入/退出标注态”“隐藏/显示全部标注”“暂停/恢复自动缩放”）；涉及标注模型的操作由 Electron 执行。
+- 文字输入焦点状态由 Electron 通过 IPC 告知 sidecar（`input.textFocus.set`）；聚焦期间 sidecar 抑制所有 GuideSense 快捷键（含临时穿透键与 `Ctrl+Alt+*`），仅将 `Enter`/`Esc` 交给输入框处理（见 PRD FR-15）。
+
+## 4. 窗口与 Z 序
+
+### 4.1 窗口清单
+
+| 窗口 | 归属 | 位置与范围 | 视觉与交互 | 显示条件 |
+| --- | --- | --- | --- | --- |
+| **舞台窗口**（Stage） | sidecar | 覆盖演示屏物理像素范围 | D3D11 + DirectComposition 交换链；置顶、分层、点击穿透、不激活。目标扩展样式 `WS_EX_LAYERED \| WS_EX_TRANSPARENT \| WS_EX_NOACTIVATE`（另加 `WS_EX_TOOLWINDOW` 避免出现在任务栏/Alt+Tab；DirectComposition 所需的 `WS_EX_NOREDIRECTIONBITMAP` 与上述样式的确切组合由 spike S-4 验证） | 仅整屏跟随缩放激活且倍率 > 1.0x（视图变换非恒等）时显示；1.0x 时隐藏 |
+| **光标特效层**（FX，sidecar 内部窗口） | sidecar | 覆盖演示屏 | 置顶、点击穿透、不激活的透明合成窗口；绘制聚光遮罩、光标高亮环、点击波纹；与舞台共享 D3D11 设备 | 任一光标特效开启且总开关开启时显示；否则隐藏 |
+| **标注覆盖层**（Overlay） | Electron 渲染进程 | 覆盖演示屏 | `BrowserWindow`：transparent、frame: false、alwaysOnTop、skipTaskbar、无阴影；默认 `setIgnoreMouseEvents(true, { forward: true })`（点击穿透）；标注态切换为可交互；文字输入时临时获得焦点以支持 IME | 总开关开启时存在；标注态或存在标注时可见内容 |
+| **局部放大镜**（Magnifier） | sidecar | 光标周围圆形/圆角区域 | `WC_MAGNIFIER` 原生控件窗口（`WS_POPUP` + `WS_EX_TRANSPARENT \| WS_EX_NOACTIVATE \| WS_EX_TOOLWINDOW` + 置顶）；不拦截鼠标、不抢焦点 | 局部放大镜开启且总开关开启时显示 |
+| **工具条**（Toolbar） | Electron 渲染进程 | 小尺寸浮动条，可拖动，默认位于演示屏一侧 | 置顶、无边框、深色轻量；可点击但不夺走底层应用的键盘焦点（实现方式见 spike S-9 关联验证） | 通过 `Ctrl+Alt+G` 或托盘菜单显示/隐藏 |
+| **设置窗口**（Settings） | Electron 渲染进程 | 普通应用窗口 | 常规带边框窗口，打开时出现在任务栏；不置顶 | 用户打开设置时显示 |
+
+### 4.2 Z 序（自底向上）
+
+```text
+真实桌面（会议软件、文档、浏览器、PPT、IDE 等）
+  └─ 舞台窗口（仅整屏缩放 > 1.0x 时显示）
+      └─ 光标特效层（聚光 / 高亮环 / 点击波纹）
+          └─ 标注覆盖层（Electron 透明置顶窗口）
+              └─ 局部放大镜（WC_MAGNIFIER）
+                  └─ 工具条（置顶浮动）
+系统光标（操作系统绘制，始终位于最上层；不额外绘制镜像光标）
+设置窗口为普通（非置顶）窗口，不参与上述置顶带
+```
+
+- 置顶带内各窗口的相对顺序由 sidecar 与 Electron 主进程在创建/显示时通过 `SetWindowPos(HWND_TOPMOST)` 显式维护（例如舞台显示时置于置顶带底部、工具条置于顶部）。
+- 系统光标由 OS 绘制在所有窗口之上；sidecar 不绘制第二个光标（舞台捕获关闭光标捕获 `IsCursorCaptureEnabled = false`），因此不存在“双光标”。
+- 标注覆盖层位于舞台窗口之上：缩放激活时，标注按同一视图变换绘制，视觉上贴合放大后的内容。
+- 局部放大镜位于标注覆盖层之上、工具条之下；放大镜显示的是屏幕源区域，其是否包含 GuideSense 自身窗口以及放大镜内光标的显示方式由 spike S-5 验证。
+
+### 4.3 自捕获与递归的避免
+
+- 舞台捕获必须排除 GuideSense 的全部顶层窗口（舞台、光标特效层、标注覆盖层、局部放大镜、工具条、设置窗口），否则会出现“镜中镜”递归与性能雪崩。
+- 在 Windows 11 24H2（build 26100.8038+）/ Windows 11 26H1 上，计划使用 `Windows.Graphics.Capture` 的 `IDisplayGraphicsCaptureSession.SetWindowExclusionList`（`IGraphicsCaptureSession7`）排除自身窗口。Electron 拥有的窗口句柄由 Electron 经 IPC 提供（`getNativeWindowHandle`），具体传递与排除方式由 spike S-1 验证。
+- 在排除列表能力不可用或经验证不生效的版本上，**不启用舞台捕获**，直接进入降级路径。
+- 跟踪捕获源使用前台窗口内容捕获（非整屏），天然不包含置顶覆盖层；但仍需验证（spike S-8）。
+
+## 5. 坐标与 DPI 模型
+
+### 5.1 坐标空间
+
+| 空间 | 单位与原点 | 使用者 | 说明 |
+| --- | --- | --- | --- |
+| 虚拟桌面物理像素 | 物理像素；原点为虚拟桌面左上角（多显示器时左/上方向的副屏坐标为负） | sidecar（权威坐标） | 钩子、光标位置、窗口矩形、捕获区域、视图变换全部在此空间或可无损换算 |
+| 显示器局部物理像素 | 物理像素；原点为该显示器左上角 | 捕获与呈现 | 由虚拟桌面坐标减去显示器 `rcMonitor` 原点得到 |
+| 逻辑像素（DIP） | 1/96 英寸；`逻辑 = 物理 × 96 / DPI` | 配置、默认参数、UI 设计 | 如 96×96 模板、24px 边距、线宽档位、放大镜尺寸、圆角半径 |
+| 内容局部坐标 | 逻辑像素；原点为锚点中心 | 标注几何、锚点模板 | 标注相对锚点定义（`(dx, dy)`），因此随锚点一起移动 |
+| 视图空间 | 物理像素；舞台/覆盖层输出 | 舞台窗口、标注覆盖层 | 视图变换 `V` 的输出空间 |
+
+### 5.2 DPI 与换算
+
+- sidecar 与 Electron 均按 Per-Monitor DPI Aware V2 运行（sidecar：`SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)`；Electron 默认逐显示器 DPI 感知）。
+- 换算规则：
+  - `物理 = 逻辑 × (dpi / 96)`；`逻辑 = 物理 × 96 / dpi`。
+  - 每个显示器有独立的 `dpi`（`GetDpiForMonitor`）与缩放比例 `scaleFactor = dpi / 96`。
+- 边界约定：
+  - **热路径内部只使用物理像素**；sidecar 不信任来自 Electron 的逻辑坐标。
+  - Electron 通过 `screen` API 得到 DIP 坐标，在发往 sidecar 前换算为物理像素并附带 `displayId` 与 `scaleFactor`；sidecar 回传事件时同时携带物理像素坐标与换算后的 DIP 坐标，避免两端各自猜测 DPI。
+  - 配置中的逻辑尺寸在运行期按目标显示器 DPI 换算为物理像素（例如锚点模板 96×96 逻辑像素在 150% 缩放下对应 144×144 物理像素；模板存储时归一化到逻辑尺度）。
+- 多显示器：只有一台**演示屏**有效。所有效果窗口覆盖演示屏矩形；演示屏以外区域不产生舞台、特效、标注或放大镜。光标离开演示屏时整屏缩放回到 1.0x/暂停跟随（见 PRD FR-16）。
+
+### 5.3 视图变换
+
+整屏跟随缩放使用统一视图变换 `V`（物理像素 → 物理像素）：
+
+- 表示：`p' = c + s · (p − c) + t_drift`。其中 `c` 为光标在演示屏上的物理坐标（锚定中心），`s ≥ 1.0` 为当前倍率，`s`、平移由弹簧/阻尼平滑器驱动；当使用平滑后的相机中心 `c_s` 时，以 `c` 为不动点做锚定修正，保证**光标下的内容点在视图中映射回光标所在位置**（光标锚定不变量）。
+- 平移范围被约束，使缩放后的捕获纹理始终覆盖整个舞台视口（无黑边）。
+- sidecar 每帧生成 `(frameSeq, scale, tx, ty, cursorX, cursorY, displayId, timestampMs)` 并推送：
+  - 舞台窗口直接用 `V` 合成捕获纹理；
+  - 光标特效层用光标屏幕坐标绘制（光标本身不动，特效始终对齐屏幕光标）；
+  - 标注覆盖层把锚点屏幕坐标经 `V` 映射到视图空间后绘制：`screenView = V(anchorScreen)`。
+- 1.0x（恒等变换）时不显示舞台窗口，`V` 退化为恒等映射。
+
+## 6. 捕获与跟踪流程
+
+### 6.1 两种捕获角色
+
+| 角色 | 来源 | 用途 | 关键约束 |
+| --- | --- | --- | --- |
+| **舞台捕获** | 演示屏整屏：`Windows.Graphics.Capture` 显示器捕获（`CreateForMonitor`） | 整屏跟随缩放的镜像纹理 | 排除 GuideSense 自身全部窗口；关闭光标捕获；只处理一台演示屏；帧进入 D3D11 纹理后直接合成，不经过 CPU 回读 |
+| **跟踪捕获** | 建议主路径：`Windows.Graphics.Capture` 前台窗口内容捕获（`CreateForWindow`） | 锚点模板提取与逐帧匹配 | 不包含 GuideSense 置顶覆盖层，避免模板/匹配被自身像素污染；窗口移动时需处理窗口坐标系到屏幕坐标系的换算；窗口最小化/不可见时视为失配 |
+
+**待验证风险（spike S-8）**：跟踪捕获源采用“前台窗口内容捕获”是建议主路径，尚未验证。需要与“全屏捕获 + 掩码/排除”备选方案对比跟踪精度、性能与遮挡语义（窗口被其他窗口遮挡时 WGC 窗口捕获仍可能返回该窗口内容，UI 语义需在 spike 中确认）。在 spike 结论出来之前，不得将其视为已解决事实。
+
+### 6.2 锚点创建
+
+1. 用户在标注态完成一次创建操作（或点击放置文字标签），Electron 主进程生成 `annotationId`，并把创建点（演示屏物理像素）与标注几何（相对锚点中心的内容局部逻辑坐标）写入对象模型，发送 `annotation.addAnchor`。
+2. sidecar 在最近的跟踪捕获帧上，以创建点对应的内容位置为中心截取约 96×96 逻辑像素的模板（按显示器 DPI 换算为物理像素，存储时归一化），记录创建时的内容坐标系、显示器与 DPI。
+3. sidecar 建立锚点状态机（初始 `TRACKED` 或等待首帧匹配），回执 `anchor.created`；此后逐帧推送 `anchor.update`。
+
+### 6.3 逐帧跟踪流水线
+
+```text
+新跟踪帧（事件驱动，跟踪捕获源）
+  → ① 预测：按上一帧匹配位移 / 滚动速度估计锚点预测位置
+  → ② 生成搜索 ROI：基线 ROI + 根据运动幅度自适应扩展/收缩
+  → ③ 模板匹配：由粗到细（降采样灰度 + 归一化互相关类方法，具体算法由 spike 定标），得到候选位置与置信度
+  → ④ 置信度判定与滞回：更新匹配成功/失败计时（失败 ≥300ms 才触发淡出；恢复需连续成功 ≥300ms）
+  → ⑤ 可见性判定：把匹配位置投影为屏幕坐标，与视口内缩 24 逻辑像素的边界比较，判断是否滚出视口
+  → ⑥ 输出：合并为每帧批量的 anchor.update（位置、置信度、可见性、不透明度、状态）
+```
+
+补充说明：
+
+- 跟踪频率与捕获帧率解耦：只处理新帧；无锚点时完全不启动匹配；标注“隐藏全部”或锚点处于保持态（隐藏/撤销暂存）时跳过匹配以节省资源。
+- 窗口切换/标签页切换：前台窗口变化后原模板失配，按生命周期规则进入隐藏保留状态；新内容出现时用同一模板在捕获帧中重新搜索（宽限期机制避免闪烁）。
+- 整屏缩放激活时：跟踪仍在原始屏幕/窗口坐标系中完成；标注覆盖层通过 `V` 把锚点屏幕坐标映射到视图空间，因此标注与放大后的镜像内容保持同步，无需在缩放纹理上重新匹配。
+
+## 7. 锚点数据模型与生命周期状态机
+
+### 7.1 数据模型（sidecar 侧）
+
+```text
+AnchorRecord {
+  anchorId: u64                  // sidecar 分配
+  annotationId: string           // Electron 对象模型中的标注 ID
+  template: ImagePatch           // ≈96×96 逻辑像素，灰度/降采样金字塔，仅存内存
+  templateOrigin: Point          // 创建时模板中心的屏幕物理坐标（用于坐标换算）
+  displayId: string              // 创建时所在显示器
+  scaleFactor: f32               // 创建时显示器 DPI 缩放
+  state: AnchorState             // 见 7.2
+  lastMatch: { x, y, confidence, frameSeq, timestampMs } | null
+  velocity: { vx, vy }           // 最近位移估计，用于预测与 ROI 自适应
+  timers: { failSince, okSince, fadeStart }
+  retainForRedo: bool            // 撤销暂存：保留模板但不参与跟踪
+}
+```
+
+Electron 侧的标注对象只保存 `anchorId` 与相对锚点中心的几何/样式/文本；锚点位置、可见性、不透明度由 sidecar 的 `anchor.update` 更新。
+
+### 7.2 生命周期状态机
+
+```mermaid
+stateDiagram-v2
+  [*] --> TRACKED: 锚点创建并匹配成功
+  TRACKED --> FADING_OUT: 连续失配 ≥300ms 或 投影出视口（内缩 24px）
+  FADING_OUT --> HIDDEN_UNMATCHED: 淡出完成且仍失配（隐藏保留）
+  FADING_OUT --> HIDDEN_OUT_OF_VIEW: 淡出完成且仍在视口外（隐藏保留）
+  HIDDEN_UNMATCHED --> RECOVERING: 重新匹配成功
+  HIDDEN_OUT_OF_VIEW --> RECOVERING: 回到视口内且匹配成功
+  RECOVERING --> TRACKED: 连续成功 ≥300ms（淡入）
+  RECOVERING --> FADING_OUT: 宽限期内再次失配或出视口
+  TRACKED --> REMOVED: 清空 / 会话结束
+  HIDDEN_UNMATCHED --> REMOVED: 清空 / 会话结束
+  HIDDEN_OUT_OF_VIEW --> REMOVED: 清空 / 会话结束
+  RECOVERING --> REMOVED: 清空 / 会话结束
+  REMOVED --> [*]
+```
+
+状态说明：
+
+| 状态 | 可见性 | 含义 |
+| --- | --- | --- |
+| `TRACKED` | 可见（不透明度 1） | 匹配成功且锚点在视口内，随内容移动 |
+| `FADING_OUT` | 淡出中（150–250ms） | 失配持续 300ms 或投影出视口（边距 24px），正在淡出 |
+| `HIDDEN_UNMATCHED` | 隐藏，保留 | 失配/切换标签页或窗口等，模板保留，继续以较低频率搜索重匹配 |
+| `HIDDEN_OUT_OF_VIEW` | 隐藏，保留 | 内容滚出视口，保留位置预测；回到视口内并匹配成功后恢复 |
+| `RECOVERING` | 淡入中（宽限期 300ms） | 重新匹配成功或回到视口，连续稳定 300ms 后回到 `TRACKED` |
+| `REMOVED` | — | 清空或展示会话结束时释放模板；另设“撤销暂存”标志支持重做，不参与跟踪 |
+
+四条规则与状态机的对应：
+
+1. 规则 1（随内容滚动、窗口移动、轻微缩放同步移动）→ `TRACKED` 下的逐帧匹配更新位置，整屏缩放经视图变换 `V` 同步。
+2. 规则 2（切换标签页/窗口/文档时隐藏保留，切回恢复）→ 失配进入 `FADING_OUT` → `HIDDEN_UNMATCHED`；切回后 `RECOVERING` → `TRACKED`。
+3. 规则 3（滚出视口或匹配失败淡出，返回/重匹配恢复）→ `HIDDEN_OUT_OF_VIEW` / `HIDDEN_UNMATCHED` 及恢复路径。
+4. 规则 4（只有撤销/清空才删除；会话结束清空；不跨重启保存）→ `REMOVED` 的触发条件；撤销为暂存（保留模板支持重做），重做栈清空后释放；进程退出即全部释放。
+
+所有时间参数（150–250ms 淡出、24px 边距、300ms 失配、300ms 宽限期）为初版默认值，可调。
+
+## 8. 缩放模式与状态机
+
+### 8.1 局部放大镜（Windows 10/11 全版本）
+
+- sidecar 启动时调用 `MagInitialize`；在需要显示时创建 `WC_MAGNIFIER` 控件窗口（置顶、`WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`、`WS_POPUP`），退出时调用 `MagUninitialize`。
+- 每帧根据光标位置设置源区域 `MagSetWindowSource`（源矩形大小 = 放大镜窗口大小 / 倍率，以光标为中心，裁剪到演示屏）与缩放矩阵 `MagSetWindowTransform`（倍率 1.25x–2.5x，默认 1.75x）。
+- 光标附近的放大镜窗口由 sidecar 定位；圆角外观的绘制方式（窗口区域/边框层）与光标在镜内的显示方式（`MagShowSystemCursor` 或自绘高亮环）由实现阶段与 spike S-5 决定。
+- 放大镜与整屏缩放可以同时开启；放大镜显示的内容是否为镜像画面或是否包含自身窗口，由 spike S-5 记录并据此定义交互优先级。
+- 整屏缩放不可用时，局部放大镜是保底缩放能力。
+
+### 8.2 整屏镜像舞台缩放（Windows 11 24H2 build 26100.8038+ / Windows 11 26H1）
+
+实时整屏缩放必须走镜像合成回路：
+
+1. **捕获**：在 Windows 11 24H2（build 26100.8038+）/ Windows 11 26H1 上，用 `Windows.Graphics.Capture` 捕获演示屏画面，并通过 `IDisplayGraphicsCaptureSession.SetWindowExclusionList`（`IGraphicsCaptureSession7`）排除 GuideSense 自身窗口，避免自捕获/递归。
+2. **状态机**：事件驱动状态机（可借鉴点击聚类、停留、双击等启发式作为输入信号）输出 `ENGAGE → FOLLOW → RELEASE` 缩放状态。
+3. **合成与呈现**：sidecar 用 D3D11 将捕获纹理按缩放/平移矩阵合成铺到置顶、分层、点击穿透窗口（目标样式 `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE` + DirectComposition），并叠加聚光、波纹等光标特效与标注对齐数据；光标锚定摄像机的缩放中心跟随鼠标，避免双光标；1.0x 时隐藏舞台窗口，零额外开销。附加延迟目标 ≤2 帧。
+4. **降级**：Windows 10 与 Windows 11 24H2 以下系统（或排除列表能力不可用）不启用整屏镜像缩放，自动降级为 `WC_MAGNIFIER` 局部放大镜 + 聚光/标注，并提示原因。
+
+渲染细节：
+
+- D3D11 设备由 sidecar 独占管理；捕获帧（`Direct3D11CaptureFramePool` 提供的 D3D 纹理）直接作为着色器输入，按视图变换采样到舞台交换链（DirectComposition visual 内容），不经过 CPU 回读。
+- 捕获与合成使用同一块 GPU 设备或通过共享纹理互通（具体跨设备/跨适配器策略在实现阶段确定）。
+- 舞台窗口只负责镜像画面；聚光、光标高亮环、点击波纹由光标特效层绘制（与舞台共享合成器），在 1.0x 时也能独立工作。
+- 1.0x 时舞台窗口隐藏、停止合成与呈现；捕获会话保持挂起还是按需重建取决于冷启动延迟实测（spike S-3）。
+
+缩放状态机：
+
+```mermaid
+stateDiagram-v2
+  [*] --> IDLE
+  IDLE --> ENGAGE: 事件启发式命中，且整屏缩放开启
+  ENGAGE --> FOLLOW: 倍率平滑上升并锁定光标锚定
+  FOLLOW --> RELEASE: 光标停顿 / 空闲超时
+  RELEASE --> IDLE: 倍率回落至 1.0x，隐藏舞台窗口
+  ENGAGE --> RELEASE: 复位 / 中途失效
+  FOLLOW --> PAUSED: Ctrl+Alt+Z 暂停自动
+  PAUSED --> FOLLOW: 恢复自动且上下文仍活跃
+  PAUSED --> RELEASE: 复位或空闲回落
+  IDLE --> MANUAL: 滚轮或快捷键手动调倍率
+  FOLLOW --> MANUAL: 滚轮或快捷键手动调倍率
+  MANUAL --> RELEASE: 手动结束（超时 / 复位 / 命中新事件）
+  ENGAGE --> IDLE: 复位
+  FOLLOW --> IDLE: 复位
+```
+
+| 状态 | 倍率/舞台 | 说明 |
+| --- | --- | --- |
+| `IDLE` | 1.0x，舞台隐藏 | 空闲态，零合成/呈现开销 |
+| `ENGAGE` | 上升中，舞台显示 | 放大启动：弹簧/阻尼平滑提升倍率，以光标为锚定中心 |
+| `FOLLOW` | 目标倍率（≤ 最大倍率），舞台显示 | 跟随光标平移与缩放；倍率由事件活跃度维持 |
+| `RELEASE` | 回落中，舞台显示 | 空闲后缓慢回落至 1.0x，到达后进入 `IDLE` 并隐藏舞台 |
+| `PAUSED` | 保持当前视图 | 暂停自动状态转移；手动复位或恢复后继续 |
+| `MANUAL` | 手动倍率（≤ 最大倍率） | 滚轮/快捷键临时手动倍率；超时、复位或命中新事件后退出 |
+
+- **事件启发式**：点击聚类、停留时长（参考 450–2600ms）、双击识别等作为 `ENGAGE`/`FOLLOW`/`RELEASE` 的输入信号。这些启发式借鉴自 Recordly 等后期工具的公开思路，但 GuideSense 的实时状态机与渲染曲线为独立实现（见 ADR-0003）。
+- **平滑**：倍率与相机中心使用临界阻尼/欠阻尼受控的弹簧-阻尼模型；约束包括：不产生可见过冲、快速移动时保持光标锚定不变量、平移不越界（无黑边）。参数在 spike S-6 中于 60Hz 下标定。
+- **手动倍率**：滚轮或快捷键在 `IDLE`/`FOLLOW`/`PAUSED` 状态进入 `MANUAL`；“临时”的结束条件（空闲超时、复位、新事件）为待定参数，详见 PRD 开放问题。
+
+### 8.3 光标特效
+
+- 聚光（其余区域压暗）、光标高亮环、点击波纹由 sidecar 光标特效层以 60fps 目标渲染；输入事件（点击）到波纹可见的延迟目标 ≤50ms（见第 13 节）。
+- 光标位置来自钩子事件与逐帧查询（`GetCursorPos`，物理像素），与舞台/标注共享同一坐标模型。
+
+## 9. IPC 协议概览
+
+### 9.1 传输与安全
+
+- **传输**：Windows 本机命名管道（如 `\\.\pipe\guidesense-<user>-<nonce>`），双工字节流；由 Electron 主进程启动 sidecar 子进程并建立连接。
+- **访问控制**：管道 ACL 仅允许当前用户；握手携带每次启动随机生成的会话令牌，sidecar 校验后才接受命令，防止本机其他进程连接。
+- **目标延迟**：一次请求-响应往返 ≤5ms（spike S-7 微基准验证）。
+
+### 9.2 帧格式与编码
+
+- 帧头（示意，最终布局在 spike S-7 确定）：`magic(2) | version(1) | type(1) | flags(2) | seq(4) | payloadLen(4)`，后接负载。
+- 控制类消息（握手、命令、状态、错误）：UTF-8 JSON，便于调试与演进。
+- 热路径高频消息（每帧视图变换、锚点更新）：定长二进制记录，按帧合批、可丢弃旧帧（仅保留最新）；命令类消息可靠送达并带关联 `id` 回执。
+
+### 9.3 消息类别
+
+| 方向 | 消息 | 说明 |
+| --- | --- | --- |
+| Electron → sidecar | `hello` | 握手：协议版本、应用版本、PID、会话令牌、设置快照 |
+| sidecar → Electron | `hello_ack` | 版本、能力集合（`mirrorZoom` / `magnifier` / `capture` / `tracking`）、系统版本、初始降级原因 |
+| Electron → sidecar | `config.update` | 设置热更新（倍率、快捷键、特效开关、演示屏等） |
+| Electron → sidecar | `master.set` | 总开关开/关 |
+| Electron → sidecar | `magnifier.set` / `fx.set` | 局部放大镜开关与倍率/尺寸；光标特效开关 |
+| Electron → sidecar | `zoom.pause` / `zoom.resume` / `zoom.reset` / `zoom.manualSet` | 自动缩放暂停、恢复、复位、手动倍率 |
+| Electron → sidecar | `annotation.addAnchor` / `annotation.releaseAnchor` / `annotation.restoreAnchor` / `annotation.clear` / `session.end` | 锚点创建、撤销暂存、重做恢复、清空、会话结束 |
+| Electron → sidecar | `input.textFocus.set` | 文字输入焦点状态（抑制快捷键与临时穿透键） |
+| Electron → sidecar | `windows.register` | 注册 GuideSense 顶层窗口句柄/显示器信息（用于排除列表与演示屏切换） |
+| Electron → sidecar | `shutdown` | 优雅退出请求 |
+| sidecar → Electron | `input.shortcut` | 快捷键动作事件（含按下/松开、动作 ID） |
+| sidecar → Electron | `input.passthrough` | 临时穿透键按下/松开 |
+| sidecar → Electron | `zoom.state` | 缩放状态机状态、当前倍率、暂停标志 |
+| sidecar → Electron | `view.frame` | 每帧视图变换（二进制，含 `frameSeq`、`scale`、平移、光标、显示器、时间戳） |
+| sidecar → Electron | `anchor.created` / `anchor.update` | 锚点创建回执与每帧批量跟踪结果（位置、置信度、可见性、不透明度） |
+| sidecar → Electron | `degrade` | 能力降级事件（特性、原因码、详情、建议） |
+| sidecar → Electron | `health` / `fatal` | 心跳与致命错误 |
+
+### 9.4 生命周期与崩溃
+
+- Electron 启动 sidecar → 建立管道 → `hello`/`hello_ack`；握手失败视为致命错误并提示。
+- sidecar 进程退出或管道 EOF：Electron 标记 sidecar 离线，按退避策略重启（如首次立即、随后 500ms、2s；滑动窗口内最多 3 次），重启后重新握手与下发配置；期间标注覆盖层保持安全穿透态，向用户提示。
+- Electron 主进程退出（含崩溃）：sidecar 检测管道 EOF 后自行清理（卸载钩子、销毁窗口、`MagUninitialize`）并退出；Electron 正常退出时先发 `shutdown` 并等待，超时后强制结束进程。
+- 协议版本号随握手校验；主版本不匹配时拒绝连接并提示重新安装。
+
+## 10. 设置与持久化
+
+- **归属**：Electron 主进程读写 `%APPDATA%/GuideSense/settings.json`（经 `app.getPath('userData')` 定位），sidecar 不落盘任何设置。
+- **写入**：原子写（写临时文件 → 刷新 → 重命名替换）；加载时做 schema 校验与默认值合并，损坏时备份原文件并回退默认值。
+- **schema（v1 示意）**：
+
+| 字段 | 说明 |
+| --- | --- |
+| `schemaVersion` | 配置版本号，用于后续迁移 |
+| `zoom.mirrorEnabled` / `zoom.maxScale` | 整屏跟随缩放开关与最大倍率（默认 1.6） |
+| `magnifier.enabled` / `magnifier.scale` / `magnifier.sizeLogicalPx` | 局部放大镜开关、倍率（默认 1.75，范围 1.25–2.5）、尺寸 |
+| `fx.spotlight` / `fx.highlightRing` / `fx.clickRipple` | 光标特效开关 |
+| `palette` / `strokeWidth` | 标注配色与线宽预设 |
+| `shortcuts.*` | 各全局快捷键与临时穿透键 |
+| `presentationDisplayId` | 演示屏选择 |
+| `launchAtLogin` | 开机启动 |
+| `language` | 界面语言（首版仅 `zh-CN`） |
+
+- **不持久化**：标注对象、锚点模板、跟踪状态、屏幕内容、会话状态。MVP 不跨重启保存标注。
+- 设置变更后经 `config.update` 热更新到 sidecar；涉及窗口几何或显示器的变更由 Electron 重新计算并下发。
+
+## 11. 失败处理与降级
+
+| 失败场景 | 检测方式 | 处理 | 用户提示 |
+| --- | --- | --- | --- |
+| OS 版本不支持整屏镜像缩放（Win10、Win11 < 24H2） | 启动能力探测（系统 build、接口/排除列表可用性） | 不启用舞台捕获；保留局部放大镜 + 光标特效 + 标注 | 托盘/工具条显示降级原因与说明 |
+| 排除列表 API 不可用或经检测不生效 | 能力探测；spike S-1 确定的判定方法 | 不启用舞台捕获，按上一行降级 | 同上 |
+| WGC 初始化失败 | 捕获会话创建错误 | 重试一次，仍失败则降级为局部放大镜 + 特效/标注 | 提示原因码与详情 |
+| 捕获会话运行中丢失（显示模式切换、锁屏、会话切换等） | 捕获会话 `Closed`/错误事件 | 暂停并重建捕获一次；失败则降级；恢复后按需重新启用 | 提示并更新状态 |
+| `WC_MAGNIFIER` 初始化或更新失败 | Magnification API 调用失败 | 禁用放大镜；降级为仅光标特效 + 标注 | 提示原因 |
+| 全局钩子安装失败或被系统移除 | 安装返回值；心跳/钩子活性检查 | 自动重装；多次失败则提示快捷键可能不可用 | 提示状态 |
+| sidecar 崩溃/挂起 | 管道 EOF、心跳超时 | 结束并重启 sidecar（退避、次数上限）；恢复桌面状态（残留窗口随进程销毁；覆盖层回到穿透态；重新握手与下发配置） | 提示“已重启”或失败原因 |
+| Electron 渲染进程崩溃 | 渲染进程崩溃事件 | 重载对应窗口；标注模型在 main 中，覆盖层按当前状态重建 | 无感或轻提示 |
+| Electron 主进程退出/崩溃 | sidecar 读到管道 EOF | sidecar 自清理并退出（卸载钩子、销毁窗口、`MagUninitialize`） | — |
+| 正常退出 | 用户退出 / 注销 | Electron 先 `shutdown` 等待 sidecar 清理，超时强杀 | — |
+| 系统安全桌面（UAC、锁屏） | 会话事件/捕获中断 | 覆盖层无法显示于安全桌面；退出安全桌面后恢复，恢复失败按捕获丢失处理 | 说明限制 |
+
+降级的基本原则：**任何情况下都不阻塞投屏**；降级必须向用户说明原因；已降级的能力不得在未恢复能力的情况下被静默重试启用。
+
+## 12. 安全与隐私
+
+- **无网络**：应用不包含网络功能，不发起任何出站连接；无遥测、无崩溃上报、无账号。
+- **屏幕数据**：捕获帧、模板只存在于内存与 GPU；不写磁盘、不进日志；日志只记录事件与错误码等元数据，不记录按键内容或屏幕文本。
+- **IPC 安全**：命名管道 ACL 限制为当前用户；每次启动随机令牌握手；sidecar 只接受来自已握手连接的请求。
+- **最小权限**：sidecar 与 Electron 均以普通用户（中完整性级别）运行，不请求管理员权限，不安装服务、驱动或全局注册表项。无法覆盖 UAC 安全桌面；提权窗口前景下的穿透、覆盖与钩子行为由 spike S-4 验证。
+- **状态可见**：托盘与工具条显示当前总开关、捕获/缩放/标注状态，让用户明确知道何时屏幕正在被读取与增强（仅本地）。
+- **许可合规**：MIT 许可；不引入 AGPL 代码；依赖引入前审查许可证；对 Recordly 等外部项目只参考公开架构与思路，独立实现（见 ADR-0003）。
+
+## 13. 性能与线程模型
+
+### 13.1 性能目标（基线硬件：主流核显办公本，16GB 内存，1080p/2K 60Hz）
+
+| 指标 | 目标 | 说明 |
+| --- | --- | --- |
+| 覆盖层动画流畅度 | 60fps 目标 | 舞台合成、光标特效、标注跟随均在 60Hz 刷新预算内 |
+| 局部特效延迟 | ≤50ms 目标 | 点击等输入事件到波纹/高亮可见 |
+| 标注跟踪延迟 | ≤50ms 目标 | 内容变化到标注位置更新的感知延迟 |
+| 整屏缩放附加延迟 | ≤2 帧目标 | 捕获画面到舞台呈现相对于真实桌面的附加帧数 |
+| IPC 往返 | ≤5ms 目标 | 命名管道请求-响应 |
+| 空闲 CPU | 低占用 | 1.0x 且无活跃标注/特效时不做捕获合成；基线数值在 spike 中测量后确定 |
+
+### 13.2 sidecar 线程模型
+
+| 线程 | 职责 | 约束 |
+| --- | --- | --- |
+| 控制 / IPC I/O | 管道读写、消息解析、分发、心跳 | 异步 I/O；不阻塞钩子与渲染 |
+| 钩子线程 | 低级键盘/鼠标钩子消息循环（`WH_KEYBOARD_LL` / `WH_MOUSE_LL`） | 回调内只做轻量状态更新与投递通道，**不分配、不阻塞、不等待锁**；低级钩子超时会被系统移除 |
+| 捕获线程 | WGC 帧池（`Direct3D11CaptureFramePool`，自由线程回调）、帧分发 | 只做纹理获取与引用计数；跟踪不阻塞捕获 |
+| 跟踪工作线程（1–N） | 模板提取与匹配、ROI 计算、状态机计时 | 有界队列，积压时丢旧帧；可降低优先级；无锚点时休眠 |
+| 合成 / 渲染线程 | D3D11 上下文：舞台合成、光标特效、呈现（同步到垂直消隐） | 与捕获、跟踪解耦；1.0x 且无特效时停止呈现 |
+| 放大镜 / 窗口消息线程 | `WC_MAGNIFIER` 等原生窗口的创建与消息循环 | 定位与 `MagSetWindowSource` 更新每帧执行 |
+| 看门狗 | 钩子活性、心跳、崩溃清理 | 轻量定时检查 |
+
+### 13.3 Electron 侧要点
+
+- 标注覆盖层窗口关闭后台节流（`backgroundThrottling: false`），按 `requestAnimationFrame` 合批应用 sidecar 的每帧 `view.frame` / `anchor.update`；对逐帧变换使用直接样式/画布更新，避免逐消息触发 React 重渲染。
+- 高频消息按帧合批（60Hz 量级），不逐事件 IPC；标注创建、撤销、清空等低频命令可靠送达。
+- 渲染进程与主进程职责分离；主进程不参与逐帧绘制。
+
+## 14. 已知风险
+
+| 风险 | 影响 | 应对 / 验证 |
+| --- | --- | --- |
+| WGC 窗口排除列表 API 在目标 build 上的实际可用性、对跨进程 Electron 窗口的排除方式 | 整屏缩放无法实现或自捕获递归 | spike S-1；不通过则重新评估路线（ADR-0003） |
+| 会议软件整屏共享对 DirectComposition 置顶分层窗口、Electron 透明窗口的捕获差异 | 远端看不到效果 | spike S-2，覆盖主流会议软件与捕获后端 |
+| 捕获→合成→呈现延迟在核显上超出 2 帧 | 操作手感“拖后” | spike S-3；优化帧池格式、共享纹理、避免 CPU 回读 |
+| 标注视觉跟踪漂移、动态内容（视频、动画、虚拟列表复用）、低纹理区域、相似文本误匹配 | 标注偏离目标或闪动 | 置信度门限 + 滞回 + ROI 预测；spike S-8 建立测试集与指标；失败时淡出而非错误显示 |
+| 跟踪捕获源自捕获污染（覆盖层像素进入模板） | 模板匹配到自身，标注原地不动 | 主路径使用前台窗口捕获；全屏捕获备选加掩码/排除；spike S-8 |
+| 跟踪计算占用 CPU 导致掉帧或延迟 | 60fps/≤50ms 目标失守 | 降采样匹配、仅处理新帧、隐藏/无标注时跳过、限制锚点数（spike 定标） |
+| 多显示器与混合 DPI 下 `WC_MAGNIFIER`、舞台窗口、overlay 的位置/缩放异常 | 模糊、错位、出现在错误屏幕 | spike S-5；统一物理像素坐标与逐显示器换算 |
+| 普通权限下的提权窗口前景、安全桌面限制 | 覆盖失败或穿透异常 | spike S-4；在文档与提示中说明限制 |
+| 透明置顶窗口内中文 IME 输入与焦点切换 | 无法输入中文或抢走底层应用焦点 | spike S-9；必要时设计后备输入方案（如工具条侧内联输入框） |
+| 低级钩子被安全软件误判或系统移除 | 快捷键/临时穿透失效 | 最小化钩子行为、不记录按键、异常自动重装并提示 |
+| sidecar 崩溃后状态残留（卡键、残余窗口） | 影响用户桌面操作 | 进程退出由系统销毁窗口与钩子；Electron 重启流程与安全态复位；spike S-7 验证 |
+| Electron 与 sidecar 版本/协议不一致 | 通信失败 | 握手校验协议版本；同包分发 |
+| 首版未签名安装包触发 SmartScreen | 用户安装受阻 | 文档说明；未来项加入代码签名 |
+
+## 15. 技术 spike 清单
+
+实现前必须完成阶段 0 spike（见 `docs/ROADMAP.md`）。每个 spike 输出结论、数据与对本文档的修订建议。前置条件：安装 Rust（stable-msvc）与 MSVC Build Tools（当前环境仅有 Node v24.14.1、npm 11.11.0、Git 2.54）。
+
+| 编号 | Spike | 目标与验证要点 | 通过标准 |
+| --- | --- | --- | --- |
+| S-1 | 排除列表防自捕获 | 在 Win11 24H2（build 26100.8038+）/ Win11 26H1 验证 `IDisplayGraphicsCaptureSession.SetWindowExclusionList`（`IGraphicsCaptureSession7`）：显示器捕获排除 sidecar 自身窗口以及 Electron 创建的舞台外窗口（标注覆盖层、工具条、设置、放大镜）；验证跨进程窗口句柄的传递与失效行为、能力探测方法 | 捕获帧中不出现 GuideSense 任何窗口，无镜中镜递归；能力探测在支持/不支持系统上判定正确；能给出明确的“不可用”判定 |
+| S-2 | 会议共享可见性 | 用主流会议软件（如 Teams、Zoom、腾讯会议、钉钉、飞书等）共享整个屏幕，观察 DirectComposition 置顶分层舞台窗口、光标特效层、Electron 透明覆盖层、`WC_MAGNIFIER` 是否被远端看到；记录各软件捕获后端差异；确认单窗口共享看不到覆盖层的限制 | 整屏共享时远端可见全部效果、无黑屏/闪烁；形成各会议软件兼容性记录与注意事项 |
+| S-3 | 延迟 | 建立量化方法（如帧计数/高精度计时/高速摄像对照）测量：整屏缩放附加延迟（捕获帧时间→呈现帧）、输入到光标特效延迟、IPC 往返延迟、捕获冷启动时间与 1.0x 挂起可行性 | 整屏缩放附加延迟 ≤2 帧；特效延迟 ≤50ms；IPC 往返 ≤5ms（或记录差距与优化方案） |
+| S-4 | 点击穿透 / DPI / 提权窗口 | 验证 `WS_EX_LAYERED \| WS_EX_TRANSPARENT \| WS_EX_NOACTIVATE`（及 `WS_EX_NOREDIRECTIONBITMAP`、`WS_EX_TOOLWINDOW`）与 DirectComposition 的组合；点击穿透到普通窗口与提权窗口；覆盖层不抢焦点；逐显示器 DPI V2 与混合 DPI 下的对齐；Electron overlay 的穿透切换；中完整性进程无需管理员 | 穿透稳定、不抢焦点、DPI 正确；提权窗口与安全桌面行为有明确结论并记录限制 |
+| S-5 | 镜头多屏 DPI | 验证 `WC_MAGNIFIER` 在多显示器、混合 DPI、负坐标、屏幕边缘、光标跨屏时的定位/裁剪/清晰度；`MagShowSystemCursor` 行为；放大镜是否包含自身覆盖层/舞台 | 得出多屏定位与尺寸换算规则、镜内光标策略与已知限制 |
+| S-6 | 光标锚定注册 | 验证缩放中心随光标（光标锚定不变量）、无重影双光标（关闭捕获光标、不额外绘制镜像光标）、弹簧/阻尼参数在 60Hz 下的观感与稳定性、屏幕边缘平移约束、光标离开演示屏的行为 | 光标下内容保持在光标位置、无过冲抖动、无黑边、无双光标；输出推荐参数 |
+| S-7 | IPC / 崩溃恢复 | 命名管道吞吐与延迟基准；握手与令牌；kill/挂起 sidecar、kill Electron、正常退出等故障注入；重启时间与桌面状态恢复；钩子重装；残留窗口/卡键检查 | 延迟达标；崩溃后可自动重启并恢复；无残留窗口/钩子/卡键；正常退出干净 |
+| S-8 | 标注跟踪捕获源 | 对比“WGC 前台窗口捕获”与“整屏捕获 + 遮罩/排除”：覆盖层是否污染模板、精度、性能（核显、N 个锚点）、浏览器/PPT/PDF/Word/IDE 场景、滚动/窗口移动/缩放/切换标签页/动态内容；确定模板算法、ROI 与锚点数量上限 | 得出主路径与备选路径结论、精度指标与性能上限，满足 PRD A8 的容差建议（≤24 逻辑像素）与 ≤50ms 延迟目标 |
+| S-9 | （补充）透明覆盖层 IME 与焦点 | 验证 Electron 透明置顶默认穿透窗口切换为可交互并临时聚焦时，中文 IME 组合输入、候选窗定位、`Enter`/`Esc` 行为，及其对底层应用焦点的影响；工具条“可点击不抢焦点”的可行性 | 中文 IME 可正常输入并确认/取消；不破坏底层焦点与穿透状态；或给出后备方案 |
+
+**Spike 门槛**：S-1、S-2、S-4、S-7、S-8 为核心门槛；若 S-1 不通过或 S-2 显示会议共享不可见，必须重新评估整屏镜像合成路线（修订 ADR-0003 / ADR-0004）后再进入 MVP 实现。
+
+## 16. 目录职责
+
+| 路径 | 职责 |
+| --- | --- |
+| `docs/` | 产品与架构文档：PRD、ARCHITECTURE、ROADMAP、ADR |
+| `src/main/` | Electron 主进程：生命周期、托盘、窗口、设置、标注模型、会话编排、sidecar 管理 |
+| `src/preload/` | 预加载脚本与类型化 `contextBridge` 桥接 |
+| `src/renderer/overlay/` | 标注覆盖层界面：标注绘制、交互、文字输入（IME） |
+| `src/renderer/toolbar/` | 浮动工具条界面 |
+| `src/renderer/settings/` | 设置窗口界面 |
+| `src/shared/` | 共享 TypeScript 类型、IPC 协议定义、常量与文案键 |
+| `native/` | Rust sidecar 源码（spike 原型与正式实现）：钩子、捕获、跟踪、合成、放大镜、IPC |
+| `tests/` | 单元、集成、端到端、性能与跟踪质量测试 |
+| `scripts/` | 开发、构建、打包（NSIS/便携）与辅助脚本 |
+
+## 17. 参考来源
+
+- Microsoft Learn — Windows.Graphics.Capture 命名空间；`GraphicsCaptureSession`；`Direct3D11CaptureFramePool`；`GraphicsCaptureItem`；`IDisplayGraphicsCaptureSession.SetWindowExclusionList`（`IGraphicsCaptureSession7`）——接口名称与最低 build 以 spike 实测和最新官方文档为准。
+- Microsoft Learn — Magnification API：`MagInitialize`、`MagSetWindowSource`、`MagSetWindowTransform`、`MagShowSystemCursor`、`MagSetFullscreenTransform`、`MagSetInputTransform`、`WC_MAGNIFIER`。
+- Microsoft Learn — `SetWindowDisplayAffinity` / `WDA_EXCLUDEFROMCAPTURE`。
+- Microsoft Learn — DirectComposition、Direct3D 11、DXGI。
+- Microsoft Learn — Indirect Display Driver（IddCx）；Windows Virtual Camera（`MFCreateVirtualCamera`）。
+- Microsoft Learn — 低级钩子（`SetWindowsHookEx`）、Per-Monitor DPI Awareness V2、命名管道。
+- Recordly（`webadderallorg/Recordly`，https://github.com/webadderallorg/Recordly ）：Electron 43 + React 19 + Vite + PixiJS 8，`wgc-capture`（C++/WinRT），`uiohook-napi` + `cursor-monitor.exe`；“先录制、后处理”架构——录屏不录光标，另存光标/点击时间线，录制后按点击、停留、双击聚类等启发式生成 `ZoomRegion`，导出时用弹簧采样曲线逐帧重渲染缩放/平移/运动模糊。该项目为 AGPL-3.0 许可，GuideSense 仅借鉴事件启发式与渲染思路，不复制任何代码，并独立实现。
+- 其他离线/后期类参考产品（仅作竞品与思路参考，未使用其代码）：Screen Studio、FocuSee、Tella、Cursorful。
+- GNU Affero General Public License v3.0（AGPL-3.0）许可证文本：用于理解 Recordly 的许可义务；GuideSense 本身采用 MIT，不包含 AGPL 代码。
