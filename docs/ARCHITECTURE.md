@@ -134,7 +134,7 @@ sidecar **不创建业务 UI**（不显示文字面板、菜单或设置），�
 | **舞台窗口**（Stage） | sidecar | 覆盖演示屏物理像素范围 | D3D11 + DirectComposition 交换链；置顶、分层、点击穿透、不激活。目标扩展样式 `WS_EX_LAYERED \| WS_EX_TRANSPARENT \| WS_EX_NOACTIVATE`（另加 `WS_EX_TOOLWINDOW` 避免出现在任务栏/Alt+Tab；DirectComposition 所需的 `WS_EX_NOREDIRECTIONBITMAP` 与上述样式的确切组合由 spike S-4 验证） | 仅整屏跟随缩放激活且倍率 > 1.0x（视图变换非恒等）时显示；1.0x 时隐藏 |
 | **光标特效层**（FX，sidecar 内部窗口） | sidecar | 覆盖演示屏 | 置顶、点击穿透、不激活的透明合成窗口；绘制聚光遮罩、光标高亮环、点击波纹；与舞台共享 D3D11 设备 | 任一光标特效开启且总开关开启时显示；否则隐藏 |
 | **标注覆盖层**（Overlay） | Electron 渲染进程 | 覆盖演示屏 | `BrowserWindow`：transparent、frame: false、alwaysOnTop、skipTaskbar、无阴影；默认 `setIgnoreMouseEvents(true, { forward: true })`（点击穿透）；标注态切换为可交互；文字输入时临时获得焦点以支持 IME | 总开关开启时存在；标注态或存在标注时可见内容 |
-| **局部放大镜**（Magnifier） | sidecar | 光标周围圆形/圆角区域 | `WC_MAGNIFIER` 原生控件窗口（`WS_POPUP` + `WS_EX_TRANSPARENT \| WS_EX_NOACTIVATE \| WS_EX_TOOLWINDOW` + 置顶）；不拦截鼠标、不抢焦点 | 局部放大镜开启且总开关开启时显示 |
+| **局部放大镜**（Magnifier） | sidecar | 以光标为中心的圆形/圆角区域 | `WC_MAGNIFIER` 原生控件窗口（`WS_POPUP` + `WS_EX_TRANSPARENT \| WS_EX_NOACTIVATE \| WS_EX_TOOLWINDOW` + 置顶）；不拦截鼠标、不抢焦点 | 局部放大镜开启且总开关开启时显示 |
 | **工具条**（Toolbar） | Electron 渲染进程 | 小尺寸浮动条，可拖动，默认位于演示屏一侧 | 置顶、无边框、深色轻量；可点击但不夺走底层应用的键盘焦点（实现方式见 spike S-9 关联验证） | 通过 `Ctrl+Alt+G` 或托盘菜单显示/隐藏 |
 | **设置窗口**（Settings） | Electron 渲染进程 | 普通应用窗口 | 常规带边框窗口，打开时出现在任务栏；不置顶 | 用户打开设置时显示 |
 
@@ -299,9 +299,12 @@ stateDiagram-v2
 
 ### 8.1 局部放大镜（Windows 10/11 全版本）
 
-- sidecar 启动时调用 `MagInitialize`；在需要显示时创建 `WC_MAGNIFIER` 控件窗口（置顶、`WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`、`WS_POPUP`），退出时调用 `MagUninitialize`。
-- 每帧根据光标位置设置源区域 `MagSetWindowSource`（源矩形大小 = 放大镜窗口大小 / 倍率，以光标为中心，裁剪到演示屏）与缩放矩阵 `MagSetWindowTransform`（倍率 1.25x–2.5x，默认 1.75x）。
-- 光标附近的放大镜窗口由 sidecar 定位；圆角外观的绘制方式（窗口区域/边框层）与光标在镜内的显示方式（`MagShowSystemCursor` 或自绘高亮环）由实现阶段与 spike S-5 决定。
+- sidecar 启动时调用 `MagInitialize`；在需要显示时创建 `WC_MAGNIFIER` 控件窗口（置顶、`WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`、`WS_POPUP`），退出时调用 `MagUninitialize`。原型另用 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` 避免宿主被 WGC 捕获，并用 `MagSetWindowFilterList(MW_FILTERMODE_EXCLUDE)` 将放大镜自身排除出放大源。
+- **默认光标居中**：宿主窗口以光标为中心放置（左上角 = 光标 − 窗口尺寸/2）；放大源矩形大小 = 放大镜窗口大小 / 倍率（默认 1.75x，可调 1.25x–2.5x；phase 0 原型 2x、220×160），同样以光标为中心，通过 `MagSetWindowSource` 每帧更新，并用 `MagSetWindowTransform` 设置倍率。观众视线落在光标上时即看到放大内容。
+- **边缘夹取与源偏移**：靠近屏幕边缘时宿主窗口夹取到光标所在显示器的工作区 `rcWork`（光标在任务栏等非工作区时改用显示器范围 `rcMonitor`），保证窗口不越出屏幕。此时调整源矩形，使光标下的内容仍映射到光标在窗口中的实际位置：`source.left = cursor.x − round((cursor.x − window.x) / zoom_x)`（纵向同理，`zoom_x = host_w / src_w`），源矩形随窗口平移并限制在显示器范围内，避免黑边或源错位。
+- **偏移模式（可选，非默认）**：设置可切换为旧式右下方偏移（如 +24,+24；越界翻转/钳制），源矩形仍以光标为中心；仅作对照/特殊遮挡场景使用。
+- **镜内光标与双光标**：居中模式默认给 `WC_MAGNIFIER` 子窗口加 `MS_SHOWMAGNIFIEDCURSOR` 显示放大后的光标，并隐藏未放大的系统光标以避免重叠；偏移模式默认保留系统光标（`MagShowSystemCursor(TRUE)`）。spike S-5/人工验证需确认实际观感与无双影；退出前恢复系统光标显示并 `MagUninitialize`。
+- 圆角外观的绘制方式（窗口区域/边框层）由实现阶段确定。
 - 放大镜与整屏缩放可以同时开启；放大镜显示的内容是否为镜像画面或是否包含自身窗口，由 spike S-5 记录并据此定义交互优先级。
 - 整屏缩放不可用时，局部放大镜是保底缩放能力。
 

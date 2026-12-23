@@ -2,8 +2,8 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 文档版本 | v0.3 |
-| 更新日期 | 2026-12-23 |
+| 文档版本 | v0.4 |
+| 更新日期 | 2026-12-24 |
 | 关联文档 | `docs/ROADMAP.md`、`docs/ARCHITECTURE.md`、`README.md`、`docs/decisions/ADR-0005-stage0-gnu-toolchain-fallback.md` |
 
 ---
@@ -117,3 +117,35 @@
 1. 核对官方文档，确认准确的 API 名称/签名与最低系统版本（以及对应 WinMD/绑定）
 2. 系统升级到 Windows 11 24H2 build ≥ 26100.8038 或 26H1 后，验证 S-1 排除列表能力（能力探测与排除自身窗口）
 3. 或先完成不依赖该 API 的 `info`、WGC `capture-probe`、`lens-demo`、`overlay-demo` 探测
+
+---
+
+## 2026-12-24 阶段 0 spike 第一轮结果与放大镜居中改版
+
+### 阶段 0 spike 第一轮结果（`spike/stage0`）
+
+- 实现并实跑：`info`、`capture-probe`、`lens-demo`、`overlay-demo`，以及可选的 `window-capture-demo`；完整数据见 `spikes/stage0/RESULTS.md`。
+- 环境：Win11 24H2 `10.0.26100.6725`（注册表 ProductName 仍显示 Windows 10 Pro，属旧字段），1920×1080@144Hz，DPI 120（125% 缩放），RTX 4060 Laptop + Radeon 780M。
+- `info`：PASS；WGC 支持，主屏 `GraphicsCaptureItem`/`GraphicsCaptureSession` 创建成功。
+- `IDisplayGraphicsCaptureSession` 排除列表：**BLOCKED**；运行时 QueryInterface IID `bb91f61b-218a-587d-8580-2701a74c0525` 返回 `0x80004002 E_NOINTERFACE`，本机 build 低于 `26100.8038`（26H1/24H2 新 API 门槛），未启用整屏防自捕获。
+- `capture-probe`：PASS；5 秒 232–242 帧、约 47–48 fps，首帧 6–15ms，帧间隔 avg 约 21ms（144Hz 下约 3 个刷新周期，原因未定位；改 adapter/buffers/cursor 无明显变化）。
+- `lens-demo`（旧版偏移模式）：PASS（自动化）；`WC_MAGNIFIER` 220×160 2x，8 秒 318 ticks，`MagSetWindowSource` 317 成功/0 失败，WDA 排除、自身过滤、点击穿透、不抢焦点、无残留窗口通过。
+- `overlay-demo`：PASS（自动化）；置顶分层点击穿透覆盖层，8 秒 314 ticks / 198 paints / 197 次光标更新，点击穿透、不抢焦点、无残留通过。
+- `window-capture-demo`（可选）：PASS（自动化）；WGC 窗口捕获 + D3D11 着色器放大渲染，8 秒 300 帧，更新到帧延迟代理 avg 16.5ms / p95 28.1ms。
+- 首次提交：`a9b0e3c`（5 个探测子命令 + README/RESULTS）；后续补充 `8ceed33`（`--no-exclude` 开关）。
+
+### Owner 人工初测与设计修正
+
+- Owner 人工初测反馈：lens/overlay/window-capture 基本可用、未发现大问题；但指出旧版局部放大镜位于光标右下角（+24,+24）会导致观众盯光标时错开放大内容。
+- 已按反馈把 `lens-demo` 默认模式改为**光标居中**（`mode=center`，源区域以光标为中心，`MS_SHOWMAGNIFIEDCURSOR` 放大光标、隐藏未放大系统光标；边缘夹取并保持光标锚定）；`--offset dx,dy` 保留为可选偏移模式，`--cursor-mode magnified|system|both` 可选。
+- 居中改版复测（2026-12-24，`lens-demo --seconds 4`）：`LENS_DEMO_RESULT=PASS`，`LENS_CENTERED=true`、`LENS_CURSOR_OFFSET=(0,0)`、`LENS_UPDATES_CENTERED=83`、`LENS_UPDATES_OFF_CENTER=0`、`MAG_SET_SOURCE ok=158 failed=0`、点击穿透 true、未抢焦点、无残留；偏移模式 `--offset 24,24 --seconds 2` 回归 PASS（51 次 offset 更新、source 79/0）。
+- 已提交 `9a49c29`（spike: center lens magnifier on cursor by default）并推送 `spike/stage0` 分支；`docs/PRD.md`、`docs/ARCHITECTURE.md`、本文件已同步“默认光标居中、偏移可选、边缘夹取/源偏移规则、光标显示策略”。
+
+### 仍未完成 / 下一步
+
+1. **居中版目视复测**：按 `spikes/stage0/RESULTS.md` 第 7 节确认放大镜视觉、双光标、边缘夹取观感；其余 overlay/lens/window-capture 的人工初测已无大问题，外部窗口捕获与会议共享仍待完整验证。
+2. **Windows build**：升级到 ≥ `26100.8038` 或 26H1 后复测 `IDisplayGraphicsCaptureSession.SetWindowExclusionList`（QI/调用/整屏防自捕获）；当前 build 下整屏舞台路径不可用。
+3. **会议共享验证**：Teams/Zoom/腾讯会议等整屏共享下观察 `WC_MAGNIFIER`/覆盖层可见性与反馈循环，特别是 `WDA_EXCLUDEFROMCAPTURE` 对会议捕获后端的影响（默认 vs `--no-exclude`）。
+4. **剩余 spike**：S-2 会议共享可见性、S-3 延迟（含真实端到端）、S-4 点击穿透/DPI/提权窗口、S-5 多屏/混合 DPI、S-6 光标锚定缩放、S-7 IPC/崩溃恢复、S-8 标注跟踪捕获源、S-9 中文 IME/焦点；以及调查主屏 WGC ~48fps 与 `WM_TIMER` ~40Hz 现象（后续正式实现建议帧驱动/高精度等待）。
+5. **工具链**：网络/代理恢复后安装 VS 2022 Build Tools 并执行 MSVC 最小链接 smoke，切回 MSVC 发布基线（ADR-0005）。
+
