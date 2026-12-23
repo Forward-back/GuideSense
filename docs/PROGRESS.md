@@ -2,7 +2,7 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 文档版本 | v0.2 |
+| 文档版本 | v0.3 |
 | 更新日期 | 2026-12-23 |
 | 关联文档 | `docs/ROADMAP.md`、`docs/ARCHITECTURE.md`、`README.md`、`docs/decisions/ADR-0005-stage0-gnu-toolchain-fallback.md` |
 
@@ -88,3 +88,32 @@
 1. 在 GNU 工具链下开始阶段 0 技术 spike（见 `docs/ROADMAP.md`）；构建时使用 `cargo +stable-x86_64-pc-windows-gnu` 或设置 `RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-gnu`
 2. 网络恢复或代理可用后，以管理员身份运行 `D:\DevTools\VS2022\vs_BuildTools.exe` 安装 VS 2022 Build Tools 到 `D:\DevTools\VS2022\BuildTools`
 3. 安装后验证 `vswhere.exe`、`link.exe` 与 Windows SDK Include/Lib 目录，执行 MSVC `rustc` 最小链接 smoke；通过后切回 MSVC 工具链并更新本文件与 ADR-0005
+
+---
+
+## 2026-12-23 阶段 0 spike 启动与暂停
+
+### 已创建 / 已产出（本地草稿，未推送）
+
+- 已创建本地分支 `spike/stage0`（不推送），从 `main` 的 `5653801` 切出
+- 在 `spikes/stage0/` 建立 Cargo 草稿项目 `guidesense-stage0-spike`
+  - `Cargo.toml` 依赖 `windows = "0.101.0"`，并启用相关 Win32/WinRT features（`Win32_Foundation`、`Win32_System_Registry`、`Win32_System_LibraryLoader`、`Win32_System_SystemInformation`、`Win32_System_Threading`、`Win32_System_WinRT`、`Win32_System_WinRT_Direct3D11`、`Win32_System_WinRT_Graphics_Capture`、`Win32_UI_HiDpi`、`Win32_UI_Input_KeyboardAndMouse`、`Win32_UI_Magnification`、`Win32_UI_WindowsAndMessaging`、`Win32_Graphics_Gdi`、`Win32_Graphics_Dwm`、`Win32_Graphics_Dxgi`、`Win32_Graphics_Dxgi_Common`、`Win32_Graphics_Direct3D`、`Win32_Graphics_Direct3D11`、`Graphics_Capture`、`Foundation`）
+  - `src/main.rs` 仅有空 `main` 函数
+  - 已通过 USTC 镜像拉取依赖并生成 `Cargo.lock`（含 `windows 0.101.0`）
+  - WIP 提交：`bdbc2a4 spike: scaffold stage0 spike project (wip)`（仅在本地 `spike/stage0` 分支，未推送）
+- 尚未实现 `info`、`capture-probe`、`lens-demo`、`overlay-demo` 子命令
+- 尚未生成 `RESULTS.md` 或任何实测数据；阶段 0 结果：未开始验证
+
+### 暂停原因
+
+- 在 S-1 能力探测 API 调研中发现：`windows 0.101.0` 生成的绑定与 windows-rs master 源码中均未找到 `IGraphicsCaptureSession7` / `SetWindowExclusionList`
+- 本机系统 WinMD（build 26100.6725）中也未找到 `IGraphicsCaptureSession7`
+- 该 API 预期需要 Windows 11 24H2 build ≥ 26100.8038 或 26H1；当前系统 build 26100.6725 低于要求
+- 接口命名/签名与可用系统版本仍需进一步确认（调研中提到 `IDisplayGraphicsCaptureSession.SetWindowExclusionList` / `IGraphicsCaptureSession7` 的命名差异，需按官方文档核对）
+- 已按 owner 指示暂停，当前没有运行中的 worker
+
+### 恢复条件 / 下一步
+
+1. 核对官方文档，确认准确的 API 名称/签名与最低系统版本（以及对应 WinMD/绑定）
+2. 系统升级到 Windows 11 24H2 build ≥ 26100.8038 或 26H1 后，验证 S-1 排除列表能力（能力探测与排除自身窗口）
+3. 或先完成不依赖该 API 的 `info`、WGC `capture-probe`、`lens-demo`、`overlay-demo` 探测

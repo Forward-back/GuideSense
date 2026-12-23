@@ -4,7 +4,7 @@
 | --- | --- |
 | 文档版本 | v0.1（初稿） |
 | 日期 | 2026-12-21 |
-| 当前阶段 | 阶段 0 待开始（Rust GNU 可用，可开始 spike；MSVC Build Tools 待安装，为后续/发布前事项，见 `docs/PROGRESS.md`） |
+| 当前阶段 | 阶段 0 已启动后暂停（`spike/stage0` 仅有本地 Cargo 草稿，S-1 API 与系统版本待确认，见 `docs/PROGRESS.md`） |
 | 关联文档 | `docs/PRD.md`、`docs/ARCHITECTURE.md`、`docs/decisions/ADR-0001` ~ `ADR-0005` |
 
 ---
