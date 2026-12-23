@@ -17,8 +17,8 @@ fn print_help() {
     println!("  info                     OS build, displays, DPI, GPUs, WGC + exclusion API probe");
     println!("  capture-probe [--seconds 5] [--out out]");
     println!("                           WGC monitor capture benchmark (frame timing + first-frame BMP)");
-    println!("  lens-demo [--seconds 8] [--zoom 2]");
-    println!("                           Magnification API WC_MAGNIFIER lens following the cursor");
+    println!("  lens-demo [--seconds 8] [--zoom 2] [--offset dx,dy] [--cursor-mode magnified|system|both]");
+    println!("                           Magnification API WC_MAGNIFIER lens centered on the cursor by default");
     println!("  overlay-demo [--seconds 8]");
     println!("                           Topmost click-through overlay with cursor ring / click ripples");
     println!("  window-capture-demo [--seconds 8] [--window-title <title>]");

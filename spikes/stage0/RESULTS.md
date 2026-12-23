@@ -18,9 +18,9 @@
 | `info` | 环境信息 + WGC 可用性 | **PASS** |
 | `info` 中 `IDisplayGraphicsCaptureSession` 探测 | 运行时验证窗口排除列表 API | **BLOCKED**（本机 build 低于门槛，QI 返回 `E_NOINTERFACE`） |
 | `capture-probe` | WGC 主屏捕获基准 | **PASS** |
-| `lens-demo` | `WC_MAGNIFIER` 局部放大镜 | **PASS**（自动化检查；目视验证待 owner） |
-| `overlay-demo` | 置顶点击穿透覆盖层 | **PASS**（自动化检查；目视验证待 owner） |
-| `window-capture-demo`（可选） | 窗口捕获 + D3D11 放大渲染 | **PASS**（自动化检查；目视/外部窗口验证待 owner） |
+| `lens-demo` | `WC_MAGNIFIER` 局部放大镜（默认光标居中） | **PASS**（自动化；旧版人工初测未发现大问题，居中改版已复测、目视待 owner） |
+| `overlay-demo` | 置顶点击穿透覆盖层 | **PASS**（自动化；人工初测未发现大问题） |
+| `window-capture-demo`（可选） | 窗口捕获 + D3D11 放大渲染 | **PASS**（自动化；人工初测未发现大问题，外部窗口/目视待 owner） |
 
 ---
 
@@ -112,48 +112,65 @@ CAPTURE_PROBE_RESULT=PASS
 
 ---
 
-## 3. `lens-demo` — `WC_MAGNIFIER` 局部放大镜
+## 3. `lens-demo` — `WC_MAGNIFIER` 局部放大镜（默认光标居中）
 
-命令：
+> 2026-12-24 按 owner 反馈改版：旧版把放大镜固定在光标右下方 (+24, +24)，观众盯光标时会看错位置；现默认改为**光标居中**（`mode=center`），`--offset dx,dy` 保留为可选偏移模式。
+
+命令（默认居中原型）：
 
 ```sh
-timeout 25 ./target/debug/guidesense-stage0-spike.exe lens-demo --seconds 8
+timeout 20 ./target/debug/guidesense-stage0-spike.exe lens-demo --seconds 4
+timeout 15 ./target/debug/guidesense-stage0-spike.exe lens-demo --offset 24,24 --seconds 2
 ```
 
-实际关键输出：
+居中改版复测关键输出（2026-12-24，debug 构建）：
 
 ```text
-lens-demo: seconds=8.0 size=220x160 zoom=2x
-MAG_INITIALIZE=ok
+lens-demo: seconds=4.0 size=220x160 zoom=2x mode=center offset=0,0 cursor_mode=magnified no_exclude=false
+LENS_HOST_SIZE=220x160 ZOOM=2 LENS_MODE=center LENS_OFFSET=(0,0) LENS_CURSOR_MODE=magnified
 LENS_HOST_EXSTYLE=0x080800A8 layered=true transparent=true noactivate=true topmost=true
 LAYERED_ATTRS=ok (alpha=255)
 WDA_EXCLUDEFROMCAPTURE=ok
-LENS_MAGNIFIER_HWND=0xB703A8 (class=Magnifier)
+LENS_MAGNIFIER_HWND=0x25006C (class=Magnifier, MS_SHOWMAGNIFIEDCURSOR=true)
 MAG_SET_TRANSFORM=true
-MAG_SHOW_SYSTEM_CURSOR=true
 MAG_FILTER_EXCLUDE_SELF=true
-TIMER_ID=1
-LENS_TICKS=318
-LENS_CURSOR_UPDATES=166
-MAG_SET_SOURCE ok=317 failed=0
+LENS_POS=(637,696) LENS_CENTER=(747,776) LENS_CURSOR=(747,776) LENS_CENTERED=true LENS_CURSOR_OFFSET=(0,0) LENS_SOURCE=(692,736,802,816)
+LENS_TICKS=159
+LENS_CURSOR_UPDATES=83
+LENS_UPDATES_CENTERED=83
+LENS_UPDATES_OFF_CENTER=0
+LENS_LAST_POS=(23,560) LENS_LAST_CURSOR=(133,640) LENS_LAST_CENTERED=true LENS_LAST_CURSOR_OFFSET=(0,0) LENS_LAST_SOURCE=(78,600,188,680)
+MAG_SET_SOURCE ok=158 failed=0
 LENS_EXIT_REASON=timeout
 LENS_CLICK_THROUGH_WINDOWFROMPOINT=true
 LENS_FOREGROUND_UNCHANGED=true
 LENS_STOLE_FOCUS=false
 LENS_RESIDUAL_WINDOW=false
 LENS_DEMO_RESULT=PASS
+MAG_SHOW_SYSTEM_CURSOR_RESTORE=true
 MAG_UNINITIALIZE=done
+```
+
+偏移模式回归（`--offset 24,24 --seconds 2`）：
+
+```text
+LENS_MODE=offset LENS_CURSOR_MODE=system
+LENS_POS=(143,664) LENS_CENTER=(253,744) LENS_CURSOR=(119,640) LENS_CENTERED=false LENS_CURSOR_OFFSET=(134,104) LENS_SOURCE=(64,600,174,680)
+LENS_TICKS=80 LENS_CURSOR_UPDATES=51 LENS_UPDATES_CENTERED=0 LENS_UPDATES_OFF_CENTER=51
+MAG_SET_SOURCE ok=79 failed=0
+LENS_CLICK_THROUGH_WINDOWFROMPOINT=true LENS_STOLE_FOCUS=false LENS_RESIDUAL_WINDOW=false LENS_DEMO_RESULT=PASS
 ```
 
 说明：
 
-- 宿主窗口：`WS_POPUP` + `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW`（`SW_SHOWNOACTIVATE`），`SetLayeredWindowAttributes(LWA_ALPHA, 255)`；子窗口 `WC_MAGNIFIER` 220×160，`MAGTRANSFORM` 2x。
+- 宿主窗口：`WS_POPUP` + `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW`（`SW_SHOWNOACTIVATE`），`SetLayeredWindowAttributes(LWA_ALPHA, 255)`；子窗口 `WC_MAGNIFIER` 220×160，`MAGTRANSFORM` 2x。居中模式下子窗口带 `MS_SHOWMAGNIFIEDCURSOR`（镜内显示放大后的系统光标），并隐藏未放大的系统光标以避免双光标；偏移模式默认保留系统光标（`--cursor-mode system`）。
 - 防反馈：`SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)=ok` + `MagSetWindowFilterList(MW_FILTERMODE_EXCLUDE, host)=true`。
-- 位置：跟随光标，默认偏移 (+24, +24)，接近工作区边缘时翻转/钳制到工作区内；`--seconds 8` 到点自动退出（本次 `exit_reason=timeout`）。
-- 自动化验证：宿主/子窗口创建成功，`MagSetWindowTransform`/`MagSetWindowSource` 成功（317/317 非首 tick 更新，0 失败），`WindowFromPoint` 在放大镜中心命中下层窗口（点击穿透 true），前台窗口未变化且未抢焦点，退出后 `IsWindow=false`（无残留窗口）。
-- 计时 tick 约 40 Hz（318 ticks / 8s，`SetTimer(16ms)`）；`lens` 的 `MAG_SET_SOURCE` 每个 tick 刷新一次。
+- 位置与边缘：默认窗口以光标为中心（`LENS_CENTERED=true`、`LENS_CURSOR_OFFSET=(0,0)`）；靠近屏幕边缘时窗口夹取到显示器工作区/范围并调整 `MagSetWindowSource`，保持光标下的内容映射到光标实际位置（README 有换算公式与示例）。偏移模式 `--offset dx,dy` 保留旧行为。
+- 自动化验证：居中/偏移两种模式均 `LENS_DEMO_RESULT=PASS`；`MagSetWindowSource` 成功（居中 158/158，偏移 79/79），`WindowFromPoint` 点击穿透 true，未抢焦点，退出后无残留窗口；`MAG_SHOW_SYSTEM_CURSOR_RESTORE=true`。
+- 计时 tick 约 40 Hz（`SetTimer(16ms)`）。
+- 旧版首轮数据（偏移模式 8s：318 ticks / 166 updates / source 317 ok）仅作历史参考，已被上述居中改版替代。
 
-结论：**PASS**（自动化检查）。放大镜内容是否肉眼可见、放大倍率/位置观感、是否存在闪烁或自反馈，**尚未目视验证**，见「人工验证步骤」。
+结论：**PASS**（自动化检查，居中与偏移均通过）。**居中版目视复测（放大镜视觉、双光标、边缘夹取观感）仍待 owner 确认**；旧版人工初测未发现大问题，但指出了偏移导致的视线错位问题，故做此改版。
 
 ---
 
@@ -250,13 +267,18 @@ WINDOW_CAPTURE_DEMO_RESULT=PASS
 
 ## 7. 人工验证步骤（待 owner 执行，尚未进行）
 
-> 以下项目本轮**未完成**目视/交互/会议共享验证，请按步骤确认。
+> 以下项目本轮**未完成完整目视/交互/会议共享验证**。Owner 已做过一轮人工初测：lens/overlay/window-capture 基本可用、未发现大问题；同时指出旧版放大镜右下偏移导致观众视线错开，已改为默认光标居中（见第 3 节），居中版需再目视确认。
 
-1. **放大镜目视**（Git Bash，`spikes/stage0/` 下）：
+1. **放大镜目视（居中改版）**（Git Bash，`spikes/stage0/` 下）：
    ```sh
    timeout 25 ./target/debug/guidesense-stage0-spike.exe lens-demo --seconds 8
    ```
-   移动鼠标：光标右下方 (+24,+24) 应出现 220×160 的 2x 放大镜，实时跟随并放大光标周围约 110×80 的屏幕内容，无明显延迟/拖影/自反馈（镜子套镜子）；放大镜内应显示系统光标；在放大镜上点击应穿透到下方窗口；按 `Esc` 应提前退出并打印 `LENS_EXIT_REASON=esc_key`；结束后桌面不应残留窗口。
+   移动鼠标：放大镜窗口应**以光标为中心**，实时显示光标周围约 110×80 内容并放大 2x；光标位于镜内中心，视线无需离开光标；应只见单个放大光标、无双影/拖影/自反馈（镜子套镜子）。把光标移到屏幕四边/任务栏：放大镜被夹在屏幕内，光标仍在放大内容对应位置，无黑边/错位。在放大镜上点击应穿透到下层窗口；按 `Esc` 提前退出并输出 `LENS_EXIT_REASON=esc_key`；结束后无残留窗口。
+   偏移模式回归（可选）：
+   ```sh
+   timeout 25 ./target/debug/guidesense-stage0-spike.exe lens-demo --offset 24,24 --seconds 8
+   ```
+   应表现为旧版右下角放大镜；`--cursor-mode system|both` 可对照光标显示效果；`--no-exclude` 跳过 WDA 排除。
 2. **覆盖层目视与交互**：
    ```sh
    timeout 25 ./target/debug/guidesense-stage0-spike.exe overlay-demo --seconds 8
