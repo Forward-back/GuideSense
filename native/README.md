@@ -26,7 +26,7 @@ Rust 原生 sidecar 源码目录，承载 GuideSense 的全部实时热路径能
 
 **占位，未实现。** 目录中仅有本说明文档；没有 `Cargo.toml`、源码、spike 原型或构建产物。
 
-**工具链现状**：Rust（stable-msvc）与 MSVC Build Tools 尚未安装；实现前必须先安装并完成阶段 0 技术 spike（`docs/ROADMAP.md`、`docs/ARCHITECTURE.md` 第 15 节）。
+**工具链现状**：Rust 双工具链均已安装（1.100.1，`D:\DevTools\Rust`）：默认 `stable-x86_64-pc-windows-msvc`，以及用于阶段 0 spike 与早期开发的 `stable-x86_64-pc-windows-gnu`（见 `docs/decisions/ADR-0005-stage0-gnu-toolchain-fallback.md`）。MSVC Build Tools 因微软 CDN 阻塞尚未安装，MSVC 最小链接验证与回切安排见 `docs/PROGRESS.md`。Cargo 使用 USTC sparse 镜像（`D:\DevTools\Rust\cargo\config.toml`）；本机拉取依赖需设置 `NO_PROXY=mirrors.ustc.edu.cn` 绕过失效的 `127.0.0.1` 代理。GNU 阶段需避免引入依赖 MSVC/C++ 构建脚本的 crate，若引入 C/C++ 依赖或出现兼容问题需记录并评估。实现前必须先完成阶段 0 技术 spike（`docs/ROADMAP.md`、`docs/ARCHITECTURE.md` 第 15 节），最终发布构建以 MSVC 为基线。
 
 ## 后续实现要点
 

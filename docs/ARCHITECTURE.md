@@ -5,7 +5,7 @@
 | 文档版本 | v0.1（初稿） |
 | 日期 | 2026-12-21 |
 | 状态 | 初稿。基于需求对齐结论编写，**尚未经过实现或技术 spike 验证** |
-| 关联文档 | `docs/PRD.md`、`docs/ROADMAP.md`、`docs/decisions/ADR-0001` ~ `ADR-0004` |
+| 关联文档 | `docs/PRD.md`、`docs/ROADMAP.md`、`docs/decisions/ADR-0001` ~ `ADR-0005` |
 
 ---
 
@@ -501,7 +501,7 @@ stateDiagram-v2
 
 ## 15. 技术 spike 清单
 
-实现前必须完成阶段 0 spike（见 `docs/ROADMAP.md`）。每个 spike 输出结论、数据与对本文档的修订建议。前置条件：安装 Rust（stable-msvc）与 MSVC Build Tools（当前环境仅有 Node v24.14.1、npm 11.11.0、Git 2.54）。
+实现前必须完成阶段 0 spike（见 `docs/ROADMAP.md`）。每个 spike 输出结论、数据与对本文档的修订建议。前置条件：安装 Rust 工具链；最终发布基线要求 MSVC Build Tools，但阶段 0 spike 可在 GNU 工具链下先行（见 `docs/decisions/ADR-0005-stage0-gnu-toolchain-fallback.md`）。当前工具链状态：Node v24.14.1、npm 11.11.0、Git 2.54 已安装；Rust `stable-x86_64-pc-windows-msvc`（1.100.1，默认工具链）与 `stable-x86_64-pc-windows-gnu`（1.100.1，阶段 0 与早期开发临时使用）均已安装；MSVC Build Tools 因微软 CDN 下载阻塞尚未安装，MSVC 最小链接验证与回切安排见 `docs/PROGRESS.md`。技术选型不变：sidecar 仍基于 Rust + `windows` crate。
 
 | 编号 | Spike | 目标与验证要点 | 通过标准 |
 | --- | --- | --- | --- |

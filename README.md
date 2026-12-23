@@ -6,9 +6,10 @@ GuideSense 是一款面向知识型讲解者（教师/培训师、产品经理�
 
 需求对齐已经完成。本仓库目前只包含产品与架构文档、目录骨架和占位 README，**尚无任何业务代码、依赖或可运行的构建**。
 
-- 已落地：初步需求（PRD）、架构设计初稿（ARCHITECTURE）、路线图（ROADMAP）、4 份架构决策记录（ADR）、MIT 许可证、目录骨架。
+- 已落地：初步需求（PRD）、架构设计初稿（ARCHITECTURE）、路线图（ROADMAP）、5 份架构决策记录（ADR）、MIT 许可证、目录骨架。
+- 进行中：工具链准备（阶段 0 前置）——Rust 双工具链（`stable-msvc` 与 `stable-gnu`）已安装；阶段 0 spike 与早期开发临时使用 GNU 工具链（见 [ADR-0005](docs/decisions/ADR-0005-stage0-gnu-toolchain-fallback.md)）；MSVC Build Tools 受微软 CDN 下载阻塞尚未安装，MSVC 仍为最终发布基线；详情见 [docs/PROGRESS.md](docs/PROGRESS.md)。
 - 未开始：技术 spike、工程实现、依赖安装、打包配置。
-- 实现前必须先完成 `docs/ROADMAP.md` 中的阶段 0 技术 spike。
+- 实现前必须先完成 `docs/ROADMAP.md` 中的阶段 0 技术 spike（可在 GNU 工具链下先行）。
 
 ## 文档索引
 
@@ -17,10 +18,12 @@ GuideSense 是一款面向知识型讲解者（教师/培训师、产品经理�
 | [docs/PRD.md](docs/PRD.md) | 产品需求文档（v0.1 初稿）：定位、用户与场景、功能与非功能需求、MVP 验收脚本、开放问题 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 架构设计初稿：进程职责、窗口与 Z 序、坐标与 DPI、捕获与跟踪、状态机、IPC、降级、性能、spike 清单 |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | 路线图：阶段 0 spike、MVP v0.1、二阶段四类优先级、未来项、明确不做/待评估项 |
+| [docs/PROGRESS.md](docs/PROGRESS.md) | 进度记录：工具链安装进展、MSVC CDN 阻塞复测、GNU 工具链回退与下一步 |
 | [docs/decisions/ADR-0001-scope-live-local-windows.md](docs/decisions/ADR-0001-scope-live-local-windows.md) | ADR：首版范围——现场实时、Windows 10/11、本地单机、知识型讲解者 |
 | [docs/decisions/ADR-0002-annotation-tracking-lifecycle.md](docs/decisions/ADR-0002-annotation-tracking-lifecycle.md) | ADR：通用屏幕视觉跟踪锚定与标注生命周期 |
 | [docs/decisions/ADR-0003-tech-framework-electron-rust-sidecar.md](docs/decisions/ADR-0003-tech-framework-electron-rust-sidecar.md) | ADR：Electron 控制面 + Rust sidecar 热路径，及 Win11 24H2+ 镜像合成路线 |
 | [docs/decisions/ADR-0004-overlay-output-and-degradation.md](docs/decisions/ADR-0004-overlay-output-and-degradation.md) | ADR：置顶覆盖层输出、整屏共享与降级策略 |
+| [docs/decisions/ADR-0005-stage0-gnu-toolchain-fallback.md](docs/decisions/ADR-0005-stage0-gnu-toolchain-fallback.md) | ADR：阶段 0 临时使用 GNU 工具链、MSVC 仍为最终发布基线 |
 
 ## 目标平台与技术栈摘要
 
@@ -46,11 +49,13 @@ GuideSense/
 │  ├─ PRD.md
 │  ├─ ARCHITECTURE.md
 │  ├─ ROADMAP.md
+│  ├─ PROGRESS.md
 │  └─ decisions/
 │     ├─ ADR-0001-scope-live-local-windows.md
 │     ├─ ADR-0002-annotation-tracking-lifecycle.md
 │     ├─ ADR-0003-tech-framework-electron-rust-sidecar.md
-│     └─ ADR-0004-overlay-output-and-degradation.md
+│     ├─ ADR-0004-overlay-output-and-degradation.md
+│     └─ ADR-0005-stage0-gnu-toolchain-fallback.md
 ├─ src/                         # Electron 控制面（TypeScript）
 │  ├─ README.md
 │  ├─ main/                     # Electron 主进程
@@ -75,10 +80,12 @@ GuideSense/
 | Node.js | 已安装 v24.14.1 |
 | npm | 已安装 11.11.0 |
 | Git | 已安装 2.54 |
-| Rust（stable-msvc） | **未安装**，首次实现前需要安装 |
-| MSVC Build Tools（C++ 工具链） | **未安装**，首次实现前需要安装 |
+| Rust（stable-msvc） | 已安装 1.100.1（默认工具链），位于 `D:\DevTools\Rust`（`RUSTUP_HOME` / `CARGO_HOME` 已持久化到用户级环境变量） |
+| Rust（stable-gnu） | 已安装 1.100.1（`--profile minimal`）；阶段 0 spike 与早期开发临时使用（见 [ADR-0005](docs/decisions/ADR-0005-stage0-gnu-toolchain-fallback.md)） |
+| Cargo | 已配置 USTC sparse 镜像（`D:\DevTools\Rust\cargo\config.toml`）；本机拉取依赖需设置 `NO_PROXY=mirrors.ustc.edu.cn` 绕过失效的 `127.0.0.1` 代理 |
+| MSVC Build Tools（C++ 工具链） | **未安装**；bootstrapper 已下载到 `D:\DevTools\VS2022\vs_BuildTools.exe`，受微软 CDN 下载速度阻塞；仍为最终发布基线 |
 
-当前仓库没有安装任何依赖，也没有构建脚本。实现顺序：安装 Rust 与 MSVC Build Tools → 完成阶段 0 技术 spike → 再开始 MVP v0.1 编码。
+当前仓库没有安装任何依赖，也没有构建脚本。进度、阻塞复测数据与下一步见 `docs/PROGRESS.md`。实现顺序：在 GNU 工具链下完成阶段 0 技术 spike，再开始 MVP v0.1 编码；MSVC Build Tools 安装与 MSVC 最小链接验证列为后续/发布前事项，通过后切回 MSVC 基线。
 
 ## 许可证
 

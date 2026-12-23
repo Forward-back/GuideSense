@@ -4,8 +4,8 @@
 | --- | --- |
 | 文档版本 | v0.1（初稿） |
 | 日期 | 2026-12-21 |
-| 当前阶段 | 阶段 0 未开始（工具链未齐备：Rust / MSVC Build Tools 尚未安装） |
-| 关联文档 | `docs/PRD.md`、`docs/ARCHITECTURE.md`、`docs/decisions/ADR-0001` ~ `ADR-0004` |
+| 当前阶段 | 阶段 0 待开始（Rust GNU 可用，可开始 spike；MSVC Build Tools 待安装，为后续/发布前事项，见 `docs/PROGRESS.md`） |
+| 关联文档 | `docs/PRD.md`、`docs/ARCHITECTURE.md`、`docs/decisions/ADR-0001` ~ `ADR-0005` |
 
 ---
 
@@ -34,7 +34,9 @@
 **前置准备**：
 
 - 当前环境已安装 Node v24.14.1、npm 11.11.0、Git 2.54。
-- 安装 Rust（stable-msvc）与 MSVC Build Tools（C++ 工具链）——当前未安装。
+- Rust 已安装（1.100.1，`D:\DevTools\Rust`）：`stable-x86_64-pc-windows-gnu` 可用于阶段 0 spike 与早期开发（`cargo +stable-x86_64-pc-windows-gnu` 或设置 `RUSTUP_TOOLCHAIN`）；`stable-x86_64-pc-windows-msvc` 为默认工具链与最终发布基线。
+- MSVC Build Tools（C++ 工具链）因微软 CDN 下载阻塞尚未安装（bootstrapper 已下载）；列为后续/发布前事项，不阻塞阶段 0 spike。安装并验证 MSVC 最小链接 smoke 后切回 MSVC 基线（见 `docs/decisions/ADR-0005-stage0-gnu-toolchain-fallback.md` 与 `docs/PROGRESS.md`）。
+- Cargo 使用 USTC sparse 镜像；本机拉取依赖需设置 `NO_PROXY=mirrors.ustc.edu.cn` 绕过失效的 `127.0.0.1` 代理。
 - 准备测试设备：Windows 11 24H2（build 26100.8038+）或 Windows 11 26H1；Windows 10 或 Win11 24H2 以下系统；主流会议软件；可选双显示器（不同 DPI 更佳）。
 
 **Spike 清单**（详见 `docs/ARCHITECTURE.md` 第 15 节）：
