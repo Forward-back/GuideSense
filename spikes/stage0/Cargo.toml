@@ -7,6 +7,8 @@ publish = false
 [dependencies]
 windows = { version = "0.101.0", features = [
     "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_Media",
     "Win32_System_Registry",
     "Win32_System_LibraryLoader",
     "Win32_System_SystemInformation",
@@ -23,7 +25,9 @@ windows = { version = "0.101.0", features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D_Fxc",
     "Win32_Graphics_Direct3D11",
     "Graphics_Capture",
+    "Graphics_DirectX_Direct3D11",
     "Foundation",
 ] }
