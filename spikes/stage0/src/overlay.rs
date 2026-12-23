@@ -247,7 +247,8 @@ unsafe extern "system" fn overlay_wndproc(
 
 pub fn run(args: &[String]) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let seconds = crate::util::seconds_arg(args, 8.0);
-    println!("overlay-demo: seconds={seconds:.1}");
+    let no_exclude = args.iter().any(|a| a == "--no-exclude");
+    println!("overlay-demo: seconds={seconds:.1} no_exclude={no_exclude}");
 
     let result: Result<()> = (|| unsafe {
         let hinstance: windows::Win32::Foundation::HINSTANCE = GetModuleHandleW(None)?.into();
@@ -313,9 +314,13 @@ pub fn run(args: &[String]) -> std::result::Result<(), Box<dyn std::error::Error
             ),
             Err(e) => println!("LAYERED_ATTRS=readback_failed {}", crate::util::hr_string(&e)),
         }
-        match SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) {
-            Ok(()) => println!("WDA_EXCLUDEFROMCAPTURE=ok"),
-            Err(e) => println!("WDA_EXCLUDEFROMCAPTURE=failed {}", crate::util::hr_string(&e)),
+        if no_exclude {
+            println!("WDA_EXCLUDEFROMCAPTURE=skipped (--no-exclude)");
+        } else {
+            match SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) {
+                Ok(()) => println!("WDA_EXCLUDEFROMCAPTURE=ok"),
+                Err(e) => println!("WDA_EXCLUDEFROMCAPTURE=failed {}", crate::util::hr_string(&e)),
+            }
         }
 
         let screen_dc = GetDC(None);

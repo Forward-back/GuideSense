@@ -180,7 +180,8 @@ pub fn run(args: &[String]) -> std::result::Result<(), Box<dyn std::error::Error
         .unwrap_or(2.0);
     let host_w = 220i32;
     let host_h = 160i32;
-    println!("lens-demo: seconds={seconds:.1} size={host_w}x{host_h} zoom={zoom}x");
+    let no_exclude = args.iter().any(|a| a == "--no-exclude");
+    println!("lens-demo: seconds={seconds:.1} size={host_w}x{host_h} zoom={zoom}x no_exclude={no_exclude}");
     println!("LENS_HOST_SIZE={host_w}x{host_h} ZOOM={zoom}");
 
     let startup: Result<()> = (|| unsafe {
@@ -241,9 +242,13 @@ pub fn run(args: &[String]) -> std::result::Result<(), Box<dyn std::error::Error
             Ok(()) => println!("LAYERED_ATTRS=ok (alpha=255)"),
             Err(e) => println!("LAYERED_ATTRS=failed {}", crate::util::hr_string(&e)),
         }
-        match SetWindowDisplayAffinity(host, WDA_EXCLUDEFROMCAPTURE) {
-            Ok(()) => println!("WDA_EXCLUDEFROMCAPTURE=ok"),
-            Err(e) => println!("WDA_EXCLUDEFROMCAPTURE=failed {}", crate::util::hr_string(&e)),
+        if no_exclude {
+            println!("WDA_EXCLUDEFROMCAPTURE=skipped (--no-exclude)");
+        } else {
+            match SetWindowDisplayAffinity(host, WDA_EXCLUDEFROMCAPTURE) {
+                Ok(()) => println!("WDA_EXCLUDEFROMCAPTURE=ok"),
+                Err(e) => println!("WDA_EXCLUDEFROMCAPTURE=failed {}", crate::util::hr_string(&e)),
+            }
         }
 
         let lens = CreateWindowExW(
