@@ -323,7 +323,11 @@ pub fn run(args: &[String]) -> std::result::Result<(), Box<dyn std::error::Error
         .unwrap_or(2.0);
     let host_w = 220i32;
     let host_h = 160i32;
-    let no_exclude = args.iter().any(|a| a == "--no-exclude");
+    // P0 policy: lens stays visible in meeting/screen share by default (no WDA).
+    // --exclude opts into WDA_EXCLUDEFROMCAPTURE for comparison; --no-exclude is
+    // kept as a legacy alias that also skips WDA (and cancels --exclude).
+    let no_exclude_legacy = args.iter().any(|a| a == "--no-exclude");
+    let exclude = args.iter().any(|a| a == "--exclude") && !no_exclude_legacy;
     let mode = if args.iter().any(|a| a == "--offset" || a.starts_with("--offset=")) {
         let v = crate::util::arg_value(args, "--offset")
             .ok_or_else(|| boxed_err("--offset requires dx,dy (e.g. --offset 24,24)"))?;
@@ -357,7 +361,7 @@ pub fn run(args: &[String]) -> std::result::Result<(), Box<dyn std::error::Error
         LensMode::Center => (0, 0),
     };
     println!(
-        "lens-demo: seconds={seconds:.1} size={host_w}x{host_h} zoom={zoom}x mode={} offset={},{} cursor_mode={} no_exclude={no_exclude}",
+        "lens-demo: seconds={seconds:.1} size={host_w}x{host_h} zoom={zoom}x mode={} offset={},{} cursor_mode={} wda_exclude={exclude}",
         mode.label(),
         mode_offset.0,
         mode_offset.1,
@@ -429,13 +433,15 @@ pub fn run(args: &[String]) -> std::result::Result<(), Box<dyn std::error::Error
             Ok(()) => println!("LAYERED_ATTRS=ok (alpha=255)"),
             Err(e) => println!("LAYERED_ATTRS=failed {}", crate::util::hr_string(&e)),
         }
-        if no_exclude {
-            println!("WDA_EXCLUDEFROMCAPTURE=skipped (--no-exclude)");
-        } else {
+        if exclude {
             match SetWindowDisplayAffinity(host, WDA_EXCLUDEFROMCAPTURE) {
                 Ok(()) => println!("WDA_EXCLUDEFROMCAPTURE=ok"),
                 Err(e) => println!("WDA_EXCLUDEFROMCAPTURE=failed {}", crate::util::hr_string(&e)),
             }
+        } else if no_exclude_legacy {
+            println!("WDA_EXCLUDEFROMCAPTURE=skipped (--no-exclude legacy)");
+        } else {
+            println!("WDA_EXCLUDEFROMCAPTURE=skipped (default)");
         }
 
         let mut child_style = WS_CHILD | WS_VISIBLE;

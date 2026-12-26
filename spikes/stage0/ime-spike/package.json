@@ -1,0 +1,14 @@
+{
+  "name": "guidesense-ime-spike",
+  "version": "0.1.0",
+  "private": true,
+  "description": "GuideSense stage0 S-9: transparent always-on-top click-through overlay with IME text input mode",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "selftest": "electron . --self-test"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0"
+  }
+}

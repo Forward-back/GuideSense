@@ -1,10 +1,13 @@
 mod capture;
 mod excl;
 mod info;
+mod ipc;
 mod lens;
 mod overlay;
+mod track;
 mod util;
 mod wincap;
+mod zoommath;
 
 use std::process::ExitCode;
 
@@ -23,6 +26,10 @@ fn print_help() {
     println!("                           Topmost click-through overlay with cursor ring / click ripples");
     println!("  window-capture-demo [--seconds 8] [--window-title <title>]");
     println!("                           WGC CreateForWindow + D3D11 scaled render into a topmost viewer");
+    println!("  zoom-math                S-6 cursor-anchored zoom state machine + spring simulation (60/120Hz)");
+    println!("  track-probe [--no-wgc]   S-8 template tracking core + synthetic benchmark (+ WGC window observation)");
+    println!("  ipc-bench                S-7 named-pipe handshake, RTT/throughput, crash-recovery fault injection");
+    println!("  ipc-server               Internal child mode for ipc-bench (pipe name/token via env)");
     println!("  help                     Show this help");
 }
 
@@ -43,6 +50,10 @@ fn main() -> ExitCode {
         "lens-demo" => lens::run(&args),
         "overlay-demo" => overlay::run(&args),
         "window-capture-demo" => wincap::run(&args),
+        "zoom-math" => zoommath::run(&args),
+        "track-probe" => track::run(&args),
+        "ipc-bench" => ipc::run(&args),
+        "ipc-server" => ipc::server_main(),
         "help" | "-h" | "--help" | "" => {
             print_help();
             Ok(())

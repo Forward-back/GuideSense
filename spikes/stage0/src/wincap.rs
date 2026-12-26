@@ -45,8 +45,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW,
     GetSystemMetrics, IsWindow, KillTimer, LoadCursorW, PeekMessageW, RegisterClassExW, SetTimer, ShowWindow, TranslateMessage, IDC_ARROW, MSG, PM_REMOVE,
-    SM_CXSCREEN, SW_SHOWNOACTIVATE, WM_ERASEBKGND, WM_PAINT, WM_QUIT,
+    SM_CXSCREEN, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WM_ERASEBKGND, WM_PAINT, WM_QUIT,
     WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SetWindowDisplayAffinity,
 };
 use windows::core::HSTRING;
 
@@ -483,6 +484,12 @@ pub fn run(args: &[String]) -> std::result::Result<(), Box<dyn std::error::Error
             "VIEWER_WINDOW=ok hwnd=0x{:X} pos=({vx},{vy}) size={vw}x{vh}",
             viewer_hwnd.0 as usize
         );
+        // The viewer is an auxiliary window (not the stage/overlay), so it
+        // defaults to hidden from screen capture per the P0 visibility policy.
+        match SetWindowDisplayAffinity(viewer_hwnd, WDA_EXCLUDEFROMCAPTURE) {
+            Ok(()) => println!("VIEWER_WDA_EXCLUDEFROMCAPTURE=ok"),
+            Err(e) => println!("VIEWER_WDA_EXCLUDEFROMCAPTURE=failed {}", hr_string(&e)),
+        }
 
         // Swap chain + render target.
         let factory1: IDXGIFactory1 = CreateDXGIFactory1()?;

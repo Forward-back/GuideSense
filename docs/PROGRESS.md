@@ -163,4 +163,16 @@
 
 **下一步**：同步上述决策到 PRD/ARCHITECTURE/PROGRESS 后，启动 S-8、S-7、S-9、S-6 等不依赖新 build 的 spike；整屏舞台实现按能力门控，S-1/S-2 会议共享与多屏真实硬件待补测。
 
+---
+
+## 2026-12-26 阶段 0 第二轮 spike（S-6 / S-7 / S-8 / S-9，`spike/stage0`）
+
+- **默认捕获可见性对齐**：`lens-demo`/`overlay-demo` 默认不设 `WDA_EXCLUDEFROMCAPTURE`（输出 `skipped (default)`，会议共享可见），`--exclude` 为对照开关、旧 `--no-exclude` 兼容；`window-capture-demo` viewer 作为辅助窗口设 WDA。回归均 PASS。
+- **S-6 `zoom-math`**（PASS）：`IDLE→ENGAGE→FOLLOW→RELEASE` 状态机 + 闭式 2 阶弹簧；推荐 `f=10Hz, ζ=1.0`（临界阻尼）；1.0→1.5x 稳定 116.7ms、过冲 0.000%、内部锚定误差 0.0000px、边界违规 0；夹取时无黑边、移回后 1 帧内重锁；7 个单元测试通过。
+- **S-8 `track-probe`**（PASS）：96×96 模板、运动自适应 ROI、金字塔 ZNCC（L0/L1/L2/L3）、三尺度 0.97/1.0/1.03、距离先验消歧、`match 0.70 / acquire 0.90+margin 0.03`、失败 ≥300ms 淡出/成功 ≥300ms 恢复、出视口立即隐藏+全帧重捕获。合成 7 场景 mean 0.01–0.23px、≤24px 100%；30/50 锚点 9.7/16.3ms（≈325µs/锚点）；真实 WGC 自建 960×540 窗口观测 mean 0.07px、fade/recover 312ms、PASS。
+- **S-7 `ipc-bench`**（PASS）：命名管道 `GSIP/v1` magic/version/token 握手；RTT p50/p95/max 9.3/19.4/58.7µs（目标 ≤5ms）；64KiB 批量 ~2103MB/s、小消息 ~90k msg/s；kill/崩溃检测 ~1.8–1.9ms、挂起检测 501ms、重启握手 ~42–44ms、正常 shutdown 2.5ms；坏 token 拒绝；6 子进程全部回收、0 残留。
+- **S-9 `ime-spike`**（部分 PASS）：Electron 33.2.0 经 npmmirror 26s 安装；透明置顶点击穿透/可交互切换 + 中文 IME 输入态原型，自测 12/12 PASS（状态切换、DOM 聚焦、模拟 composition+Enter 提交、Esc 取消、悬停捕获）；已知限制：退出输入态后 `win.isFocused()` 仍为 true，底层焦点恢复与真实中文 IME 需人工验证（见 `spikes/stage0/ime-spike/README.md`）。
+- 详细数据/命令/限制见 `spikes/stage0/RESULTS.md` 第 9 节与 `spikes/stage0/README.md`。
+
+
 
