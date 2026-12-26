@@ -159,9 +159,10 @@ sidecar **不创建业务 UI**（不显示文字面板、菜单或设置），�
 ### 4.3 自捕获与递归的避免
 
 - 舞台捕获必须排除 GuideSense 的全部顶层窗口（舞台、光标特效层、标注覆盖层、局部放大镜、工具条、设置窗口），否则会出现“镜中镜”递归与性能雪崩。
-- 在 Windows 11 24H2（build 26100.8038+）/ Windows 11 26H1 上，计划使用 `Windows.Graphics.Capture` 的 `IDisplayGraphicsCaptureSession.SetWindowExclusionList`（`IGraphicsCaptureSession7`）排除自身窗口。Electron 拥有的窗口句柄由 Electron 经 IPC 提供（`getNativeWindowHandle`），具体传递与排除方式由 spike S-1 验证。
-- 在排除列表能力不可用或经验证不生效的版本上，**不启用舞台捕获**，直接进入降级路径。
-- 跟踪捕获源使用前台窗口内容捕获（非整屏），天然不包含置顶覆盖层；但仍需验证（spike S-8）。
+- 在 Windows 11 24H2（build 26100.8038+）/ Windows 11 26H1 上，计划使用 `Windows.Graphics.Capture` 的 `IDisplayGraphicsCaptureSession.SetWindowExclusionList`（`IGraphicsCaptureSession7`）排除自身窗口。Electron 拥有的窗口句柄由 Electron 经 IPC 提供（`getNativeWindowHandle`），具体传递与排除方式由 spike S-1 验证；实现可先按能力探测门控写好，端到端实测在满足 build 的环境补做。
+- 在排除列表能力不可用或经验证不生效的版本上，**不启用舞台捕获**，直接进入降级路径；当前实测机 build 26100.6725 属于此列（QI 返回 `E_NOINTERFACE`）。
+- **屏幕捕获可见性策略（已确定）**：标注覆盖层与局部放大镜**默认不设置** `WDA_EXCLUDEFROMCAPTURE`，确保会议软件共享整屏时观众能看到全部效果；`WC_MAGNIFIER` 用 `MagSetWindowFilterList(MW_FILTERMODE_EXCLUDE)` 排除自身防反馈。辅助窗口（工具条、设置窗口）默认设置 `WDA_EXCLUDEFROMCAPTURE` 从共享画面隐藏；S-2 验证会议软件兼容性，若异常则回退为自动隐藏或移至非演示屏。设置中可保留隐藏辅助窗口的开关。
+- 跟踪捕获源固定使用前台窗口内容捕获（非整屏，天然不包含置顶覆盖层）；S-8 验证精度/性能与遮挡语义，不再以整屏捕获作为跟踪主路径。
 
 ## 5. 坐标与 DPI 模型
 
@@ -206,9 +207,9 @@ sidecar **不创建业务 UI**（不显示文字面板、菜单或设置），�
 | 角色 | 来源 | 用途 | 关键约束 |
 | --- | --- | --- | --- |
 | **舞台捕获** | 演示屏整屏：`Windows.Graphics.Capture` 显示器捕获（`CreateForMonitor`） | 整屏跟随缩放的镜像纹理 | 排除 GuideSense 自身全部窗口；关闭光标捕获；只处理一台演示屏；帧进入 D3D11 纹理后直接合成，不经过 CPU 回读 |
-| **跟踪捕获** | 建议主路径：`Windows.Graphics.Capture` 前台窗口内容捕获（`CreateForWindow`） | 锚点模板提取与逐帧匹配 | 不包含 GuideSense 置顶覆盖层，避免模板/匹配被自身像素污染；窗口移动时需处理窗口坐标系到屏幕坐标系的换算；窗口最小化/不可见时视为失配 |
+| **跟踪捕获** | 已确定主路径：`Windows.Graphics.Capture` 前台窗口内容捕获（`CreateForWindow`） | 锚点模板提取与逐帧匹配 | 不包含 GuideSense 置顶覆盖层，避免模板/匹配被自身像素污染；覆盖浏览器/PDF/PPT/IDE 等前台应用窗口；桌面图标区/多窗口同屏的非前台窗口不跟踪；窗口移动时需处理窗口坐标系到屏幕坐标系的换算；窗口最小化/不可见时视为失配 |
 
-**待验证风险（spike S-8）**：跟踪捕获源采用“前台窗口内容捕获”是建议主路径，尚未验证。需要与“全屏捕获 + 掩码/排除”备选方案对比跟踪精度、性能与遮挡语义（窗口被其他窗口遮挡时 WGC 窗口捕获仍可能返回该窗口内容，UI 语义需在 spike 中确认）。在 spike 结论出来之前，不得将其视为已解决事实。
+**S-8 验证范围（捕获源已定）**：捕获源固定为“前台窗口内容捕获”，不再与“全屏捕获 + 遮罩/排除”做路线对比；S-8 用于验证模板算法、ROI、精度、性能与锚点数量上限，并确认窗口被遮挡/移动/切换标签页等 UI 语义（窗口被其他窗口遮挡时 WGC 窗口捕获仍可能返回该窗口内容）。
 
 ### 6.2 锚点创建
 
@@ -299,7 +300,7 @@ stateDiagram-v2
 
 ### 8.1 局部放大镜（Windows 10/11 全版本）
 
-- sidecar 启动时调用 `MagInitialize`；在需要显示时创建 `WC_MAGNIFIER` 控件窗口（置顶、`WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`、`WS_POPUP`），退出时调用 `MagUninitialize`。原型另用 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` 避免宿主被 WGC 捕获，并用 `MagSetWindowFilterList(MW_FILTERMODE_EXCLUDE)` 将放大镜自身排除出放大源。
+- sidecar 启动时调用 `MagInitialize`；在需要显示时创建 `WC_MAGNIFIER` 控件窗口（置顶、`WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`、`WS_POPUP`），退出时调用 `MagUninitialize`。**产品默认不设置** `WDA_EXCLUDEFROMCAPTURE`，保证会议共享整屏能看到放大镜；防反馈通过 `WC_MAGNIFIER` 自带的 `MagSetWindowFilterList(MW_FILTERMODE_EXCLUDE)` 排除放大镜自身、以及跟踪采用前台窗口捕获实现。（`spikes/stage0` 原型为对照测试曾默认加 WDA，需按此产品策略调整。）
 - **默认光标居中**：宿主窗口以光标为中心放置（左上角 = 光标 − 窗口尺寸/2）；放大源矩形大小 = 放大镜窗口大小 / 倍率（默认 1.75x，可调 1.25x–2.5x；phase 0 原型 2x、220×160），同样以光标为中心，通过 `MagSetWindowSource` 每帧更新，并用 `MagSetWindowTransform` 设置倍率。观众视线落在光标上时即看到放大内容。
 - **边缘夹取与源偏移**：靠近屏幕边缘时宿主窗口夹取到光标所在显示器的工作区 `rcWork`（光标在任务栏等非工作区时改用显示器范围 `rcMonitor`），保证窗口不越出屏幕。此时调整源矩形，使光标下的内容仍映射到光标在窗口中的实际位置：`source.left = cursor.x − round((cursor.x − window.x) / zoom_x)`（纵向同理，`zoom_x = host_w / src_w`），源矩形随窗口平移并限制在显示器范围内，避免黑边或源错位。
 - **偏移模式（可选，非默认）**：设置可切换为旧式右下方偏移（如 +24,+24；越界翻转/钳制），源矩形仍以光标为中心；仅作对照/特殊遮挡场景使用。
@@ -466,6 +467,8 @@ stateDiagram-v2
 | IPC 往返 | ≤5ms 目标 | 命名管道请求-响应 |
 | 空闲 CPU | 低占用 | 1.0x 且无活跃标注/特效时不做捕获合成；基线数值在 spike 中测量后确定 |
 
+**验收口径（已确定）**：以上均为性能目标；MVP 硬验收为演示脚本跑通。性能数据记录在案并持续优化，不为单项帧率指标（如当前实测 WGC 主屏约 48fps、`WM_TIMER` 约 40Hz）阻断开发或验收；正式实现应改用帧驱动/高精度等待而非 16ms `WM_TIMER` 轮询。
+
 ### 13.2 sidecar 线程模型
 
 | 线程 | 职责 | 约束 |
@@ -508,17 +511,19 @@ stateDiagram-v2
 
 | 编号 | Spike | 目标与验证要点 | 通过标准 |
 | --- | --- | --- | --- |
-| S-1 | 排除列表防自捕获 | 在 Win11 24H2（build 26100.8038+）/ Win11 26H1 验证 `IDisplayGraphicsCaptureSession.SetWindowExclusionList`（`IGraphicsCaptureSession7`）：显示器捕获排除 sidecar 自身窗口以及 Electron 创建的舞台外窗口（标注覆盖层、工具条、设置、放大镜）；验证跨进程窗口句柄的传递与失效行为、能力探测方法 | 捕获帧中不出现 GuideSense 任何窗口，无镜中镜递归；能力探测在支持/不支持系统上判定正确；能给出明确的“不可用”判定 |
-| S-2 | 会议共享可见性 | 用主流会议软件（如 Teams、Zoom、腾讯会议、钉钉、飞书等）共享整个屏幕，观察 DirectComposition 置顶分层舞台窗口、光标特效层、Electron 透明覆盖层、`WC_MAGNIFIER` 是否被远端看到；记录各软件捕获后端差异；确认单窗口共享看不到覆盖层的限制 | 整屏共享时远端可见全部效果、无黑屏/闪烁；形成各会议软件兼容性记录与注意事项 |
-| S-3 | 延迟 | 建立量化方法（如帧计数/高精度计时/高速摄像对照）测量：整屏缩放附加延迟（捕获帧时间→呈现帧）、输入到光标特效延迟、IPC 往返延迟、捕获冷启动时间与 1.0x 挂起可行性 | 整屏缩放附加延迟 ≤2 帧；特效延迟 ≤50ms；IPC 往返 ≤5ms（或记录差距与优化方案） |
+| S-1 | 排除列表防自捕获 | 在 Win11 24H2（build 26100.8038+）/ Win11 26H1 验证 `IDisplayGraphicsCaptureSession.SetWindowExclusionList`（`IGraphicsCaptureSession7`，IID `bb91f61b-218a-587d-8580-2701a74c0525`）：显示器捕获排除 sidecar 自身窗口以及 Electron 创建的舞台外窗口；验证跨进程窗口句柄传递与能力探测。**现状**：当前 build 26100.6725 QI 返回 `E_NOINTERFACE`，代码先按能力门控实现，实测发布前补。 | 捕获帧中不出现 GuideSense 任何窗口，无镜中镜递归；能力探测在支持/不支持系统上判定正确 |
+| S-2 | 会议共享可见性 | 用主流会议软件（如 Teams、Zoom、腾讯会议、钉钉、飞书等）共享整个屏幕，观察 DirectComposition 置顶分层舞台窗口、光标特效层、Electron 透明覆盖层、`WC_MAGNIFIER` 是否被远端看到；验证覆盖层/放大镜默认允许捕获策略与辅助窗口 WDA 隐藏策略（默认 vs 回退自动隐藏/非演示屏） | 整屏共享时远端可见覆盖层/放大镜，辅助窗口不可见且无黑屏/闪烁；形成各会议软件兼容性记录 |
+| S-3 | 延迟 | 建立量化方法（如帧计数/高精度计时/高速摄像对照）测量：整屏缩放附加延迟（捕获帧时间→呈现帧）、输入到光标特效延迟、IPC 往返延迟、捕获冷启动时间与 1.0x 挂起可行性 | 整屏缩放附加延迟 ≤2 帧；特效延迟 ≤50ms；IPC 往返 ≤5ms（或记录差距与优化方案）；数据记录并持续优化 |
 | S-4 | 点击穿透 / DPI / 提权窗口 | 验证 `WS_EX_LAYERED \| WS_EX_TRANSPARENT \| WS_EX_NOACTIVATE`（及 `WS_EX_NOREDIRECTIONBITMAP`、`WS_EX_TOOLWINDOW`）与 DirectComposition 的组合；点击穿透到普通窗口与提权窗口；覆盖层不抢焦点；逐显示器 DPI V2 与混合 DPI 下的对齐；Electron overlay 的穿透切换；中完整性进程无需管理员 | 穿透稳定、不抢焦点、DPI 正确；提权窗口与安全桌面行为有明确结论并记录限制 |
-| S-5 | 镜头多屏 DPI | 验证 `WC_MAGNIFIER` 在多显示器、混合 DPI、负坐标、屏幕边缘、光标跨屏时的定位/裁剪/清晰度；`MagShowSystemCursor` 行为；放大镜是否包含自身覆盖层/舞台 | 得出多屏定位与尺寸换算规则、镜内光标策略与已知限制 |
-| S-6 | 光标锚定注册 | 验证缩放中心随光标（光标锚定不变量）、无重影双光标（关闭捕获光标、不额外绘制镜像光标）、弹簧/阻尼参数在 60Hz 下的观感与稳定性、屏幕边缘平移约束、光标离开演示屏的行为 | 光标下内容保持在光标位置、无过冲抖动、无黑边、无双光标；输出推荐参数 |
-| S-7 | IPC / 崩溃恢复 | 命名管道吞吐与延迟基准；握手与令牌；kill/挂起 sidecar、kill Electron、正常退出等故障注入；重启时间与桌面状态恢复；钩子重装；残留窗口/卡键检查 | 延迟达标；崩溃后可自动重启并恢复；无残留窗口/钩子/卡键；正常退出干净 |
-| S-8 | 标注跟踪捕获源 | 对比“WGC 前台窗口捕获”与“整屏捕获 + 遮罩/排除”：覆盖层是否污染模板、精度、性能（核显、N 个锚点）、浏览器/PPT/PDF/Word/IDE 场景、滚动/窗口移动/缩放/切换标签页/动态内容；确定模板算法、ROI 与锚点数量上限 | 得出主路径与备选路径结论、精度指标与性能上限，满足 PRD A8 的容差建议（≤24 逻辑像素）与 ≤50ms 延迟目标 |
-| S-9 | （补充）透明覆盖层 IME 与焦点 | 验证 Electron 透明置顶默认穿透窗口切换为可交互并临时聚焦时，中文 IME 组合输入、候选窗定位、`Enter`/`Esc` 行为，及其对底层应用焦点的影响；工具条“可点击不抢焦点”的可行性 | 中文 IME 可正常输入并确认/取消；不破坏底层焦点与穿透状态；或给出后备方案 |
+| S-5 | 镜头多屏 DPI | 验证 `WC_MAGNIFIER` 在多显示器、混合 DPI、负坐标、屏幕边缘、光标跨屏时的定位/裁剪/清晰度；`MagShowSystemCursor` 行为；放大镜是否包含自身覆盖层/舞台。**验证边界（已确定）**：当前单屏 1920×1080@125% 实测，多屏/混合 DPI 用单元测试/模拟/代码审查覆盖，真实双屏作为发布前补测已知未测项 | 得出多屏定位与尺寸换算规则、镜内光标策略与已知限制；当前单屏边缘夹取/居中已通过自动化复测 |
+| S-6 | 光标锚定注册 | 验证缩放中心随光标（光标锚定不变量）、无重影双光标（关闭捕获光标、不额外绘制镜像光标）、弹簧/阻尼参数在 60Hz 下的观感与稳定性、屏幕边缘平移约束、光标离开演示屏的行为；可先做数学/状态机原型，真实舞台观感待 S-1 环境 | 光标下内容保持在光标位置、无过冲抖动、无黑边、无双光标；输出推荐参数 |
+| S-7 | IPC / 崩溃恢复 | 命名管道吞吐与延迟基准；握手与令牌；kill/挂起 sidecar、kill Electron、正常退出等故障注入；重启时间与桌面状态恢复；钩子重装；残留窗口/卡键检查（不依赖新 build，优先进行） | 延迟达标；崩溃后可自动重启并恢复；无残留窗口/钩子/卡键；正常退出干净 |
+| S-8 | 标注跟踪原型 | 捕获源已定为前台窗口 WGC 捕获（`CreateForWindow`）；验证模板算法、ROI、精度、性能（核显、N 个锚点）、浏览器/PPT/PDF/Word/IDE 场景、滚动/窗口移动/缩放/切换标签页/动态内容；确定锚点数量上限（不依赖新 build，优先进行） | 精度满足 PRD A8 容差建议（≤24 逻辑像素）与 ≤50ms 延迟目标；确定模板/ROI/上限 |
+| S-9 | 透明覆盖层 IME 与焦点 | 验证 Electron 透明置顶默认穿透窗口切换为可交互并临时聚焦时，中文 IME 组合输入、候选窗定位、`Enter`/`Esc` 行为，及其对底层应用焦点的影响；工具条“可点击不抢焦点”的可行性（不依赖新 build，优先进行） | 中文 IME 可正常输入并确认/取消；不破坏底层焦点与穿透状态；或给出后备方案 |
 
-**Spike 门槛**：S-1、S-2、S-4、S-7、S-8 为核心门槛；若 S-1 不通过或 S-2 显示会议共享不可见，必须重新评估整屏镜像合成路线（修订 ADR-0003 / ADR-0004）后再进入 MVP 实现。
+**阶段 0 第一轮现状（2026-12-24）**：`info`、`capture-probe`（约 47–48fps）、`lens-demo`（默认光标居中，复测 PASS）、`overlay-demo`、`window-capture-demo`（窗口捕获+D3D11 放大，延迟代理 avg 16.5ms）已实现并自动化通过；S-1 因当前 build 26100.6725 低于 26100.8038 被 BLOCKED；S-2 会议共享待实测。详见 `spikes/stage0/RESULTS.md` 与 `docs/PROGRESS.md`。
+
+**Spike 门槛（已调整）**：整屏舞台代码先按能力探测门控实现、发布前在满足 build 环境补做 S-1/S-2 实测；先完成不依赖新 build 的关键 spike（S-8 跟踪原型、S-7 IPC/崩溃恢复、S-9 IME/焦点、S-6 光标锚定状态机）后，即可并行开工 MVP 非整屏部分（控制面、局部放大镜、标注、跟踪）；若后续 S-1 不通过或 S-2 显示会议共享不可见，再重新评估整屏镜像合成路线（修订 ADR-0003 / ADR-0004）。
 
 ## 16. 目录职责
 
