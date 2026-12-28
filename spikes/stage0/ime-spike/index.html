@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>GuideSense IME Spike</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none;
+      font-family: "Segoe UI", "Microsoft YaHei", sans-serif; }
+    #panel { position: absolute; left: 16px; top: 16px; display: flex; gap: 10px; align-items: center;
+      padding: 10px 12px; background: rgba(24,24,28,.84); border: 1px solid rgba(255,176,32,.85);
+      border-radius: 12px; color: #fff; }
+    #btn { padding: 8px 14px; border-radius: 8px; border: 0; background: #ffb020; color: #1b1b1f;
+      font-weight: 600; cursor: pointer; }
+    #status { font-size: 12px; color: #ffd28a; }
+    #editor { display: none; position: absolute; left: 16px; top: 76px; width: 420px; padding: 12px;
+      background: rgba(24,24,28,.94); border: 1px solid #ffb020; border-radius: 12px; }
+    #ime-input { width: 100%; box-sizing: border-box; font-size: 20px; padding: 8px; border-radius: 8px;
+      border: 1px solid #555; background: #111; color: #fff; outline: none; user-select: text; }
+    #hint { margin-top: 6px; font-size: 12px; color: #bbb; }
+    #annotations { position: absolute; left: 16px; right: 16px; bottom: 14px; display: flex; flex-wrap: wrap;
+      gap: 8px; }
+    #annotations span { background: rgba(255,176,32,.92); color: #1b1b1f; padding: 4px 10px;
+      border-radius: 10px; font-weight: 600; font-size: 16px; }
+  </style>
+</head>
+<body>
+  <div id="panel">
+    <button id="btn">输入标注</button>
+    <span id="status">穿透中（点击按钮进入输入态）</span>
+  </div>
+  <div id="editor">
+    <input id="ime-input" type="text" autocomplete="off" placeholder="点击后输入中文（Enter 确认 / Esc 取消）">
+    <div id="hint">IME composing: <b id="composing">false</b> · draft: <span id="draft"></span></div>
+  </div>
+  <div id="annotations"></div>
+  <script src="renderer.js"></script>
+</body>
+</html>

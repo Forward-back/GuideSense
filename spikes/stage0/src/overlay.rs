@@ -247,8 +247,12 @@ unsafe extern "system" fn overlay_wndproc(
 
 pub fn run(args: &[String]) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let seconds = crate::util::seconds_arg(args, 8.0);
-    let no_exclude = args.iter().any(|a| a == "--no-exclude");
-    println!("overlay-demo: seconds={seconds:.1} no_exclude={no_exclude}");
+    // P0 policy: overlay stays visible in meeting/screen share by default (no WDA).
+    // --exclude opts into WDA_EXCLUDEFROMCAPTURE for comparison; --no-exclude is
+    // kept as a legacy alias that also skips WDA (and cancels --exclude).
+    let no_exclude_legacy = args.iter().any(|a| a == "--no-exclude");
+    let exclude = args.iter().any(|a| a == "--exclude") && !no_exclude_legacy;
+    println!("overlay-demo: seconds={seconds:.1} wda_exclude={exclude}");
 
     let result: Result<()> = (|| unsafe {
         let hinstance: windows::Win32::Foundation::HINSTANCE = GetModuleHandleW(None)?.into();
@@ -314,13 +318,15 @@ pub fn run(args: &[String]) -> std::result::Result<(), Box<dyn std::error::Error
             ),
             Err(e) => println!("LAYERED_ATTRS=readback_failed {}", crate::util::hr_string(&e)),
         }
-        if no_exclude {
-            println!("WDA_EXCLUDEFROMCAPTURE=skipped (--no-exclude)");
-        } else {
+        if exclude {
             match SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) {
                 Ok(()) => println!("WDA_EXCLUDEFROMCAPTURE=ok"),
                 Err(e) => println!("WDA_EXCLUDEFROMCAPTURE=failed {}", crate::util::hr_string(&e)),
             }
+        } else if no_exclude_legacy {
+            println!("WDA_EXCLUDEFROMCAPTURE=skipped (--no-exclude legacy)");
+        } else {
+            println!("WDA_EXCLUDEFROMCAPTURE=skipped (default)");
         }
 
         let screen_dc = GetDC(None);
