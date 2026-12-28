@@ -248,12 +248,19 @@ $ pnpm dev
 
 集成用例（拉起真实 `gs-sidecar.exe` 做握手/心跳/关闭）默认跳过，显式开启：`$env:GS_RUN_INTEGRATION = "1"; pnpm test`。
 
+**本轮实测结果（2026-12-28 收尾，分支 `m1/skeleton`）**：判定**部分达成**——
+
+- 通过：`pnpm install --frozen-lockfile`、`pnpm build:sidecar`、`pnpm gen:protocol`、`pnpm check:protocol`、`pnpm typecheck`、`pnpm test`（42 passed / 3 skipped）、`cargo build --workspace`、`cargo test --workspace`（`gs-protocol` 15、`gs-sidecar` lib 2 + 集成 1、`gs-win` 24，各含 1 条 `#[ignore]`）。
+- 未通过：`$env:GS_RUN_INTEGRATION = "1"; pnpm test` = 3 failed（`sidecar 未应答（closed before ack）`）。根因是命名管道同一实例上同步 `ReadFile` 与同步 `WriteFile` 互卡（实测见 `native/crates/gs-win/src/pipe.rs` 的 `concurrent_read_write_same_pipe`），**不是**骨架接线错误：`spawn_heartbeat` / driver 线程抢下写锁后卡进 `WriteFile`，`hello_ack` 因此发不出去。约束与改造方案见 `ARCHITECTURE.md` §9.2.0。
+- 未跑：`pnpm dev` 端到端最小环（在上述互卡修好前跑它只会复现 ack 卡死，没有信息量）。
+- 两条 `#[ignore]` 用例随时可复现根因（命令见 `tests/README.md`）；overlapped 泵落地后必须解除 ignore 并让活体集成转绿。
+
 ## 10. 失败排查表
 
 | 症状 | 判断 | 处理 |
 | --- | --- | --- |
 | 10.1 Electron 下载超时 | 释放地址走 GitHub，受代理/镜像影响 | 用既有镜像环境变量重试；确认 `NO_PROXY` 未被覆盖。不要改成 `npm`，保持 pnpm 单一锁文件 |
-| 10.2 `link.exe not found` / `GNU toolchain not found` | 目标三元组与已装工具链不匹配 | 开发期统一显式 `--target x86_64-pc-windows-gnu`；MSVC 未装好前不要改 default host |
+| 10.2 `link.exe not found` / `GNU toolchain not found` | 目标三元组与已装工具链不匹配 | 见 10.2.1 的实测修正：由仓库根 `rust-toolchain.toml` 钉 GNU，**不要**手写 `--target`；MSVC 未装好前不要改 default host |
 | 10.2.1 实测修正（2026-12-28，二次纠正） | 先前一行写反了：`rustup show` 的 **Default host = `x86_64-pc-windows-msvc`（active, default）**，而 MSVC 的 `link.exe` 尚未安装，所以不带覆盖的 `cargo build` 直接 `error: linker 'link.exe' not found`、退出码 101（`serde`/`proc-macro2` 等 build script 全挂）。已安装的 `stable-x86_64-pc-windows-gnu` 才是能用的那条工具链 | 仓库根加 `rust-toolchain.toml`：`channel = "stable-x86_64-pc-windows-gnu"`。这样任何目录下 `cargo --manifest-path native/Cargo.toml …` 都走 GNU、产物落在 `native/target/debug/`（与 `scripts/dev.mjs` 写死的 exe 路径一致），不需要每次手写 `+stable-x86_64-pc-windows-gnu`，也**不要**用 `--target x86_64-pc-windows-gnu`（msvc 工具链里没装这个 target，且产物会挪到 `native/target/x86_64-pc-windows-gnu/`）。第 8 节 MSVC 装好后删掉本文件并复测 |
 | 10.3 `git branch -d` 报 not fully merged | 第 3 节合并未真正包含分支尖端 | 停手，贴 `git log --oneline --graph -8`，不要 `-D` 强删 |
 | 10.3.1 实测修正（2026-12-28） | 本轮 `--no-ff` 合并后 `git branch -d spike/stage0` 一次通过（"Deleted branch spike/stage0 (was 2593ac6)"）；旧文档第 3 节写的 `--ff-only` 前提不成立（分叉） | 按第 3 节修订走 `--no-ff` + 解冲突 + 跑一遍 spike 冒烟，再删 |
