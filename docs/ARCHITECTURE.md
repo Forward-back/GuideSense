@@ -383,13 +383,21 @@ stateDiagram-v2
 
 ### 9.2 帧格式与编码
 
-- 帧头（示意，最终布局在 spike S-7 确定）：`magic(2) | version(1) | type(1) | flags(2) | seq(4) | payloadLen(4)`，后接负载。
+- 帧头 14 字节、big-endian 定稿（spike S-7 实测 2026-12-28，非示意）：`magic(2) | version(1) | type(1) | flags(2) | seq(4) | payloadLen(4)`，后接负载。单一真相源 `native/crates/gs-protocol/src/consts.rs`：`MAGIC = *b"GS"`、`PROTOCOL_VERSION: u8 = 1`、`HEADER_SIZE: usize = 14`、`FLAG_LATEST_ONLY = 1 << 0`（同 `seq` 只保留最新）、`FLAG_REPLY = 1 << 1`（`replyTo` 有效）、`MAX_PAYLOAD = 8 * 1024 * 1024`（超限 `ProtocolError::PayloadTooLarge`）、`PIPE_BUF_SIZE = 131_072`。
 - 控制类消息（握手、命令、状态、错误）：UTF-8 JSON，便于调试与演进。
 - 热路径高频消息（每帧视图变换、锚点更新）：定长二进制记录，按帧合批、可丢弃旧帧（仅保留最新）；命令类消息可靠送达并带关联 `id` 回执。
 
+#### 9.2.0 传输层 I/O 模型（2026-12-28 实测约束）
+
+- **握手在帧头之前**：`gs-protocol::handshake` 先走 18 字节请求（`HANDSHAKE_MAGIC = *b"GSIP"` + `HANDSHAKE_VERSION: u16 = 1` + instance cookie）与 11 字节 ACK（`HANDSHAKE_ACK_SIZE`，携带 `HandshakeStatus` + instance cookie），之后才开始 §9.2 的帧流。握手失败按 §9.4 视为致命。
+- **同一命名管道实例上，挂起的同步 `ReadFile` 会把并发同步 `WriteFile` 卡死**（实测复现 `native/crates/gs-win/src/pipe.rs` 的 `pipe::tests::concurrent_read_write_same_pipe`：写线程既不返回 Ok 也不返回 Err，卡在 `WriteFile` 内；`DuplicateHandle` 出来的第二个句柄同样无效，阻塞粒度是管道实例而非句柄）。这正是心跳 `health` 帧发不出去、控制面误判 sidecar 死亡的根因。
+- 因此 I/O 模型定为：**句柄以 `FILE_FLAG_OVERLAPPED` 创建**（`CreateNamedPipeW` / `CreateFileW`），读写走 overlapped + 每操作独立 `OVERLAPPED`/event，配 `GetOverlappedResult`、`CancelIoEx`；**单 IO 线程泵**串行化写出——心跳与 driver 帧经 mpsc 进泵，一个 write pending 时不再发起第二个，心跳不再自开线程直写句柄。spike 阶段0 即用此模型，本仓库照搬其实践。
+- 常量（`PIPE_BUF_SIZE`、心跳 1s、`MAX_PAYLOAD`）与断连退出、子进程回收语义不因改造而变化；回归证明就是上面那条复现用例必须由红转绿。
+- **当前实施状态（2026-12-28）**：`native/crates/gs-sidecar/src/server.rs` 的 `serve_conn` 仍是同步多线程版本（读循环 + 心跳线程 + 驱动线程共写一个 `Sink`），因此进程级用例刻意挂起：`pipe::tests::concurrent_read_write_same_pipe` 与 `gs-sidecar/tests/pipe_ipc.rs::pipe_full_lifecycle` 均带 `#[ignore]`（复现命令见 `tests/README.md`）；TS 侧 `$env:GS_RUN_INTEGRATION = "1"; pnpm test` 目前 3 failed（`sidecar 未应答（closed before ack）`——心跳线程抢下 `tx` 锁后卡进 `WriteFile`，锁不释放，`hello_ack` 发不出去）。M1 收口的第一项工作即按上条改为 overlapped 单泵，改完必须解除这两个 `#[ignore]` 并让活体集成转绿。
+
 #### 9.2.1 协议单一真相源（2026-12-28 决策，见 ADR-0006）
 
-- 消息、枚举、错误码、能力集合的**定义权在 Rust**：`native/crates/gs-protocol` 用 `ts-rs`（`#[derive(TS)]`）导出 TypeScript 类型到 `src/shared/protocol/generated/`，生成物入库。
+- 消息、枚举、错误码、能力集合的**定义权在 Rust**：`native/crates/gs-protocol` 用 `ts-rs`（`#[derive(TS)]`）导出 TypeScript 类型到 `src/shared/src/protocol/generated/`（shared 包的源码根是 `src/shared/src/`），生成物入库。
 - 生成：`cargo run -p gs-protocol --bin gen-ts`；陈旧检查：`scripts/check-protocol.ts` 重新生成并 diff，不一致即失败（本地脚本 + 后续 CI）。
 - 控制类 JSON 消息的字段类型由生成类型约束；热路径定长二进制记录在 Rust 侧用 `#[repr(C)]` + `size_of`/`align_of` 单元测试断言布局，TS 侧 `DataView` 读取器的偏移与长度取自同一份生成常量，**禁止**在 TS 里手写第二份偏移表。
 - `src/shared/` 的手写类型只 re-export 生成物并补充渲染侧视图类型，不得重复定义协议消息。
@@ -589,7 +597,7 @@ stateDiagram-v2
 | `src/renderer/overlay/` | 标注覆盖层界面：标注绘制、交互、文字输入（IME）。**仅在倍率 1.0x 时绘制标注矢量**；>1.0x 由 sidecar 绘制（见 4.2、ADR-0007 决策 1） |
 | `src/renderer/toolbar/` | 浮动工具条界面 |
 | `src/renderer/settings/` | 设置窗口界面 |
-| `src/shared/` | 共享 TypeScript 类型、常量与文案键；`src/shared/protocol/generated/` 为 ts-rs 生成物（**勿手改**，见 9.2.1） |
+| `src/shared/` | 共享 TypeScript 类型、常量与文案键；`src/shared/src/protocol/generated/` 为 ts-rs 生成物（**勿手改**，见 9.2.1） |
 | `native/` | Rust sidecar：Cargo workspace 根。`crates/gs-sidecar`（可执行、热路径编排）、`crates/gs-protocol`（IPC 消息定义与 ts-rs 导出）、`crates/gs-win`（钩子、WGC/DXGI 舞台与跟踪捕获、放大镜、窗口层、特效层、标注矢量绘制）；spike 代码按决策 4 迁入后，`spikes/stage0/` 冻结为结论存档 |
 | `tests/` | 单元、集成、端到端、性能与跟踪质量测试 |
 | `scripts/` | 开发、构建、打包（NSIS/便携）与辅助脚本 |

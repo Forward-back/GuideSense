@@ -29,7 +29,9 @@ Accepted（2026-12-28）；**决策 5 的“执行分工”与“spike 原型不
 
 ### 2. IPC 协议单一真相源：Rust 定义 + ts-rs 生成 TypeScript
 
-- 协议消息、枚举、错误码、能力集合定义在 Rust 侧的协议 crate（`native/crates/gs-protocol`），用 `ts-rs` 的 `#[derive(TS)]` 导出类型；生成物写入 `src/shared/protocol/generated/` 并**入库**（克隆后即可 `npm`/`pnpm` 构建，不强制先跑 cargo）。
+- 协议消息、枚举、错误码、能力集合定义在 Rust 侧的协议 crate（`native/crates/gs-protocol`），用 `ts-rs` 的 `#[derive(TS)]` 导出类型；生成物写入 `src/shared/src/protocol/generated/` 并**入库**（克隆后即可 `npm`/`pnpm` 构建，不强制先跑 cargo）。
+- 生成物路径实测为 `src/shared/src/protocol/generated/`（shared 包的源码根是 `src/shared/src/`；本 ADR 先前写的 `src/shared/protocol/generated/` 少了一层 `src`，2026-12-28 已按磁盘事实统一）。
+- 生成侧两条实施约束（2026-12-28 实测，见 `docs/PROGRESS.md`）：ts-rs 的 `#[ts(ts_rename)]`/默认导出会把 `./X` 与 `.ts` 拼成 `./X..js` 这类双点 import，**修在 `native/crates/gs-protocol/src/bin/gen_ts.rs` 的 binding 配置里**，不在产物或 `src/shared` 侧手改；`gen-ts` 必须幂等（连跑两次 diff 为空），否则陈旧检查不可信。
 - 生成与陈旧检查：`cargo run -p gs-protocol --bin gen-ts` 生成；`scripts/check-protocol.ts` 重新生成并与入库版本 diff，不一致即失败（本地脚本与后续 CI 都跑）。
 - 控制类 JSON 消息的字段类型由生成类型约束；**热路径定长二进制记录**用 Rust `#[repr(C)]` + `size_of`/`align_of` 单元测试断言布局，TS 侧的 `DataView` 读取器字段偏移与长度来自同一份生成常量，不允许在 TS 里手写第二份偏移表。
 - `src/shared/` 的手写类型只 re-export 生成物并补充 UI 侧视图类型；不得重复定义协议消息。

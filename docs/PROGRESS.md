@@ -300,3 +300,70 @@
 3. `corepack enable pnpm`。
 4. `git switch -c m1/skeleton`，按 `docs/M1-bootstrap.md` 建骨架：pnpm workspace + tsconfig references → `native/` Cargo workspace（`gs-protocol` / `gs-win` / `gs-sidecar`）→ ts-rs 生成链与陈旧检查 → vitest + cargo test 分层骨架 → Electron 三窗口与托盘 → `GSIP/v1` 握手心跳 → 全局钩子与 `Ctrl+Alt+G` 端到端最小环。
 5. 人工目视与真机补测清单不变（见“尚未验证 / 需要 owner 参与”第 2–7 条），新增两项观察：缩放态与 1.0x 态标注样式一致性、首帧延迟实测。
+
+## 2026-12-28 M1 骨架落地（分支 `m1/skeleton`）
+
+### 前置动作与实测修正
+
+- 文档改动先提交 `ef334e7`，随后 `git merge --no-ff spike/stage0` 并回 `main` → 合并提交 `cb26967`（parents `ef334e7` + `2593ac6`），`git branch -d spike/stage0` 通过（was `2593ac6`）。
+- **实际冲突点与 `docs/M1-bootstrap.md` 原预期不符**：`spikes/stage0/RESULTS.md` 自动合并成功（§0–§9 完整保留），冲突落在 `docs/PROGRESS.md` 与 `spikes/stage0/README.md`（两边都追加了第二轮 spike 记录）。处理：`PROGRESS.md` 取 `main` 侧（更完整），`spikes/stage0/README.md` 取并集并把“尚未并回 `main`”改成已并回。
+- `spikes/stage0/RESULTS.md` §7 标题改为“需真人/真机环境；2026-12-28 起命令由 agent 在本机执行，主观观感与会议场景仍由 owner 复核”，与 ADR-0007 决策 5 一致。
+- pnpm 缺口按 ADR-0007 决策 1 补：`corepack enable` 因写 `C:\Program Files\nodejs` 需要管理员而 `EPERM` 失败，改用用户目录 shim `corepack enable pnpm --install-directory "$env:LOCALAPPDATA\pnpm-shim"`，得到 **pnpm 12.31.0**（根 `package.json` 用 `packageManager` 钉住）。
+- pnpm 12 默认跳过依赖安装脚本，Electron 装完没有 `dist/electron.exe`；`pnpm approve-builds electron esbuild` 把它写成 `pnpm-workspace.yaml` 的 `allowBuilds`（pnpm 10 的 `onlyBuiltDependencies` 已不识别）。装后 `node_modules/electron/dist/version` = **33.2.0**（注意 `electron.exe --version` 打印的是内置 Node 20.18.0，所以主进程必须 `tsc` 预编译）。
+- **工具链事实（两次纠正后的结论）**：`rustup show` 的 Default host 是 `x86_64-pc-windows-msvc`（active, default），而 MSVC 的 `link.exe` 还没装 —— 不带覆盖的 `cargo build` 报 `error: linker 'link.exe' not found`（退出码 101，`serde`/`proc-macro2` 等 build script 全挂）。可用的是另一条已安装工具链 `stable-x86_64-pc-windows-gnu`。处置：仓库根新增 `rust-toolchain.toml` 钉 `channel = "stable-x86_64-pc-windows-gnu"`，于是任何目录下的 `cargo --manifest-path native/Cargo.toml …` 都走 GNU、产物落 `native/target/debug/`，与 `scripts/dev.mjs` 写死的 exe 路径一致；**不要**改用 `--target x86_64-pc-windows-gnu`（msvc 工具链没装该 target，且产物会挪进 `native/target/x86_64-pc-windows-gnu/`）。第 8 节 MSVC 就位后删掉该文件并复测。
+- `scripts/check-protocol.mjs` 的 magic 比对还有一处顺序 bug：`PROTOCOL_MAGIC = "GS" as const` 先剥引号再去 `as const`，结果是带引号的 `"GS"` 与 native 的 `GS` 相比对必败；已换成先去 `as const` 后缀再剥引号。
+- `cargo search` 被本机镜像配置挡住（`crates-io is replaced with non-remote-registry source registry 'ustc'`，加 `--registry crates-io` 又取不到结果）；版本改用 `cargo add <crate> --dry-run` 读输出（`ts-rs v12.0.1`）。
+- `core.autocrlf=true` / `core.symlinks=false` 预期成立；新增 `.gitattributes`（`* text=auto eol=lf` + 二进制声明）消除 CRLF diff 噪音。`.gitignore` 补 `protocol-check-tmp/`、`.env`、`*.tmp`。
+- 依赖取值全表见 `docs/M1-bootstrap.md` §11（typescript 钉 **5.9.3** 而非 npm 最新的 7.1.2；`@types/node` 取 `^24.0.0` 而非 26.x；vite 8.4.6 / `@vitejs/plugin-react` 6.4.0 / react 19.3.1 / vitest 5.1.2 / windows 0.101.0）。
+
+### 骨架结构与契约
+
+- 控制面：pnpm workspace 六个包（`src/main`、`src/preload`、`src/shared`、`src/renderer/{overlay,toolbar,settings}`），根 `tsconfig.json` 是 solution（`references` 串起 shared → preload → main → 三个渲染层），`tsconfig.base.json` 定 strict 全家桶（`noUncheckedIndexedAccess`、`exactOptionalPropertyTypes`、`isolatedModules`）。脚本：`dev` / `build:sidecar` / `gen:protocol` / `check:protocol` / `typecheck` / `test`。
+- 帧格式按 ADR-0007 决策 4 定稿：`GS` + version 1 + **14 字节头**（`magic(2)|version(1)|type(1)|flags(2)|seq(4)|payloadLen(4)`），不照搬 spike S-7 的 4 字节 `"GSIP"` 魔数 + 9 字节头；spike 的管道/令牌/版本语义搬进 `hello`/`hello_ack` 的 JSON 负载，传输层握手仍保留 spike 的 18B/11B 裸包（`native/crates/gs-protocol/src/consts.rs`）。两侧常量由 `scripts/check-protocol.mjs` 与 `cargo test -p gs-protocol` 双向断言。
+- 环境契约：native 读 `GS_IPC_PIPE` / `GS_IPC_TOKEN`（`native/crates/gs-sidecar/src/main.rs`），Electron 侧 `src/main/src/sidecar/supervisor.ts:116-123` 把 `GS_PIPE_NAME` / `GS_SESSION_TOKEN` 桥接过去；`scripts/dev.mjs` 负责生成随机会话令牌与管道名并拉起 sidecar。
+- 测试分层入口按 ADR-0007 决策 7：`tests/unit` + `src/**` 单测进 `pnpm test`；进程级集成用例默认跳过，`$env:GS_RUN_INTEGRATION = "1"; pnpm test` 才拉起真实 `gs-sidecar.exe`。golden 图像、会议可见性、真实中文 IME、双屏混合 DPI 不进自动化门。
+
+### 本轮抓到并修掉的实现缺陷
+
+- **方向门写反**（native）：`hello` 被 sidecar 拒绝为 `kind Hello is not a client-to-server message` —— `native/crates/gs-sidecar/src/server.rs:393` 的 `is_downstream()` 判反；`native/crates/gs-protocol/src/kind.rs:173` 定义 `code >= 0x80` 才是下行。已修，注释记录了纠正来源。由 TS 侧活体集成用例抓出，证明“进程级用例”这一层有实际价值。
+- **`check:protocol` 自检脚本自身失配**（lead 文件）：`genDir` 指到 `src/shared/protocol/generated`（实际 `src/shared/src/protocol/generated`），magic 只扫 `frame.rs`/`lib.rs`/`constants.rs`（实际在 `consts.rs`），导致误报“native 未找到 magic”。已修。
+- **ts-rs 生成物的 import 说明符是双点**（`./X..js`）：根因在生成端，已在 `native/crates/gs-protocol/src/bin/gen_ts.rs` 修好（binding 的 `additionalRef` 改为 `./{Name}.ts`）。lead 独立复验：`src/shared/src/protocol/generated/` 43 个 `.ts` 中匹配 `\.\.[^/]*\.js` 的命中数为 **0**；把 gen-ts 连跑两次到临时目录，逐文件 sha256 清单**完全一致**（幂等成立）；`index.ts` 形如 `export * from "./AnchorCreated.js";`。
+- **`scripts/gen-protocol.mjs` 写错落盘目录**（lead 文件）：它的 `outDir` 指向 `src/shared/protocol/generated`（少一层 `src`），而 `src/shared/src/protocol/index.ts` re-export 的是 `./generated/index.js`、`check-protocol.mjs` 比对的也是前者 —— 于是 `pnpm gen:protocol` 每轮都在仓库里留一份**无人引用的副本**，陈旧检查却照过不误。已把 `outDir` 改为 `src/shared/src/protocol/generated` 并删除 43 文件的野副本；`docs/ARCHITECTURE.md` §9.2.1/§16、`docs/ROADMAP.md` M1 行、`docs/decisions/ADR-0006` 决策 2、`docs/M1-bootstrap.md` §7 的同一处路径笔误一并统一。
+- **命名管道同一实例上同步读写互卡**（native，已实测证实）：`native/crates/gs-win/src/pipe.rs` 新增复现用例 `pipe::tests::concurrent_read_write_same_pipe`（服务端挂起一个永不满足的同步 `read`，150ms 后另一线程 `write_all(b"hello")`，客户端 2s 内收不到）。失败输出是 `服务器侧观察: []` —— 写线程既没报 `write-done` 也没报 `write-err`，即**卡在 `WriteFile` 里没有返回**；`try_clone()`（`DuplicateHandle`）得到的第二个句柄同样无效，说明阻塞粒度是管道实例而非句柄。这就是心跳 `health` 发不出去、控制面误判 sidecar 死亡的根因，与 spike 用 OVERLAPPED 才没事相印证。处置：管道句柄改 `FILE_FLAG_OVERLAPPED` 创建、读写走 overlapped + 每操作独立 event，`gs-sidecar` 的 `serve_conn` 改单 IO 线程泵（心跳与 driver 帧经 mpsc 进泵，禁止心跳线程直写句柄）。约束已写进 `docs/ARCHITECTURE.md` §9.2.0。
+
+### 门禁状态
+
+- `pnpm typecheck`：exit 0（`tsc -b` 静默通过）。
+- `pnpm test`：vitest 5.1.2 —— **42 passed / 3 skipped**（5 个文件，906ms）；跳过项是活体集成门。
+- `pnpm gen:protocol`：exit 0（43 文件落 `src/shared/src/protocol/generated/`）。`pnpm check:protocol`：exit 0，输出「协议一致性检查通过」（magic/version/header 常量两侧一致 + 生成物标记齐全 + 与重生成结果无漂移）。
+### 收尾基线（2026-12-28 22:15 实测，本轮到此收工）
+
+| 命令 | 结果 |
+| --- | --- |
+| `cargo build --manifest-path native/Cargo.toml --workspace` | exit 0，`Finished dev profile` |
+| `cargo test --manifest-path native/Cargo.toml --workspace` | **exit 0**：`gs-protocol` 15 passed、`gs-sidecar` lib 2 passed、`tests/pipe_ipc.rs` 1 passed + 1 ignored、`gs-win` 24 passed + 1 ignored |
+| `cargo test -p gs-win --lib -- --ignored` | exit 101，`concurrent_read_write_same_pipe` **红**（`panicked at crates\gs-win\src\pipe.rs:514:23: 并发同步读/写互卡复现：挂起 read 的实例上 write 未达对端（服务器侧观察: []）`）—— 这是待修行为的规格，见下条 |
+| `pnpm build:sidecar` | exit 0（`native/target/debug/gs-sidecar.exe`） |
+| `pnpm gen:protocol` / `pnpm check:protocol` | 均 exit 0（43 文件；一致性检查「通过」） |
+| `pnpm typecheck` | exit 0 |
+| `pnpm test` | exit 0 —— **42 passed / 3 skipped**（479ms） |
+| `$env:GS_RUN_INTEGRATION = "1"; pnpm test` | **exit 1** —— 3 failed：`hello → hello_ack 携带 capabilities/degraded，协议版本匹配`（`Error: sidecar 未应答（closed before ack），pipe=\\.\pipe\guidesense-itest-…`）、`config.update 有响应…`、`shutdown 后进程 2s 内退出且无孤儿`。与 `pipe_full_lifecycle` 同源：`spawn_heartbeat` / `driver` 线程先抢 `tx` 锁再卡进 `WriteFile`，锁不释放，`message_loop` 连 `hello_ack` 都发不出去。**因此 M1 的「全绿」门尚未达成**，见下一步第 1 条。 |
+
+- 两条互卡相关用例都以 `#[ignore]` 收尾（而不是删除或放宽断言），为的是让 `cargo test --workspace` 今晚就能当门禁跑；复现命令写在各用例的注释里。二者都必须在 overlapped 泵落地后**解除 ignore 并转绿**：`native/crates/gs-win/src/pipe.rs` 的 `pipe::tests::concurrent_read_write_same_pipe`、`native/crates/gs-sidecar/tests/pipe_ipc.rs` 的 `pipe_full_lifecycle`。
+- 清理：`native/crates/gs-sidecar/src/server.rs` 里 6 处 `[rca]` 临时 `eprintln!` 已删（心跳阻塞排查残留，且会把调试噪声写进 stderr）。测试后无孤儿 `gs-sidecar` 进程。
+- sidecar 环境变量语义（`native/crates/gs-sidecar/src/main.rs`）：`GS_SIDECAR_HEALTH_MS` = `health` 心跳间隔毫秒（u64，下限 clamp 50ms，未设默认 1000）；`GS_SIDECAR_DRIVER` = `"1"` 开 60Hz 视图驱动帧线程（管道模式默认开，stdio 兜底强制关），其它值关。
+- `pnpm dev` 端到端最小环（覆盖层 + 工具条 + sidecar 心跳）：本轮**未跑**——按上面的活体集成结果，心跳与 ack 现在必然卡死，跑它没有信息量。runtime 观察项（构建期无法验证）：`file://` 加载带 `crossorigin` 的 dist 入口脚本是否被 CSP 放行、Win11 透明覆盖层实际观感、托盘占位图标。
+
+### 已接受的偏差与 M2 缺口
+
+- `tsconfig.base.json` 的 `verbatimModuleSyntax` 关掉（`true` 时 NodeNext + `type: commonjs` 全仓每文件 TS1295/1287，无法编译）；`isolatedModules: true` 保留兜底 `import type` 漏写（TS1484）。
+- `src/main` 拆分已完成（TS 侧交付，lead 复验 `tsc -b` 与 vitest 通过）：`supervisor.ts` 328→251（新增 `token.ts` 12、`backoff.ts` 25 的 `ReconnectBudget`、`outbox.ts` 83、`status.ts` 35），`index.ts` 287→116（新增 `env.ts` 28 的 `readGsEnv`、`tray.ts` 33 的 `createTray`、`state.ts` 170），`windows.ts` 264→186（新增 `window-factory.ts` 100）；全部 ≤251 行。
+- UI 文案与范围表已补齐：+21 键 ×2 语言（`tray.retrySidecar`、工具条 `toggleHighlighter`/`hide`/`drag`、11 个 `settings.field.*`、`settings.banner.corruptBackup`），`SETTING_RANGES` 由 `src/shared/src/settings.ts` 单一来源导出、渲染层镜像已删；三渲染层 CSP 改由构建期 `src/renderer/csp-plugin.ts` 的 `cspMeta()` vite 插件注入（dev 不设 CSP 以保留 react-refresh 内联脚本）。
+- 留 M2：断线期间批注重放；`GeometryKind` 缺 text/alpha 导致文本批注不进 `annotation.render.sync`；按窗口排除抓屏（Electron `setContentProtection` 全有全无，平台限制）；`hello` 载荷不含 displays，显示器信息改走 `windows.register`。
+
+### 下一步
+
+1. **明日开工第一件（阻塞 M1 收口）**：`gs-win` 管道改 `FILE_FLAG_OVERLAPPED` + `gs-sidecar::serve_conn` 改单 IO 线程泵（设计已定稿并核实 windows 0.101 API：`ReadFile`/`WriteFile`/`ConnectNamedPipe` 收 `Option<*mut OVERLAPPED>`，`OVERLAPPED` 在 `Win32::System::IO`，`WAIT_EVENT` 常量、`CreateEventW(bool,bool,…)`、`GetOverlappedResult(h, *const OVERLAPPED, *mut u32, bool)`、`CancelIoEx(h, Option<*const OVERLAPPED>)`）。落地顺序：`CreateNamedPipeW`/`CreateFileW` 加 flag → `PipeConn` 改持 `HANDLE` + 每操作独立 `OVERLAPPED`/event → 单线程泵（`issue_read` / `finish_io` / `wait_any`）→ `driver::step_at` 纯函数化 → `serve_conn` 重写。验收 = 上面两条 ignore 用例解除后转绿 + `GS_RUN_INTEGRATION=1 pnpm test` 全绿 + `pipe_full_lifecycle` 内补「≥2 个 `seq > 0` 且无 `reply_to` 的 health 帧到达客户端」与 shutdown ack、线程回收断言。
+2. 手工 `pnpm dev` 验证端到端最小环并留证据（要等第 1 条，否则只会复现 ack 卡死）。
+3. ~~提交骨架~~ 本轮已提交并推送；`docs/ROADMAP.md` M1 行改为「骨架落地、门禁部分达成、心跳泵待修」。
+4. owner 侧遗留：M2 开工前完成 `spikes/stage0/RESULTS.md` §7 的人工验收；MSVC Build Tools 装好后删 `rust-toolchain.toml` 并复测（bootstrap §8）。

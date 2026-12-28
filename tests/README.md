@@ -16,11 +16,24 @@
 - 测试不随产品发布。
 - 测试不要求管理员权限，不访问网络，不依赖真实用户数据；测试素材使用自制或公开无敏感内容的文档/网页。
 - 不包含 AGPL 项目的代码或素材（仅可在文档中引用其公开思路）。
-- 测试框架已定（ADR-0007 决策 7）：TS 侧 **vitest**、Rust 侧 **`cargo test`**，M1 骨架落地时接入根脚本（`pnpm test` / `pnpm test:watch`；`cargo test -p gs-protocol -p gs-win --target x86_64-pc-windows-gnu`），引入前确认许可证与 MIT 兼容。
+- 测试框架已定（ADR-0007 决策 7）：TS 侧 **vitest**、Rust 侧 **`cargo test`**，已接入根脚本：`pnpm test` 跑 vitest；Rust 侧 `cargo test --manifest-path native/Cargo.toml --workspace`（工具链由仓库根 `rust-toolchain.toml` 钉 GNU，**不要**加 `--target`，见 `docs/M1-bootstrap.md` 10.2.1）。
 
 ## 当前状态
 
-**占位，未实现。** 目录中仅有本说明文档；没有测试框架配置、测试代码或测试数据。
+**M1 骨架已在（分支 `m1/skeleton`，2026-12-28）**：`vitest 5.1.2` + `vitest.config.ts`，`tests/unit/i18n.test.ts`（文案键完整性）、`tests/integration/sidecar.test.ts`（活体 sidecar 握手/命令/退出，默认跳过）；控制面单测另置于 `src/main/test/`（`frames`、`settings`、`annotationHistory`）。Rust 侧单测与产品代码同 crate：`gs-protocol` 15、`gs-win` 25（含管道互卡复现）、`gs-sidecar` lib 2 + `native/crates/gs-sidecar/tests/pipe_ipc.rs`。当前门：`pnpm typecheck` / `pnpm test` / `cargo build` / `cargo test --workspace` 全绿；**`GS_RUN_INTEGRATION=1 pnpm test` 未绿**（3 failed，管道同步 I/O 互卡所致，见下）。
+
+## 两条刻意挂起的用例（overlapped 泵落地的回归门）
+
+命名管道同一实例上，挂起的同步 `ReadFile` 会把并发同步 `WriteFile` 卡死（实测：写线程既不返回 Ok 也不返回 Err；`DuplicateHandle` 的第二个句柄同样无效 —— 约束见 `docs/ARCHITECTURE.md` §9.2.0）。当前 `serve_conn` 仍是同步多线程版本，所以：
+
+- `native/crates/gs-win/src/pipe.rs` → `pipe::tests::concurrent_read_write_same_pipe`：`#[ignore]`，跑它是复现根因（**红是预期**）。
+  `cargo test --manifest-path native/Cargo.toml -p gs-win --lib -- --ignored`
+- `native/crates/gs-sidecar/tests/pipe_ipc.rs` → `pipe_full_lifecycle`：`#[ignore]`，不 ignore 时它不失败而是**挂起**（心跳抢 `tx` 锁后卡进 `WriteFile`，`serve_conn` 的 `join()` 永不返回）。
+  `cargo test --manifest-path native/Cargo.toml -p gs-sidecar --test pipe_ipc -- --ignored --nocapture`
+
+二者用 `#[ignore]` 而非删除或放宽断言，是为了让 `cargo test --workspace` 立即可当门禁。**overlapped 泵落地后必须去掉这两个 `#[ignore]` 并让它们转绿**，且 `pipe_full_lifecycle` 需补「≥2 个 `seq > 0` 且无 `reply_to` 的 health 帧到达客户端」+ shutdown ack + 线程/进程回收断言；同一提交里 TS 侧 `$env:GS_RUN_INTEGRATION = "1"; pnpm test` 必须一起转绿。
+
+活体集成门：`$env:GS_RUN_INTEGRATION = "1"; pnpm test`（拉起 `native/target/debug/gs-sidecar.exe`；exe 不存在时用例自行跳过，先跑 `pnpm build:sidecar`）。
 
 ## 后续实现要点
 

@@ -132,7 +132,7 @@
 | 里程碑 | 内容 | 退出条件 |
 | --- | --- | --- |
 | M0 | 阶段 0 spike | 已完成两轮：S-6/S-7/S-8 PASS、S-9 部分 PASS，结论回写 `docs/ARCHITECTURE.md`、`docs/PRD.md`、本文件与 `docs/PROGRESS.md`；S-1/S-2/S-3/S-4/S-5 转入补测清单 |
-| M1 | 工程骨架：`corepack enable pnpm` → pnpm workspace 单根（`src/main`、`src/preload`、`src/renderer/*`、`src/shared`）+ `native/` Cargo workspace（`gs-sidecar` / `gs-protocol` / `gs-win`）；Electron 三窗口骨架、命名管道 `GSIP/v1` 握手与令牌、托盘、单实例；协议类型由 ts-rs 生成进 `src/shared/protocol/generated/`；**同时接好分层测试骨架**（`cargo test`、`vitest`、进程级集成用例位） | 双进程可启动、握手成功、托盘可用、`check:protocol` 无漂移、`cargo test` 与 `pnpm test` 可跑 |
+| M1 | 工程骨架：`corepack enable pnpm` → pnpm workspace 单根（`src/main`、`src/preload`、`src/renderer/*`、`src/shared`）+ `native/` Cargo workspace（`gs-sidecar` / `gs-protocol` / `gs-win`）；Electron 三窗口骨架、命名管道 `GSIP/v1` 握手与令牌、托盘、单实例；协议类型由 ts-rs 生成进 `src/shared/src/protocol/generated/`；**同时接好分层测试骨架**（`cargo test`、`vitest`、进程级集成用例位） | 双进程可启动、握手成功、托盘可用、`check:protocol` 无漂移、`cargo test` 与 `pnpm test` 可跑 |
 | M2 | 鼠标感知：局部放大镜、光标特效、整屏镜像舞台与缩放状态机（按住放大/松开复位）、**会话懒建（`ZOOM_IN` 建会话 / `IDLE` 释放，设备与纹理池常驻）**、**Plan B 单窗口舞台源**、降级提示 | PRD A2–A4、A11 通过；首帧延迟预算有实测数据 |
 | M3 | 标注与跟踪：标注模型、覆盖层绘制与交互、IME、撤销/重做/清空/隐藏、**标注绘制权随倍率切换（`annotation.render.sync` 快照 + sidecar 同帧绘制，见 ARCHITECTURE 4.2）**、锚点模板与跟踪生命周期（含前台归属门控 ARCHITECTURE 7.3）、引擎崩溃时标注转 `PINNED_SCREEN` 并回填（9.4）、临时穿透键 | PRD A5–A9 通过；来回进出放大 20 次无重影/无丢失（手工 + 集成用例） |
 | M4 | 多显示器/DPI、设置窗口与持久化（全量快照下发）、崩溃恢复、i18n 文案整理、**NSIS per-user 安装包**与便携版（默认不开机自启、日志目录 `%LOCALAPPDATA%\GuideSense\logs\`）、Electron/`windows` crate 版本升级并重跑 `overlay-window` / `ime-spike` | PRD A1、A10、A12–A13 通过 |

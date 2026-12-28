@@ -55,7 +55,7 @@ $ git merge --no-ff spike/stage0 -m "merge: bring stage0 round 2 spike into main
 ```
 
 - 顺利时输出含 `Merge made by the 'ort' strategy.`，改动文件集中在 `spikes/stage0/**`。
-- **唯一预期冲突**：`spikes/stage0/RESULTS.md`（main 侧第 1–8 节的措辞修订 vs 分支侧新增第 9 节）。处理原则：**两边都保留**——main 侧的正文修订 + 分支侧整个第 9 节数据。手工编辑后：
+- **预期冲突面**（2026-12-28 实测）：不是 `RESULTS.md`（它自动合并成功），而是 `docs/PROGRESS.md` 与 `spikes/stage0/README.md`——两边各自追加了第二轮 spike 记录。处理原则：**正文修订取更完整的一侧、spike 记录取并集**，别把任何一侧的实验数据丢掉。手工编辑后：
 
   ```powershell
   $ git add spikes/stage0/RESULTS.md
@@ -186,11 +186,11 @@ feature 集取自 `spikes/stage0/Cargo.toml` 中 M1 用得到的子集；`Win32_
 $ cargo new native/crates/gs-win --lib
 $ cargo new native/crates/gs-protocol --lib
 $ cargo new native/crates/gs-sidecar
-$ cargo build -p gs-sidecar --target x86_64-pc-windows-gnu
-$ cargo test --workspace --target x86_64-pc-windows-gnu
+$ cargo build -p gs-sidecar
+$ cargo test --workspace
 ```
 
-预期：`Finished dev profile` 与 `test result: ok`（此时只有空 crate 的默认测试）。若报 `link.exe not found` 而 default host 是 msvc → 说明 target 没显式指定，见第 10.2 条。
+预期：`Finished dev profile` 与 `test result: ok`（此时只有空 crate 的默认测试）。**实测坑**（见 10.2.1）：不要写 `--target x86_64-pc-windows-gnu` —— rustup 的 default host 是 msvc 而该 target 在 msvc 工具链里没装，加上它只会让产物换目录（`native/target/x86_64-pc-windows-gnu/`）并与 `scripts/dev.mjs` 写死的 `native/target/debug/` 脱节。走 GNU 的正确做法是仓库根的 `rust-toolchain.toml`（本轮已建），所以上面两条命令裸跑即走 GNU。若仍报 `link.exe not found`，说明该文件被删了或没生效，用 `rustup show` 确认 active toolchain。
 
 ## 7. 协议生成链（ts-rs）
 
@@ -200,7 +200,7 @@ $ cargo test --workspace --target x86_64-pc-windows-gnu
 $ cargo search ts-rs --limit 3
 ```
 
-把输出贴回，选一个稳定版本写入 `gs-protocol`（`[dependencies] ts-rs = "<选定>"`），并在 `native/Cargo.toml` 的 `[workspace.dependencies]` 里集中管理。生成物落盘目录固定为 `src/shared/protocol/generated/` 且**入库**。
+把输出贴回，选一个稳定版本写入 `gs-protocol`（`[dependencies] ts-rs = "<选定>"`），并在 `native/Cargo.toml` 的 `[workspace.dependencies]` 里集中管理。生成物落盘目录固定为 `src/shared/src/protocol/generated/`（shared 包源码根是 `src/shared/src/`）且**入库**。
 
 约定（ADR-0006 决策 2）：
 
@@ -235,16 +235,18 @@ $ cargo build -p gs-sidecar --target x86_64-pc-windows-msvc
 ```powershell
 $ git log --oneline --decorate -3
 $ pnpm install --frozen-lockfile
-$ cargo build -p gs-sidecar --target x86_64-pc-windows-gnu
+$ pnpm build:sidecar          # = cargo build --manifest-path native/Cargo.toml -p gs-sidecar（不带 --target，见 10.2.1）
 $ pnpm gen:protocol
 $ pnpm check:protocol
 $ pnpm typecheck
 $ pnpm test
-$ cargo test -p gs-protocol -p gs-win --target x86_64-pc-windows-gnu
+$ cargo test --manifest-path native/Cargo.toml
 $ pnpm dev
 ```
 
-全绿的判定：`check:protocol` 与 `typecheck` 退出码 0；`pnpm test` 与 `cargo test` 全绿（此时用例很少，但通道必须已通）；`pnpm dev` 拉起 Electron 主窗口 + 工具条窗口，sidecar 子进程经 `GSIP/v1` 管道握手成功并有心跳（此时 M1 骨架的端到端最小环成立）。
+全绿的判定：`check:protocol` 与 `typecheck` 退出码 0；`pnpm test` 与 `cargo test` 全绿（此时用例很少，但通道必须已通）；`pnpm dev` 拉起覆盖层 + 工具条窗口（设置窗口按需懒建），sidecar 子进程完成握手（帧头 `GS` + version 1，见 11 节末）并有心跳（此时 M1 骨架的端到端最小环成立）。
+
+集成用例（拉起真实 `gs-sidecar.exe` 做握手/心跳/关闭）默认跳过，显式开启：`$env:GS_RUN_INTEGRATION = "1"; pnpm test`。
 
 ## 10. 失败排查表
 
@@ -252,16 +254,36 @@ $ pnpm dev
 | --- | --- | --- |
 | 10.1 Electron 下载超时 | 释放地址走 GitHub，受代理/镜像影响 | 用既有镜像环境变量重试；确认 `NO_PROXY` 未被覆盖。不要改成 `npm`，保持 pnpm 单一锁文件 |
 | 10.2 `link.exe not found` / `GNU toolchain not found` | 目标三元组与已装工具链不匹配 | 开发期统一显式 `--target x86_64-pc-windows-gnu`；MSVC 未装好前不要改 default host |
+| 10.2.1 实测修正（2026-12-28，二次纠正） | 先前一行写反了：`rustup show` 的 **Default host = `x86_64-pc-windows-msvc`（active, default）**，而 MSVC 的 `link.exe` 尚未安装，所以不带覆盖的 `cargo build` 直接 `error: linker 'link.exe' not found`、退出码 101（`serde`/`proc-macro2` 等 build script 全挂）。已安装的 `stable-x86_64-pc-windows-gnu` 才是能用的那条工具链 | 仓库根加 `rust-toolchain.toml`：`channel = "stable-x86_64-pc-windows-gnu"`。这样任何目录下 `cargo --manifest-path native/Cargo.toml …` 都走 GNU、产物落在 `native/target/debug/`（与 `scripts/dev.mjs` 写死的 exe 路径一致），不需要每次手写 `+stable-x86_64-pc-windows-gnu`，也**不要**用 `--target x86_64-pc-windows-gnu`（msvc 工具链里没装这个 target，且产物会挪到 `native/target/x86_64-pc-windows-gnu/`）。第 8 节 MSVC 装好后删掉本文件并复测 |
 | 10.3 `git branch -d` 报 not fully merged | 第 3 节合并未真正包含分支尖端 | 停手，贴 `git log --oneline --graph -8`，不要 `-D` 强删 |
+| 10.3.1 实测修正（2026-12-28） | 本轮 `--no-ff` 合并后 `git branch -d spike/stage0` 一次通过（"Deleted branch spike/stage0 (was 2593ac6)"）；旧文档第 3 节写的 `--ff-only` 前提不成立（分叉） | 按第 3 节修订走 `--no-ff` + 解冲突 + 跑一遍 spike 冒烟，再删 |
 | 10.4 `RESULTS.md` 冲突解完仍报 unmerged | 只改了工作树没 `git add` | `git status` 确认后 `git add spikes/stage0/RESULTS.md && git commit --no-edit` |
+| 10.4.1 实测修正（2026-12-28） | 真正的冲突点不是 `RESULTS.md`（它自动合并成功，§0–§9 完整保留），而是 `docs/PROGRESS.md` 与 `spikes/stage0/README.md`——两边都追加了第二轮 spike 记录 | 逐文件看 `<<<<<<<` 区间再决定去留：本轮 `PROGRESS.md` 取 `main` 侧（主干那份更完整），`spikes/stage0/README.md` 取并集并把"尚未并回 `main`"改成已并回 |
 | 10.5 `cargo search` 无网络 | 终端受本机代理影响 | 按 ADR-0005 的镜像与 `NO_PROXY` 设置重跑；版本不确定时宁可先不引入新依赖 |
+| 10.5.1 实测修正（2026-12-28） | `cargo search` 被本机镜像配置挡住：先报 `crates-io is replaced with non-remote-registry source registry 'ustc'`，加 `--registry crates-io` 后又 `failed to retrieve search results from the registry at https://crates.io` | 取版本不靠搜索：用 `cargo add <crate> --dry-run` 读 `Adding <crate> v<ver>` 行（已验证拿到 `ts-rs v12.0.1`），或在临时 crate 里试 |
 | 10.6 `check:protocol` 恒失败 | 生成物排序/时间戳抖动 | 生成脚本须稳定排序、不带时间戳；确认 `generated/` 已入库且未被 `.gitignore` 排除 |
 | 10.7 exe 拷到别的机器报缺 DLL | GNU 运行时未随附 | 见第 8 节末尾，或改交 MSVC 产物 |
 | 10.8 `pnpm: command not found` | 本机未装 pnpm（只验过 npm） | `corepack enable`；仍失败则 `npm i -g pnpm`。不要用 npm 安装依赖，否则会出现第二份锁文件 |
+| 10.8.1 `corepack enable` 报 `EPERM: operation not permitted, open 'C:\Program Files\nodejs\pnpm'` | 写全局 Node 安装目录需要管理员权限，受限环境拿不到 | 用**用户目录 shim**：`corepack enable pnpm --install-directory "$env:LOCALAPPDATA\pnpm-shim"`，再把该目录前置到本次会话 `PATH`（实测 `pnpm -v` = 12.31.0）。不写全局、不动 `Program Files` |
+| 10.9 `ERR_PNPM_IGNORED_BUILDS` / `Ignored build scripts: electron@33.2.0`，装完没有 `dist/electron.exe` | pnpm 12 默认不跑依赖的安装脚本 | 在 `pnpm-workspace.yaml` 声明 `allowBuilds: { electron: true, esbuild: true }`（`pnpm approve-builds electron esbuild` 会写这个键；pnpm 10 的 `onlyBuiltDependencies` 列表 pnpm 12 已不识别） |
 
 ## 11. 待补记（执行时填写）
 
-- 现场取定的依赖版本：`ts-rs` = ______、Vite = ______、React = ______、`@electron/rebuild`/`electron-builder`（M4 再加）= ______
+- 现场取定的依赖版本（2026-12-28 实测）：
+  | 依赖 | 取值 | 取法与理由 |
+  | --- | --- | --- |
+  | pnpm | **12.31.0** | `corepack pnpm -v`；根 `package.json` 用 `packageManager` 钉住 |
+  | Electron | **33.2.0**（钉死，与 spike 一致；`node_modules/electron/dist/version` 回读确认。内置 Node 20.18，所以主进程必须 `tsc` 预编译，不能指望 Node 直接跑 `.ts`） | ADR-0003 |
+  | typescript | **5.9.3**（npm 当时最新线是 7.1.2，另有 6.0.3；不追 7.x——原生端口与本仓库 `verbatimModuleSyntax` + project references 的组合未经实战验证） | `npm view typescript versions` |
+  | vite / `@vitejs/plugin-react` | **8.4.6 / 6.4.0** | `npm view <pkg> version` |
+  | react / react-dom | **19.3.1**（manifest 写 `^19.0.0` 以免小版本抖动） | 同上 |
+  | vitest | **5.1.2** | 同上；单元测试分层入口（`ADR-0003` 决策 9） |
+  | `@types/node` / `@types/react` / `@types/react-dom` | **^24.0.0 / 19.3.4 / 19.3.0** | `@types/node` 最新 26.x，但运行时取 Node 24 与 Electron 内置 20 的交集，钉在 24 线 |
+  | ts-rs | **12.0.1** | `cargo add ts-rs --dry-run`（搜索 API 不通，见 10.5.1） |
+  | windows | **0.101.0**（钉死，spike 实战验证） | ADR-0003 / `spikes/stage0/Cargo.toml` |
+  | `@electron/rebuild` / `electron-builder` | 推迟到 M4（骨架期不引打包工具） | — |
+- 帧格式定稿与 spike 的差异：`ARCHITECTURE.md` 9.2 的示意头是 `magic(2) | version(1) | flags(2) | seq(4) | payloadLen(4)` = **14 字节**，而 spike S-7 用 4 字节 `"GSIP"` 魔数 + 9 字节帧头 + 18/11 字节裸握手包。M1 骨架按**文档**实现（`GS` + 14 字节头；握手的管道/令牌/版本语义搬进 `hello`/`hello_ack` 的 JSON 负载），spike 的管道建立、超时、子进程回收实战经验照搬——这正是 `ADR-0007` 决策 4 所说的"迁移改造"。两侧常量由 `scripts/check-protocol.mjs` 与 `cargo test -p gs-protocol` 双向断言。
+- git 属性实测：`core.autocrlf=true`、`core.symlinks=false`（第 1 节预期成立）。新增 `.gitattributes`（`* text=auto eol=lf` + 二进制声明）消除 CRLF diff 噪音；`core.symlinks=false` 只影响仓库内符号链接，pnpm 的 `node_modules` 链接在文件系统层面，不受影响。
 - M3 起需要新增的 `windows` features：______
 - 舞台窗口样式（有边框/无边框）：**已确认推迟到 M3**，届时出对比截图目视定案（`docs/ROADMAP.md` 待评估表）。
 - Electron / `windows` 升级重测：M4 发布前显式任务，需重跑 `spikes/stage0` 的 `overlay-window` 与 `ime-spike`。
