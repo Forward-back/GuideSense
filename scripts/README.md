@@ -9,6 +9,7 @@
 - 打包：Windows x64 安装包（NSIS）与便携版产物的生成（候选工具：electron-builder）。
 - 资源辅助：图标、安装包资源生成。
 - 质量辅助：协议类型同步检查、依赖许可证检查（确保不引入 AGPL 等不兼容许可）、版本号更新。
+- 测试辅助：TS 单元走 `pnpm test`（vitest）、Rust 走 `cargo test`（分层门槛见 `tests/README.md`，ADR-0007 决策 7）。
 - Spike 辅助：延迟测量、故障注入等一次性实验脚本。
 
 ## 边界
@@ -16,7 +17,8 @@
 - 不包含任何密钥或凭据；不向任何远程服务上传内容。
 - 不修改全局 Git 配置；不自动推送远程。
 - 脚本应可重复执行，步骤与 `docs/ROADMAP.md`、`docs/ARCHITECTURE.md` 的约定一致。
-- 不在本轮创建或配置任何脚本；根目录 `package.json` 当前不含 `scripts` 字段。
+- 当前阶段不创建正式脚本；根目录 `package.json` 仍不含 `scripts` 字段，M1 工程骨架时再补开发/构建/测试/打包脚本（清单见 `docs/M1-bootstrap.md` 第 5 节）。
+- 脚本由 **agent 直接执行并核对输出**（2026-12-28 修订，见 ADR-0007 决策 5）：沙箱 `pwsh` 可用，agent 负责 `git` / `cargo` / `pnpm` / `npm`；自我约束为不 `git push`、不 `reset --hard`、不 `clean`、不写仓库外路径，系统级安装与不可逆动作（如 MSVC Build Tools）需 owner 确认。
 
 ## 当前状态
 

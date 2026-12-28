@@ -2,9 +2,9 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 文档版本 | v0.6 |
-| 更新日期 | 2026-12-26 |
-| 关联文档 | `docs/ROADMAP.md`、`docs/ARCHITECTURE.md`、`README.md`、`docs/decisions/ADR-0005-stage0-gnu-toolchain-fallback.md` |
+| 文档版本 | v0.8 |
+| 更新日期 | 2026-12-28 |
+| 关联文档 | `docs/ROADMAP.md`、`docs/ARCHITECTURE.md`、`README.md`、`docs/M1-bootstrap.md`、`docs/decisions/ADR-0005-stage0-gnu-toolchain-fallback.md`、`docs/decisions/ADR-0006-mvp-engineering-alignment.md`、`docs/decisions/ADR-0007-m1-boundary-alignment.md` |
 
 ---
 
@@ -192,4 +192,111 @@
 
 **下一步**：等待 owner 指示启动第一个开发切片的实现 worker；人工验证项仍待做（居中放大镜目视、S-9 真中文 IME 与底层焦点还原）；MSVC Build Tools 安装与 S-1/S-2/S-3/S-4/S-5 补测环境待补。
 
+---
 
+## 2026-12-28 文档同步（决策落地到全部文档）与仓库状态核对
+
+按 2026-12-26 的 P0 决策与 MVP 设计决策，把结论同步进此前停留在初稿基线（12-21/12-23）的文档，并核对仓库实际状态。本轮只改文档，未写业务代码。
+
+### 已同步内容
+
+- `README.md`：重写“当前状态”（两轮 spike 完成、MVP 编码未开始、阻塞项）；文档索引补 `spikes/stage0/RESULTS.md` 行并更新版本号；仓库结构补 `spikes/`；“开发环境现状”改为按调整后的门槛继续（GNU 工具链开发、整屏舞台能力门控）。新增“分支状态”条目（见下）。
+- `docs/ROADMAP.md` → v0.2：spike 清单后新增执行状态表（S-1 BLOCKED 本机、S-2/S-5 待做、S-3/S-4/S-9 部分、S-6/S-7/S-8 通过含数据）；出口条件改为 2026-12-26 调整后的门槛；MVP 清单与里程碑按决策修正（`Ctrl+Alt+Z` 为整屏缩放功能开关且默认关、工具条顶部居中、放大镜 280×210/1.75x、按住 `XBUTTON2` 1.5x/1.25–2.5x/滚轮 0.05x、亮青 `#22D3EE` 配色、线宽 2/4、上限 50、临时穿透键空格与侧键冲突提示）；“待评估”表中三项标记为已定案。
+- `docs/PRD.md` → v0.2.1：§2.2 场景表把“点击/停留/双击触发”改为按住侧键；删除“本轮不实现任何功能”类过期表述；§9 阶段 0 行改为实际结果；§10.1 假设逐条标注未验证/部分验证/已验证并指向 spike 数据。
+- `docs/decisions/ADR-0001` / `ADR-0002` / `ADR-0003` / `ADR-0004`：各加“修订记录”小节（保留原决策可追溯），并在正文按实测与决策修正：状态机改为按键驱动 `IDLE → ZOOM_IN → HOLD → ZOOM_OUT → IDLE`；spike 门槛调整；自捕获污染由“待验证假设”改为 S-8 已证实；标注上限 50；辅助窗口默认 `WDA_EXCLUDEFROMCAPTURE`、覆盖层与放大镜默认可被捕获；MVP 不做首次使用引导。`ADR-0005` 无需修订。
+- 目录说明：`native/README.md`（钩子与状态机职责、工具链与门槛现状、spike 代码位置）、`src/README.md`、`src/shared/README.md`（MVP 默认常量与配色）、`src/main/README.md`、`src/renderer/toolbar/README.md`、`src/renderer/settings/README.md`（整屏缩放设置项、共享可见性、侧键冲突提示）、`src/renderer/overlay/README.md`、`tests/README.md`、`scripts/README.md`、`spikes/stage0/README.md`（补第二轮子命令表）。
+
+### 仓库状态核对（本轮新增事实）
+
+- 当前检出分支 `main`，HEAD = `f02e63756abbcdb507a9f5881dbff03fd68c845d`（`docs: align MVP UX and interaction decisions`），`origin/main` 与之一致（已推送）。
+- **第二轮 spike 的代码与数据不在 `main` 上**：`spike/stage0` = `2593ac6d5bf1d6e39f829b62fff1931ca88adadb`（`spike: stage0 round 2 (WDA defaults, S-6/S-7/S-8, S-9 IME)`，`origin/spike/stage0` 同值，已推送）。因此 `main` 的 `spikes/stage0/src/` 只有第一轮 8 个 `.rs`（capture/excl/info/util/lens/main/overlay/wincap），`RESULTS.md` 只有第 1–8 节；第二轮 `zoom-math`、`track-probe`、`ipc-bench`、`overlay-window`、`ime-spike/` 与 `RESULTS.md` 第 9 节只在分支上。文档引用第二轮数据时已改为显式标注分支。
+- 工作树中存在分支切换后残留的未跟踪产物：`spikes/stage0/target/`、`spikes/stage0/ime-spike/node_modules/`（根 `.gitignore` 与 `spikes/stage0/.gitignore` 已覆盖，不入库）。
+- 本轮 git 事实由 `.git/HEAD`、`.git/packed-refs`、`.git/refs/**`、`.git/logs/HEAD` 直接读取核对：DSH 沙盒在本工作区无法执行 `pwsh`（`sandbox-local: windows-acl workspace grant failed: Win32Error: SetNamedSecurityInfoW failed (Win32 5): grantWrite(E:\Self_Projects\GuideSense)`），因此未运行 `git status`；需要 git 写操作（合并、提交、推送）时须先修复该沙盒权限或以 owner 本地终端执行。
+
+### 尚未验证 / 需要 owner 参与
+
+1. `spike/stage0` 第二轮成果如何并回 `main`（merge、fast-forward、或仅摘取 `RESULTS.md` 第 9 节与 `ime-spike` 源码）。
+2. 人工目视项：居中放大镜观感与双光标、`overlay-demo` 观感、外部窗口捕获效果。
+3. S-9 真实中文 IME 输入法与退出输入态后的底层前台焦点还原（自动化自测已过，需真机真输入法）。
+4. S-2 会议软件整屏共享可见性（Teams / Zoom / 腾讯会议），含辅助窗口 `WDA_EXCLUDEFROMCAPTURE` 兼容性。
+5. S-1 / S-3：升级到 build ≥ `26100.8038` 或 26H1 后复测排除列表与整屏端到端延迟。
+6. S-4 提权（管理员）窗口上的覆盖与穿透、S-5 真实双屏与混合 DPI。
+7. MSVC Build Tools 安装与 MSVC 最小链接验证（ADR-0005 回切条件）。
+8. 第一个开发切片的技术落地待确认项：Rust↔TS 协议单一真相源方案、仓库工程布局（根 workspace vs 两个独立项目）、sidecar 崩溃时正在绘制标注的处理、Electron 与 `windows` crate 版本基线。
+
+### 下一步
+
+按 2026-12-26 已确定的第一个开发切片顺序推进：Electron 控制面 + Rust sidecar 骨架 + 命名管道 IPC + 托盘与总开关 `Ctrl+Alt+G` + 顶部居中工具条 + 局部放大镜（`WC_MAGNIFIER`，光标居中 280×210 / 1.75x），先跑通最小演示环，再做标注系统与整屏舞台能力门控骨架。开工前的对齐问题已在本轮向 owner 提出（问答卡）。
+
+## 2026-12-28 开工前工程落地决策对齐（ADR-0006）
+
+### 问答卡结论（owner 逐项选定，均为推荐项）
+
+1. **遮挡误隐 → 前台归属门控**：sidecar 用 `GetForegroundWindow()` → `GetWindowThreadProcessId()` 与锚点宿主窗口 PID 比较，仅演示窗口在前台时推进失配计时；自家界面（工具条/设置/覆盖层/舞台/放大镜）与 IME 候选窗盖住锚点时保持原位不淡出。连续 2 次采样一致才切门控；无法判定归属（锁屏、会话切换、全屏独占）按“不在前台”保守处理。**已知限制明确接受**：无法区分第三方遮挡与内容消失，第三方遮挡仍淡出；不做弹层白名单，也不靠放宽超时（600–1000ms）掩盖问题。依据 S-8 实测：误隐后约 312ms 恢复。
+2. **协议单一真相源 → Rust 定义 + ts-rs 生成**：`native/crates/gs-protocol` 内 `#[derive(TS)]` 导出到 `src/shared/protocol/generated/`（入库）；`cargo run -p gs-protocol --bin gen-ts` 生成，`scripts/check-protocol.ts` 重生成并 diff 做陈旧检查；二进制热路径记录用 `#[repr(C)]` + `size_of`/`align_of` 断言，TS 侧 `DataView` 偏移来自同一份生成常量，禁止手写第二份偏移表。
+3. **sidecar 崩溃/重启 → 保留标注、锚点转“屏幕固定”**：控制面保留标注对象，按最后一次 `anchor.update` 的屏幕位置绘制、不透明度冻结（视图状态 `PINNED_SCREEN`，不是 sidecar 状态机的新状态）；重连后以最后位置重建 ROI 重匹配，成功走 `RECOVERING` 淡入，失败按门控后规则淡出；离线期间 `annotation.addAnchor/releaseAnchor/restoreAnchor` 排队重放（受 50 上限约束），`annotation.clear` / `session.end` 不排队立即生效；崩溃期间失配/宽限计时挂起。
+4. **整屏舞台 → 现在就写能力门控骨架，本机走降级路径**：QI `IGraphicsCaptureSession7`（IID `bb91f61b-218a-587d-8580-2701a74c0525`）失败即发 `degrade(mirrorZoom, EXCLUSION_LIST_UNSUPPORTED)`、`Ctrl+Alt+Z` 置灰、落回放大镜 + 标注 + 光标特效。本机证据分三层：状态机/弹簧/夹取/IPC 走单元与数学原型（S-6 PASS）；渲染管线以“不排除自身”的模式在非共享场景自测（接受自污染，不作 S-1 证据）；S-1/S-2/S-3 端到端在 26100.8038+ / 26H1 真机补测。舞台窗口样式（有边框 vs 无边框）留到 M3 出对比截图目视确认。
+5. **仓库与构建链**：`spike/stage0` 并回 `main` 后删旁支；单根 pnpm workspace（`src/main`、`src/preload`、`src/renderer/*`、`src/shared`）+ `native/` 为 Cargo workspace（`gs-sidecar` / `gs-protocol` / `gs-win`）；开发期 GNU、MSVC Build Tools 安装与最小链接 smoke 为 M1 并行任务；本会话 agent 沙箱 `pwsh` 不可用，`git`/`cargo`/`pnpm` 由 owner 执行，agent 给命令与预期输出并核对产物。
+
+### 文档改动
+
+- 新增 `docs/decisions/ADR-0006-mvp-engineering-alignment.md`（背景、5 项决策、正反后果、待验证项、备选方案）。
+- `docs/ARCHITECTURE.md` → v0.3：新增 **7.3 遮挡与前台归属门控**、**9.2.1 协议单一真相源**、9.3 `annotation.*` 行补排队语义、9.4 补崩溃期 `PINNED_SCREEN` 语义；第 14 节新增/改写 4 行风险（协议漂移、S-8 遮挡误隐、崩溃观感、GNU DLL）；第 16 节目录职责改为 Cargo workspace 与 `src/shared/protocol/generated/`。
+- `docs/PRD.md` → v0.2.2：FR-13 加“前台归属门控”条目；FR-14 加“补充语义（引擎崩溃不清空标注）”；§10.1 加第 8 条（规则已定、实现未验证）；§10.2 第 9/10 条标为已确定；状态行指向 ADR-0006。
+- `docs/ROADMAP.md` → v0.2.1：M1 里程碑写入 workspace/Cargo 布局与 `check:protocol` 退出条件；M3 写入门控与 `PINNED_SCREEN`；前置准备加 MSVC 安装命令、命令执行分工、分支起点；待评估表加 6 行（5 项已定案 + 舞台窗口样式未定）。
+- 关联文档范围改为 `ADR-0001` ~ `ADR-0006`。
+
+### 并回 main 的可行性修正（重要，与问答选项需微调）
+
+- 复核 `.git/logs/HEAD`：`main` = `f02e637`（parent `2f16877`）；`spike/stage0` = `2593ac6`（parent 也是 `2f16877`）。两侧自 `2f16877` 起**已分叉**，因此 `git merge --ff-only spike/stage0` 必然失败，“fast-forward 并回”不可原样执行。两种替代：
+  - A（推荐）：`git merge --no-ff spike/stage0 -m "merge: bring stage0 round 2 spike into main"`，保留 spike 提交，`main` 历史上已有同类 merge（`cf87fa5`）。
+  - B（线性历史）：`git switch spike/stage0 && git rebase main` 后 `git switch main && git merge --ff-only spike/stage0`。
+- 预期冲突点：`spikes/stage0/RESULTS.md`（main 侧 §0–8 vs 分支侧新增 §9）。解决原则：以分支版本为准保留 §9，若 main 侧对同一文件另有措辞修订则手工合并；`docs/**` 若冲突保留 main 侧文档版本。
+- 切分支前必须先提交本轮文档改动（工作树当前未提交）：
+
+  ```text
+  git add -A
+  git commit -m "docs: sync MVP decisions across docs and add ADR-0006 engineering alignment"
+  ```
+
+### 第二轮问答卡（同日，补齐第一轮遗漏项）
+
+- **版本基线（已定）**：锁定 spike 实测组合 **Electron `33.2.0` + `windows` crate `0.101.0`**（`ime-spike` 在 33.2.0 上透明置顶/穿透 + 模拟 IME 自测 12/12；第二轮 spike 的 `spikes/stage0/Cargo.toml` 为 `windows = "0.101.0"`；第一轮 smoke 曾用 `0.61.3`，不视为等价）。升级（含重跑 `overlay-window` / `ime-spike`）列为 **M4 发布前显式任务**，不做顺手升级。见 `ADR-0006` 决策 6。
+- **开工命令交付方式（已定）**：写成 `docs/M1-bootstrap.md`，可逐块粘贴，含预期输出与失败排查表。
+- **舞台窗口样式（已定：推迟）**：确认留到 M3 出对比截图目视定案，本机不做判定。
+- 同轮修正：`ADR-0006` 决策 5、`docs/ROADMAP.md` 分支起点、`README.md:11`、`native/README.md`、`spikes/stage0/README.md` 中的 "fast-forward" 表述全部改为 `merge --no-ff`（原因见上一节）。
+
+## 2026-12-28 第二轮边界对齐与执行分工修正（ADR-0007）
+
+### 环境事实修正
+
+- 本会话 `pwsh` 工具**已可用**（此前 `SetNamedSecurityInfoW failed: 5` 的结论作废）。agent 可直接跑 `git` / `cargo` / `pnpm` / `npm` 并自行核对输出，不再由 owner 代跑。据此**作废** `ADR-0006` 决策 5 的执行分工，以及 `docs/M1-bootstrap.md` 的“执行者 = owner”设定。
+- 同一轮实测：`git` 2.61.0、`node` v24.14.1、`npm` 11.11.0、`rustc`/`cargo` 1.94.0（host `x86_64-pc-windows-gnu`，`D:\DevTools\Rust`）；**`pnpm` 未安装**（`The term 'pnpm' is not recognized`），M1 第一步需 `corepack enable pnpm`。
+- 本轮改动此前只动了文档，未触碰 git 分支/依赖，因此不存在“已提交文档”的回归风险。
+
+### 八项已定案（owner 逐项选定，全部为推荐项）
+
+1. **缩放态标注绘制权**：倍率 >1.0x 时标注矢量由 **sidecar 舞台合成线程**绘制（与镜像同设备、同一视图变换、同一 `Present`，硬要求）；控制面只在 1.0x 下绘制；标注对象模型仍只在 `src/main/`。
+2. **S-1 失败路线**：整屏舞台能力不满足 → **单窗口舞台 Plan B**（前台窗口捕获 + 舞台镜像，即“只放大前台窗口”）→ 再不行才退局部放大镜；Plan B 在 M2 与整屏路线同时实现。
+3. **捕获会话生命周期**：会话按视图状态懒建（`ZOOM_IN` 创建、`IDLE` 释放），D3D11 设备 + 纹理池 + 共享纹理常驻；预算按下侧键到舞台首帧 ≤150ms；S-3 不达标则保留会话并以功耗证据驱动自动化决策。
+4. **spike 代码去留**：**迁移改造进 `native/`**（lens-demo→放大镜、track-probe→跟踪模块与夹具、overlay-window/ime-spike→窗口层、zoom-math→视图状态机、ipc-bench→协议基准、plan-b→舞台 Plan B）；迁移后删除 spike 内重复实现入口，`spikes/stage0/` 冻结为结论存档，产品构建不依赖 `spikes/`。
+5. **执行分工**：见上“环境事实修正”；agent 不 push、不 `reset --hard`、不 `clean`、不写仓库外路径；系统级安装与不可逆动作（MSVC Build Tools）仍需 owner 点头。
+6. **协议与配置 payload**：事件一律单调 `seq`；`view.frame` 只携带当前缩放态需要的字段；`config.update` 为**全量快照**（含未变更项，重连后同样全量）；新增 `annotation.render.sync`（进入 `ZOOM_IN` 前全量下发，回 1.0x 后撤销）；日志写 `%LOCALAPPDATA%\GuideSense\logs\`，`electron.log` / `sidecar.log` 各自轮转保留 5 个，不落屏幕或标注内容。
+7. **测试分层**：自动化门 = Rust 纯函数单测 + TS 单元（vitest）+ 少量进程级集成（握手/心跳/重连重放/全量下发/绘制权来回切换）；**不进自动化门**（手工清单）= golden 图像、会议可见性、真实中文 IME、双屏混合 DPI、端到端帧时间回归。
+8. **支持面与安装形态**：MVP 对外支持面 **Windows 11 x64**（Win10 不承诺、只验证不崩不坏）；NSIS **per-user**（免管理员）；开机自启设置项 `launchAtLogin` 默认 false；MVP 不签名。
+
+### 文档落地范围
+
+- `docs/ARCHITECTURE.md` → v0.4（§1.2 原则 6/7、§2.2 表、§3.1/3.2/3.3、§4.1/4.2、§6.1 Plan B、§8.2 状态机、§9.3 通道表、§10 日志与安装、§11 降级表、§13.1 首帧指标、**新增 §13.4 测试分层**、§14 新增 5 行风险、§15 spike 复用、§16 目录表）。
+- `docs/PRD.md` → v0.3（§4 支持面/安装/自启、FR-05 懒建与首帧、FR-14 五条规则、FR-17 快照与日志、NFR-01、新增 NFR-08、§10.1 第 9–10 项、§10.2 第 11–16 项）。
+- `docs/ROADMAP.md` → v0.3（前置准备执行分工与 pnpm 缺口、设备 Win11、S-1 与 S-3 摘要、M1–M5 条目、待评估表 6 行）。
+- `docs/M1-bootstrap.md` → v0.2（执行者改 agent、pnpm 缺口、测试骨架、根 `package.json` 加 `test` 脚本、§9 验证清单加测试、spike 迁移条目）。
+- `README.md`、`native/README.md`、`scripts/README.md`、`spikes/stage0/README.md`、`src/README.md`、`src/main/README.md`、`src/renderer/overlay/README.md`、`tests/README.md` 同步；新增 `docs/decisions/ADR-0007-m1-boundary-alignment.md`。
+
+### 下一步（命令由 agent 执行）
+
+1. 提交本轮文档改动。
+2. `git merge --no-ff spike/stage0` 并回 `main`，冲突时保留双方章节并目视核对 `RESULTS.md` 第 8/9 节都在；随后 `git branch -d spike/stage0`（远端分支删除待 owner 确认）。
+3. `corepack enable pnpm`。
+4. `git switch -c m1/skeleton`，按 `docs/M1-bootstrap.md` 建骨架：pnpm workspace + tsconfig references → `native/` Cargo workspace（`gs-protocol` / `gs-win` / `gs-sidecar`）→ ts-rs 生成链与陈旧检查 → vitest + cargo test 分层骨架 → Electron 三窗口与托盘 → `GSIP/v1` 握手心跳 → 全局钩子与 `Ctrl+Alt+G` 端到端最小环。
+5. 人工目视与真机补测清单不变（见“尚未验证 / 需要 owner 参与”第 2–7 条），新增两项观察：缩放态与 1.0x 态标注样式一致性、首帧延迟实测。

@@ -10,7 +10,24 @@
 | `overlay-demo` | 全屏透明置顶、不抢焦点、点击穿透的覆盖层，绘制跟随光标的环与点击波纹 |
 | `window-capture-demo` | （可选）WGC `CreateForWindow` 捕获测试窗口，经 D3D11 着色器放大渲染到置顶窗口，统计帧间隔与更新到帧的延迟 |
 
+第二轮 spike（S-6/S-7/S-8/S-9 与默认可见性对齐）在 **`spike/stage0` 分支**，提交 `2593ac6`（已推送 origin，尚未并回 `main`），因此 `main` 上看不到下列文件：
+
+| 子命令 / 目录 | 作用 | 对应 spike |
+| --- | --- | --- |
+| `zoom-math` | 整屏缩放状态机与弹簧插值的纯数学原型（闭式 2 阶、7 个单元测试）；推荐 `f=10Hz ζ=1.0` | S-6 |
+| `track-probe` | 96×96 锚点 + 金字塔 ZNCC + 运动自适应 ROI 的跟踪精度/性能，含真实 WGC 前台窗口捕获 | S-8 |
+| `ipc-bench` | 命名管道 `GSIP/v1` 握手、往返延迟、批量吞吐、崩溃/挂起检测与重启 | S-7 |
+| `overlay-window` | 置顶、不抢焦点、可切换点击穿透的窗口能力验证 | S-4 |
+| `ime-spike/`（Node/Electron） | Electron 透明置顶覆盖层的中文 IME 输入态与焦点行为原型（Electron 33.2.0） | S-9 |
+| `plan-b-per-window-zoom` | 单窗口舞台 Plan B：WGC `CreateForWindow` + D3D11 放大渲染到置顶窗口，验证整屏路线失败时的降级呈现 | S-1 备选路线（`spike/stage0` 分支） |
+
+第二轮结果数据见该分支 `spikes/stage0/RESULTS.md` 第 9 节；`main` 上的 `RESULTS.md` 只覆盖第一轮（第 1–8 节），并回时该文件是唯一预期冲突点（保留 §9）。本分支的 `lens-demo`/`overlay-demo` 默认已改为**不设置** `WDA_EXCLUDEFROMCAPTURE`（会议共享可见），`--exclude` 保留为对照开关。
+
 所有会创建窗口/捕获的子命令都支持 `--seconds N` 自动退出（lens / overlay / window-capture 还支持按 `Esc` 提前退出）。进程退出或异常终止时系统会销毁其窗口；本程序不调用 `ClipCursor` / `SetCapture` 等会残留输入状态的 API。
+
+## 状态（2026-12-28）
+
+**冻结为结论存档**（ADR-0007 决策 4）：本目录不再新增 spike、不再演进；产品构建不依赖本目录。代码在 M2/M3 开工时**迁移改造**进 `native/`（`lens-demo` → `gs-win` 放大镜、`track-probe` → `gs-win` 跟踪模块与测试夹具、`overlay-window`/`ime-spike` → `gs-win` 窗口层与 Electron 覆盖层、`zoom-math` → 视图状态机、`ipc-bench` → `gs-protocol` 帧编码与基准、`plan-b-per-window-zoom` → 舞台 Plan B）。迁移完成后删除 spike 内的重复实现入口，本目录保留 `RESULTS.md` 的数据与结论作为依据。
 
 ## 环境前置
 
@@ -101,3 +118,4 @@ $BIN help
 - 因此本 spike **没有**启用整屏捕获排除列表；现有 demo 用 `WDA_EXCLUDEFROMCAPTURE` 与 `MagSetWindowFilterList` 规避自身反馈，未在会议共享场景下验证。
 
 详细测试数据与结论见 [RESULTS.md](RESULTS.md)。
+
