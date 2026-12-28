@@ -1,0 +1,45 @@
+# M1 骨架：sidecar Rust workspace（docs/M1-bootstrap.md §6）。
+# windows features = M1-bootstrap §6 基线 + S-7 spike 实测的管道/文件系统/安全集
+# （命名管道 ACL 需要 Win32_Security / Win32_Security_Authorization）
+# + gs-win DPI 所需的 Win32_Graphics_Dxgi。Dxgi 等新 feature 均已记入 §11 待补记。
+[workspace]
+resolver = "2"
+members = ["crates/gs-sidecar", "crates/gs-protocol", "crates/gs-win"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+# serde-json-impl：Value 字段即便被 derive 访问也有 TS 实现兜底（正常情况下
+# #[ts(type = ...)] 已把字段替换成 Record<string, unknown>，不产出额外文件）
+ts-rs = { version = "12.0.1", features = ["serde-compat", "serde-json-impl"] }
+windows = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dxgi",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Magnification",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_System_SystemInformation",
+    "Win32_System_Com",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Graphics_Capture",
+    "Win32_Media",
+    # —— 以下超出 §6 基线，为 M1 已实现代码实际所需（见上文注释与本文件顶部）——
+    "Win32_System_Pipes",
+    "Win32_System_IO",
+    "Win32_Storage_FileSystem",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+] }
+# 内部 crate 依赖统一从 workspace 继承
+gs-protocol = { path = "crates/gs-protocol" }
+gs-win = { path = "crates/gs-win" }

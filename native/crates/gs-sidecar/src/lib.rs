@@ -1,0 +1,6 @@
+//! gs-sidecar 库门面：驱动 + 服务端（main.rs 与集成测试共用）。
+
+pub mod driver;
+pub mod server;
+
+pub use server::{Server, ServerConfig, ServeError};

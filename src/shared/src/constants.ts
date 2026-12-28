@@ -1,0 +1,55 @@
+/**
+ * 跨进程常量：协议约束、默认值与绘制参数换算表。
+ * 协议消息结构本身不在这里定义——生成物在 `./protocol/generated/`（定义权在 Rust，见 ARCHITECTURE.md 9.2.1）。
+ */
+
+/** 帧协议魔数与版本（与 gs-protocol 的断言测试一一对应，改一边必须改另一边）。 */
+export const PROTOCOL_MAGIC = "GS" as const;
+export const PROTOCOL_VERSION = 1;
+export const MAX_PAYLOAD_BYTES = 8 * 1024 * 1024;
+/** magic(2) + version(1) + type(1) + flags(2) + seq(4) + payloadLen(4) —— ARCHITECTURE.md 9.2。 */
+export const HEADER_BYTES = 14;
+
+/** 命名管道名前缀；完整名带随机后缀，仅当前用户可连接（ARCHITECTURE.md 9.1）。 */
+export const PIPE_NAME_PREFIX = "guidesense";
+
+/** 心跳与重连退避（ARCHITECTURE.md 9.4）。 */
+export const HEARTBEAT_INTERVAL_MS = 1000;
+export const RECONNECT_DELAYS_MS = [0, 500, 2000] as const;
+export const RECONNECT_WINDOW_MS = 30_000;
+
+/** 快捷键默认值（ARCHITECTURE.md §10 交互）。 */
+export const DEFAULT_HOTKEYS = {
+  toggleMaster: "Ctrl+Alt+G",
+  toggleMirrorZoom: "Ctrl+Alt+Z",
+  toggleMagnifier: "Ctrl+Alt+M",
+  togglePen: "Ctrl+Alt+P",
+  toggleEraser: "Ctrl+Alt+E",
+  toggleText: "Ctrl+Alt+T",
+  undo: "Ctrl+Alt+U",
+  redo: "Ctrl+Alt+R",
+  clearLayer: "Ctrl+Alt+Shift+X",
+  cycleHighlightMode: "Ctrl+Alt+H"
+} as const;
+
+export type HotkeyAction = keyof typeof DEFAULT_HOTKEYS;
+
+/** 绘制参数换算表：两层（覆盖层与舞台）共用同一份，避免观感漂移（ARCHITECTURE.md §11 风险表）。 */
+export const DRAW_STYLE = {
+  palette: ["#FF3B30", "#FF9500", "#FFCC00", "#34C759", "#007AFF", "#AF52DE", "#FFFFFF"] as const,
+  lineWidthsLogicalPx: { pen: 4, highlighter: 18, arrow: 5, line: 4, rect: 4, ellipse: 4 } as Record<string, number>,
+  fontSizeLogicalPx: { text: 28, label: 18 } as Record<string, number>,
+  highlighterAlpha: 0.35,
+  fadeOutMs: 300,
+  fadeInMs: 300
+} as const;
+
+/** 光标特效默认参数（曲边环）。 */
+export const RING_DEFAULTS = {
+  innerRadiusLogicalPx: 26,
+  thicknessLogicalPx: 6,
+  amplitude: 0.18,
+  frequency: 6,
+  smoothness: 0.6,
+  color: "#FF9500"
+} as const;

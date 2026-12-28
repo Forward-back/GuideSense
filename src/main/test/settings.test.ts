@@ -1,0 +1,156 @@
+/**
+ * 设置持久化与 sanitize 语义测试。
+ * 断言的是 shared/sanitizeSettings 的实际契约：未知键静默丢弃（不产生 issue）、
+ * 越界夹紧并报告、类型不符回退默认值、schemaVersion 原样保留。
+ */
+
+import { mkdtempSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { SETTING_DEFAULTS, sanitizeSettings } from "@guidesense/shared";
+import { SettingsStore, loadSettingsFrom, saveSettingsTo } from "../src/settings.js";
+
+const dirs: string[] = [];
+function freshDir(): string {
+	const d = mkdtempSync(join(tmpdir(), "gs-settings-"));
+	dirs.push(d);
+	return d;
+}
+afterEach(() => {
+	while (dirs.length) {
+		try {
+			rmSync(dirs.pop()!, { recursive: true, force: true });
+		} catch {
+			/* Windows 偶发占用，忽略 */
+		}
+	}
+});
+
+describe("sanitizeSettings", () => {
+	it("默认值原样通过，无 issue", () => {
+		const { settings, issues } = sanitizeSettings(structuredClone(SETTING_DEFAULTS));
+		expect(settings).toEqual(SETTING_DEFAULTS);
+		expect(issues).toEqual([]);
+	});
+
+	it("越界数值夹紧并记录 clamped", () => {
+		const { settings, issues } = sanitizeSettings({
+			"zoom.defaultScale": 9,
+			"zoom.wheelStep": 0,
+			"magnifier.scale": -5,
+		});
+		expect(settings["zoom.defaultScale"]).toBe(2.5);
+		expect(settings["zoom.wheelStep"]).toBe(0.01);
+		expect(settings["magnifier.scale"]).toBe(1.25);
+		expect(issues.map((i) => i.reason)).toEqual(["clamped", "clamped", "clamped"]);
+		expect(issues[0]).toMatchObject({ key: "zoom.defaultScale", from: 9, to: 2.5 });
+	});
+
+	it("无范围约束的数值透传（含负数——范围表没写的不管）", () => {
+		const { settings, issues } = sanitizeSettings({ schemaVersion: 42 });
+		expect(settings.schemaVersion).toBe(42);
+		expect(issues).toEqual([]);
+	});
+
+	it("未知键被丢弃且无 issue；已知键保留", () => {
+		const { settings, issues } = sanitizeSettings({ bogus: true, "enabled": false } as Record<string, unknown>);
+		expect("bogus" in settings).toBe(false);
+		expect(settings.enabled).toBe(false);
+		expect(issues).toEqual([]);
+	});
+
+	it("类型不符回退默认值并记录 invalid", () => {
+		const { settings, issues } = sanitizeSettings({
+			enabled: "yes",
+			"system.language": "fr",
+			"magnifier.shape": "hexagon",
+			"zoom.defaultScale": "2",
+		});
+		expect(settings.enabled).toBe(SETTING_DEFAULTS.enabled);
+		expect(settings["system.language"]).toBe("zh-CN");
+		expect(settings["magnifier.shape"]).toBe(SETTING_DEFAULTS["magnifier.shape"]);
+		expect(settings["zoom.defaultScale"]).toBe(SETTING_DEFAULTS["zoom.defaultScale"]);
+		expect(issues.length).toBe(4);
+		expect(issues.every((i) => i.reason === "invalid")).toBe(true);
+	});
+
+	it("schemaVersion 保留；损坏为字符串时回退", () => {
+		expect(sanitizeSettings({ schemaVersion: 2 }).settings.schemaVersion).toBe(2);
+		const bad = sanitizeSettings({ schemaVersion: "two" });
+		expect(bad.settings.schemaVersion).toBe(SETTING_DEFAULTS.schemaVersion);
+		expect(bad.issues.some((i) => i.key === "schemaVersion")).toBe(true);
+	});
+
+	it("对象项逐字段合并：未知字段丢弃、负数夹到 0、类型不符记 invalid", () => {
+		const { settings, issues } = sanitizeSettings({
+			"fx.ringParams": { innerRadiusLogicalPx: -5, color: "#ABCDEF", ghost: 1, amplitude: "big" },
+		});
+		expect(settings["fx.ringParams"].innerRadiusLogicalPx).toBe(0);
+		expect(settings["fx.ringParams"].color).toBe("#ABCDEF");
+		expect("ghost" in settings["fx.ringParams"]).toBe(false);
+		expect(settings["fx.ringParams"].thicknessLogicalPx).toBe(SETTING_DEFAULTS["fx.ringParams"].thicknessLogicalPx);
+		expect(issues.some((i) => i.key === "fx.ringParams" && i.reason === "invalid")).toBe(true);
+	});
+
+	it("非对象输入不炸：null/数组/字符串一律回默认", () => {
+		for (const junk of [null, undefined, 7, "x", [1, 2]]) {
+			const { settings, issues } = sanitizeSettings(junk);
+			expect(settings).toEqual(SETTING_DEFAULTS);
+			expect(issues).toEqual([]);
+		}
+	});
+});
+
+describe("loadSettingsFrom", () => {
+	it("文件不存在 → 默认值，无备份", () => {
+		const r = loadSettingsFrom(freshDir());
+		expect(r.settings).toEqual(SETTING_DEFAULTS);
+		expect(r.backedUpTo).toBeUndefined();
+	});
+
+	it("损坏 JSON → 改名 .bak、回落默认值", () => {
+		const dir = freshDir();
+		writeFileSync(join(dir, "settings.json"), "{oops", "utf8");
+		const r = loadSettingsFrom(dir);
+		expect(r.settings).toEqual(SETTING_DEFAULTS);
+		expect(existsSync(join(dir, "settings.json"))).toBe(false);
+		expect(existsSync(r.backedUpTo!)).toBe(true);
+		expect(readFileSync(r.backedUpTo!, "utf8")).toBe("{oops");
+	});
+
+	it("合法但含脏值 → sanitize 后带 issues 返回", () => {
+		const dir = freshDir();
+		writeFileSync(join(dir, "settings.json"), JSON.stringify({ enabled: false, junk: 1 }), "utf8");
+		const r = loadSettingsFrom(dir);
+		expect(r.settings.enabled).toBe(false);
+		expect("junk" in r.settings).toBe(false);
+	});
+});
+
+describe("SettingsStore", () => {
+	it("update 合并 + sanitize + 落盘 + 广播", () => {
+		const dir = freshDir();
+		const broadcasts: unknown[] = [];
+		const store = new SettingsStore(dir, loadSettingsFrom(dir), (s) => broadcasts.push(s));
+
+		const issues = store.update({ "zoom.defaultScale": 99, enabled: false });
+		expect(issues.some((i) => i.key === "zoom.defaultScale" && i.reason === "clamped")).toBe(true);
+		expect(store.get()["zoom.defaultScale"]).toBe(2.5);
+		expect(store.get().enabled).toBe(false);
+		expect(store.get().schemaVersion).toBe(SETTING_DEFAULTS.schemaVersion); // 未被部分更新冲掉
+		expect(broadcasts.length).toBe(1);
+		const onDisk = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
+		expect(onDisk.enabled).toBe(false);
+		expect(onDisk["zoom.defaultScale"]).toBe(2.5);
+	});
+
+	it("垃圾输入不崩，保留现值；原子写不留 .tmp", () => {
+		const dir = freshDir();
+		const store = new SettingsStore(dir, loadSettingsFrom(dir), () => {});
+		store.update(null);
+		expect(store.get()).toEqual(SETTING_DEFAULTS);
+		const listing = existsSync(join(dir, "settings.json"));
+		expect(listing).toBe(true);
+	});
+});

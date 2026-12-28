@@ -3,5 +3,24 @@
   "version": "0.0.0",
   "private": true,
   "description": "面向知识型讲解者的 Windows 桌面实时演示增强工具：提升鼠标感知力，并支持锚定在展示内容上的实时标注。",
-  "license": "MIT"
+  "license": "MIT",
+  "packageManager": "pnpm@12.31.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build:sidecar": "cargo build --manifest-path native/Cargo.toml -p gs-sidecar",
+    "gen:protocol": "node scripts/gen-protocol.mjs",
+    "check:protocol": "node scripts/check-protocol.mjs",
+    "typecheck": "tsc -b",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "electron": "33.2.0",
+    "typescript": "5.9.3",
+    "vitest": "^5.1.2"
+  }
 }

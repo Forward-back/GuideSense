@@ -23,3 +23,11 @@ Thumbs.db
 coverage/
 *.tsbuildinfo
 .turbo/
+
+# 协议自检的临时输出目录（见 docs/M1-bootstrap.md §7）
+protocol-check-tmp/
+
+# 本地环境与临时产物
+.env
+.env.local
+*.tmp

@@ -1,0 +1,9 @@
+{
+  "name": "@guidesense/main",
+  "version": "0.0.0",
+  "private": true,
+  "type": "commonjs",
+  "main": "./out/index.js",
+  "scripts": { "build": "tsc -b" },
+  "dependencies": { "@guidesense/shared": "workspace:*", "@guidesense/preload": "workspace:*" }
+}

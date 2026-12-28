@@ -1,0 +1,13 @@
+[package]
+name = "gs-sidecar"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "gs-sidecar 可执行体：命名管道服务、消息循环、心跳与视图状态机驱动（60Hz 帧发射，IDLE 静默）"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+gs-protocol = { workspace = true }
+gs-win = { workspace = true }

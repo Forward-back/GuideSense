@@ -1,0 +1,11 @@
+{
+  "files": [],
+  "references": [
+    { "path": "src/shared" },
+    { "path": "src/preload" },
+    { "path": "src/main" },
+    { "path": "src/renderer/overlay" },
+    { "path": "src/renderer/toolbar" },
+    { "path": "src/renderer/settings" }
+  ]
+}

@@ -1,0 +1,126 @@
+:root {
+	--bg: rgba(28, 28, 32, 0.92);
+	--fg: #f2f2f5;
+	--accent: #0a84ff;
+	--border: rgba(255, 255, 255, 0.14);
+	font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+}
+
+* {
+	box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+	margin: 0;
+	height: 100%;
+	overflow: hidden;
+}
+
+.bar {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	height: 52px;
+	padding: 0 8px;
+	background: var(--bg);
+	color: var(--fg);
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	user-select: none;
+}
+
+.grip {
+	width: 14px;
+	height: 100%;
+	-webkit-app-region: drag; /* 拖动区：frameless 窗口唯一的移动手段 */
+	cursor: grab;
+	opacity: 0.4;
+}
+
+.sep {
+	width: 1px;
+	height: 26px;
+	margin: 0 4px;
+	background: var(--border);
+}
+
+button {
+	-webkit-app-region: no-drag;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 34px;
+	height: 34px;
+	padding: 0 6px;
+	font-size: 15px;
+	color: var(--fg);
+	background: transparent;
+	border: 1px solid transparent;
+	border-radius: 8px;
+	cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+	background: rgba(255, 255, 255, 0.08);
+}
+
+button.active {
+	background: var(--accent);
+	border-color: var(--accent);
+	color: #fff;
+}
+
+button:disabled {
+	opacity: 0.35;
+	cursor: default;
+}
+
+.swatch {
+	width: 20px;
+	height: 20px;
+	border-radius: 50%;
+	border: 2px solid transparent;
+}
+
+.swatch.active {
+	border-color: #fff;
+	background-clip: content-box;
+	padding: 2px;
+}
+
+.status {
+	margin-left: auto;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 12px;
+	max-width: 150px;
+}
+
+.dot {
+	width: 9px;
+	height: 9px;
+	border-radius: 50%;
+	flex: none;
+}
+
+.dot.online {
+	background: #30d158;
+}
+
+.dot.offline {
+	background: #8e8e93;
+}
+
+.dot.rejected {
+	background: #ff453a;
+}
+
+.reasons {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: #ffd60a;
+}

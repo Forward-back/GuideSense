@@ -1,0 +1,12 @@
+packages:
+  - "src/main"
+  - "src/preload"
+  - "src/shared"
+  - "src/renderer/overlay"
+  - "src/renderer/toolbar"
+  - "src/renderer/settings"
+
+# pnpm 10+ 默认跳过依赖的安装脚本；Electron 需要 install.js 下载二进制，esbuild 需要 postinstall 落二进制。
+allowBuilds:
+  electron: true
+  esbuild: true

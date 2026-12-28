@@ -1,0 +1,50 @@
+/* 透明全屏层：body 必须全透明，批注之外区域直接显示桌面 */
+html,
+body,
+#root {
+	margin: 0;
+	padding: 0;
+	width: 100%;
+	height: 100%;
+	background: transparent;
+	overflow: hidden;
+	user-select: none;
+}
+
+.stage {
+	position: fixed;
+	inset: 0;
+}
+
+.stage canvas {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	display: block;
+}
+
+.stage.tool-pen,
+.stage.tool-highlighter {
+	cursor: crosshair;
+}
+
+.stage.tool-eraser {
+	cursor: cell;
+}
+
+.stage.tool-text {
+	cursor: text;
+}
+
+.textInput {
+	position: absolute;
+	min-width: 120px;
+	background: rgba(20, 20, 24, 0.9);
+	color: #fff;
+	border: 1px solid #007aff;
+	border-radius: 4px;
+	padding: 2px 6px;
+	font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+	outline: none;
+}

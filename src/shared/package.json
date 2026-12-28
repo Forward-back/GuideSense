@@ -1,0 +1,12 @@
+{
+  "name": "@guidesense/shared",
+  "version": "0.0.0",
+  "private": true,
+  "type": "commonjs",
+  "main": "./out/index.js",
+  "types": "./out/index.d.ts",
+  "exports": {
+    ".": { "types": "./out/index.d.ts", "default": "./out/index.js" }
+  },
+  "scripts": { "build": "tsc -b" }
+}

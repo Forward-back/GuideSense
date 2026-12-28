@@ -1,0 +1,191 @@
+/**
+ * 三窗口管理（ADR-0007 决策 1/4：仅 overlay/toolbar/settings 三个窗口，无会话窗概念）。
+ * overlay 每显示器一个（§4.4 多屏：镜像跟光标屏，批注层铺满每块屏），
+ * display-metrics-changed（含跨屏拖拽 DPI 变化）时 reconcile 重建/挪位。
+ */
+
+import { BrowserWindow, screen } from "electron";
+import type { Settings } from "@guidesense/shared";
+import type { DisplayInfo, RegisteredWindow } from "./sidecar/types.js";
+import { applyCaptureVisibility } from "./capture-visibility.js";
+import { createOverlayWindow, createSettingsWindow, createToolbarWindow } from "./window-factory.js";
+
+export interface RendererTargets {
+	/** dev 传 http://localhost:517x；生产为 null → file:// 到各自 dist/index.html。 */
+	overlay: string | null;
+	toolbar: string | null;
+	settings: string | null;
+}
+
+interface WindowsManagerDeps {
+	preloadPath: string;
+	targets: RendererTargets;
+	/** 显示器/窗口集合变化（重连补发与 windows.register 重推的钩子）。 */
+	onWindowsChanged?: (() => void) | undefined;
+}
+
+export class WindowsManager {
+	private overlays = new Map<number, BrowserWindow>();
+	private toolbarWin: BrowserWindow | null = null;
+	private settingsWin: BrowserWindow | null = null;
+	private overlayInteractive = false;
+	private lastDisplayKey = "";
+	/** 用户是否允许显示工具条（手动隐藏 ≠ 主开关）；最终显隐 = enabled && 此位。 */
+	private toolbarAllowed = true;
+
+	constructor(private readonly deps: WindowsManagerDeps) {
+		screen.on("display-metrics-changed", () => this.onDisplaysChanged());
+	}
+
+	private makeOverlay(display: Electron.Display): BrowserWindow {
+		return createOverlayWindow(display, this.deps.preloadPath, this.deps.targets.overlay);
+	}
+
+	create(): void {
+		for (const d of screen.getAllDisplays()) {
+			if (!this.overlays.has(d.id)) this.overlays.set(d.id, this.makeOverlay(d));
+		}
+		this.lastDisplayKey = this.displayKey();
+
+		if (!this.toolbarWin) {
+			// 拖拽由渲染层 -webkit-app-region: drag 实现，窗口本身 movable 保持默认
+			this.toolbarWin = createToolbarWindow(
+				screen.getPrimaryDisplay().workArea,
+				this.deps.preloadPath,
+				this.deps.targets.toolbar,
+			);
+		}
+	}
+
+	private displayKey(): string {
+		return screen
+			.getAllDisplays()
+			.map((d) => `${d.id}:${d.bounds.x},${d.bounds.y},${d.bounds.width},${d.bounds.height}:${d.scaleFactor}`)
+			.join("|");
+	}
+
+	private onDisplaysChanged(): void {
+		const key = this.displayKey();
+		if (key === this.lastDisplayKey) return;
+		this.lastDisplayKey = key;
+		const live = new Map(screen.getAllDisplays().map((d) => [d.id, d] as const));
+		for (const [id, win] of this.overlays) {
+			const d = live.get(id);
+			if (!d) {
+				this.overlays.delete(id);
+				if (!win.isDestroyed()) win.destroy();
+			} else if (!win.isDestroyed()) {
+				win.setBounds(d.bounds); // 跨屏/DPI 变化重定位（分辨率变化时尺寸随之更新）
+			}
+		}
+		for (const [id, d] of live) {
+			if (!this.overlays.has(id)) this.overlays.set(id, this.makeOverlay(d));
+		}
+		this.deps.onWindowsChanged?.();
+	}
+
+	getDisplays(): DisplayInfo[] {
+		const primary = screen.getPrimaryDisplay().id;
+		return screen.getAllDisplays().map((d) => ({
+			id: d.id,
+			bounds: { x: d.bounds.x, y: d.bounds.y, width: d.bounds.width, height: d.bounds.height },
+			scaleFactor: d.scaleFactor,
+			primary: d.id === primary,
+		}));
+	}
+
+	/** windows.register 载荷：overlay/toolbar/settings 的 HWND 数值（仅标识不解引用）。 */
+	getRegisteredWindows(): RegisteredWindow[] {
+		const out: RegisteredWindow[] = [];
+		const hwndOf = (win: BrowserWindow): number => Number(win.getNativeWindowHandle().readBigUInt64LE(0));
+		for (const win of this.overlays.values()) if (!win.isDestroyed()) out.push({ hwnd: hwndOf(win), kind: "overlay" });
+		if (this.toolbarWin && !this.toolbarWin.isDestroyed()) out.push({ hwnd: hwndOf(this.toolbarWin), kind: "toolbar" });
+		if (this.settingsWin && !this.settingsWin.isDestroyed()) out.push({ hwnd: hwndOf(this.settingsWin), kind: "settings" });
+		return out;
+	}
+
+	/** 主开关 / 设置变化 → 可见性与捕获排除。overlay 隐藏=不显示任何绘制层。 */
+	applySettings(settings: Settings): void {
+		const visible = settings.enabled;
+		for (const win of this.overlays.values()) {
+			if (win.isDestroyed()) continue;
+			if (visible) win.showInactive();
+			else win.hide();
+		}
+		const toolbarVisible = visible && this.toolbarAllowed;
+		if (this.toolbarWin && !this.toolbarWin.isDestroyed()) {
+			if (toolbarVisible) this.toolbarWin.showInactive();
+			else this.toolbarWin.hide();
+		}
+		applyCaptureVisibility(
+			{ overlays: [...this.overlays.values()], toolbar: this.toolbarWin, settings: this.settingsWin },
+			settings["capture.excludeFromCapture"],
+		);
+	}
+
+	/**
+	 * 交互态（文本输入的 IME 接缝，ADR-0007 决策 3/5）：
+	 * true → overlay 接收鼠标+可聚焦并抢焦点；false → 恢复穿透+不可聚焦。
+	 * input.textFocus.set 推 sidecar（暂停拾取）由 ipc 层调用，不在此处。
+	 */
+	setInteractive(on: boolean): void {
+		this.overlayInteractive = on;
+		for (const win of this.overlays.values()) {
+			if (win.isDestroyed()) continue;
+			win.setFocusable(on);
+			if (on) {
+				win.setIgnoreMouseEvents(false);
+				win.focus();
+			} else {
+				win.setIgnoreMouseEvents(true, { forward: true });
+				// 把键盘焦点还给上一级窗口，避免穿透后仍握焦点
+				if (win.isFocused()) win.blur();
+			}
+		}
+	}
+
+	get isInteractive(): boolean {
+		return this.overlayInteractive;
+	}
+
+	openSettings(): void {
+		if (this.settingsWin && !this.settingsWin.isDestroyed()) {
+			this.settingsWin.show();
+			this.settingsWin.focus();
+			return;
+		}
+		this.settingsWin = createSettingsWindow(this.deps.preloadPath, this.deps.targets.settings);
+		this.settingsWin.once("ready-to-show", () => this.settingsWin?.show());
+		this.settingsWin.on("closed", () => {
+			this.settingsWin = null;
+		});
+	}
+
+	setToolbarVisible(visible: boolean): void {
+		this.toolbarAllowed = visible;
+		if (!this.toolbarWin || this.toolbarWin.isDestroyed()) return;
+		if (visible) this.toolbarWin.show();
+		else this.toolbarWin.hide();
+	}
+
+	broadcast(channel: string, payload: unknown): void {
+		const wins = [...this.overlays.values(), this.toolbarWin, this.settingsWin];
+		for (const win of wins) {
+			if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+		}
+	}
+
+	focusSettings(): void {
+		this.openSettings();
+	}
+
+	/** 退出时强制销毁——hide 不算，topmost 窗口不能留下。 */
+	destroyAll(): void {
+		for (const win of this.overlays.values()) if (!win.isDestroyed()) win.destroy();
+		this.overlays.clear();
+		if (this.toolbarWin && !this.toolbarWin.isDestroyed()) this.toolbarWin.destroy();
+		this.toolbarWin = null;
+		if (this.settingsWin && !this.settingsWin.isDestroyed()) this.settingsWin.destroy();
+		this.settingsWin = null;
+	}
+}

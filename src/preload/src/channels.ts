@@ -1,0 +1,123 @@
+/**
+ * IPC 通道名单 + 线型 DTO——单一权威定义处。
+ *
+ * 说明（交付偏差，见报告）：任务书要求 IPC_CHANNELS 收在 main/ipc.ts，但 preload 包
+ * 无法反向依赖 main（main 依赖 preload 取脚本路径，成环），故常量与跨进程 DTO 定义在
+ * preload 包，`src/main/src/ipc.ts` 从这里 import——仍是"单一 const 对象"。
+ */
+
+import type { SettingIssue, Settings } from "@guidesense/shared";
+
+export const IPC_CHANNELS = {
+	stateGet: "state.get",
+	stateChanged: "state.changed",
+	annotationCommit: "annotation.commit",
+	annotationRemove: "annotation.remove",
+	annotationUndo: "annotation.undo",
+	annotationRedo: "annotation.redo",
+	annotationClearLayer: "annotation.clearLayer",
+	toolSet: "tool.set",
+	settingsGet: "settings.get",
+	settingsSet: "settings.set",
+	toolbarVisibility: "toolbar.visibility",
+	overlaySetInteractive: "overlay.setInteractive",
+	sidecarStatus: "sidecar.status",
+	sidecarStatusChanged: "sidecar.status.changed",
+	zoomMirrorToggle: "zoom.mirror.toggle",
+	magnifierToggle: "magnifier.toggle",
+} as const;
+
+export type IpcChannelName = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
+
+/** SettingIssue 的再导出别名（index.ts 的返回类型引用它，避免直接吃 shared 的 import 链）。 */
+export type SettingIssueLike = SettingIssue;
+
+/** 工具条可切换的绘制工具（eraser=点选删除既有批注）。 */
+export type ToolKindDto = "pen" | "highlighter" | "eraser" | "text";
+
+export interface ToolStateDto {
+	kind: ToolKindDto;
+	color: string;
+	lineWidth: number;
+}
+
+export interface PointDto {
+	x: number;
+	y: number;
+}
+
+export interface AnnotationDto {
+	id: string;
+	tool: string;
+	points: PointDto[];
+	color: string;
+	lineWidth: number;
+	text?: string;
+	fontSize?: number;
+	createdAt: number;
+}
+
+export type SidecarStatusDto = "stopped" | "starting" | "online" | "restarting" | "offline" | "rejected";
+
+export interface CapabilitiesDto {
+	mirrorZoom: boolean;
+	magnifier: boolean;
+	capture: boolean;
+	tracking: boolean;
+}
+
+export interface SidecarSnapshotDto {
+	status: SidecarStatusDto;
+	detail: string;
+	capabilities: CapabilitiesDto | null;
+	/** hello_ack.appVersion（sidecar 版本，非 OS 版本——旧草案 systemVersion 已废弃）。 */
+	appVersion: string | null;
+	/** "win10" | "win11"。 */
+	windowsEdition: string | null;
+	/** DegradeInfo 原样透传（feature/reason 为点号消息名/错误码，渲染层按 i18n 提示）。 */
+	degraded: DegradeInfoDto[];
+}
+
+export interface DegradeInfoDto {
+	feature: string;
+	reason: string;
+	detail: string;
+}
+
+export interface AppSnapshotDto {
+	enabled: boolean;
+	tool: ToolStateDto;
+	annotations: AnnotationDto[];
+	canUndo: boolean;
+	canRedo: boolean;
+	/** 最近一次 annotation.render.sync 的 seq。 */
+	seq: number;
+	sidecar: SidecarSnapshotDto;
+	settings: Settings;
+}
+
+export interface IpcResultDto {
+	ok: boolean;
+	error?: string;
+	issues?: SettingIssue[];
+}
+
+/** preload 暴露到 window.guideSense 的方法名清单（与 IPC_CHANNELS 一一对应）。 */
+export const RENDERER_METHODS = [
+	"getState",
+	"onStateChanged",
+	"commitAnnotation",
+	"removeAnnotation",
+	"undo",
+	"redo",
+	"clearLayer",
+	"setTool",
+	"getSettings",
+	"setSettings",
+	"setToolbarVisible",
+	"setOverlayInteractive",
+	"getSidecarStatus",
+	"onSidecarStatus",
+	"toggleMirrorZoom",
+	"toggleMagnifier",
+] as const;

@@ -1,0 +1,22 @@
+# 仓库内统一以 LF 存储；Windows 工作副本由 core.autocrlf=true 负责检出为 CRLF，
+# 但工具产物与二进制必须显式声明，避免 diff 噪音与逐字节比对抖动。
+* text=auto eol=lf
+
+*.tsx text eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.mjs text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.png binary
+*.ico binary
+*.exe binary
+*.dll binary
+*.zip binary
+*.pdf binary
+*.gif binary
+*.webp binary

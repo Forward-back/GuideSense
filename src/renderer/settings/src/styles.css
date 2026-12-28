@@ -1,0 +1,88 @@
+:root {
+	font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+	--fg: #1d1d1f;
+	--muted: #6e6e73;
+	--line: #e5e5ea;
+	--accent: #0a84ff;
+	--err: #d70015;
+}
+
+* {
+	box-sizing: border-box;
+}
+
+body {
+	margin: 0;
+	color: var(--fg);
+	background: #fff;
+}
+
+.page {
+	max-width: 680px;
+	margin: 0 auto;
+	padding: 20px 24px 40px;
+}
+
+section {
+	margin-bottom: 22px;
+}
+
+h2 {
+	font-size: 15px;
+	margin: 14px 0 8px;
+	border-bottom: 1px solid var(--line);
+	padding-bottom: 6px;
+}
+
+.row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 16px;
+	padding: 6px 0;
+}
+
+.label {
+	font-size: 13px;
+}
+
+.label .raw {
+	color: var(--muted);
+	font-size: 11px;
+	display: block;
+}
+
+input[type="number"],
+input[type="text"],
+select {
+	width: 180px;
+	padding: 4px 8px;
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	font-size: 13px;
+}
+
+input[type="color"] {
+	width: 48px;
+	height: 28px;
+	border: none;
+	background: none;
+	padding: 0;
+}
+
+.issue {
+	color: var(--err);
+	font-size: 11px;
+	flex: 1;
+	text-align: right;
+}
+
+.banner {
+	background: #fff3e0;
+	border: 1px solid #ffb74d;
+	color: #7a4b00;
+	font-size: 12px;
+	padding: 8px 10px;
+	border-radius: 6px;
+	margin-bottom: 12px;
+}

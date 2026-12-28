@@ -1,0 +1,187 @@
+/**
+ * 设置页：表单由 SETTING_DEFAULTS 生成（spec 要求），改动即时经 settings.set 落盘；
+ * sanitize 回传的 issues 就近显示在字段行上；主进程同时推送 config.update 给侧车。
+ */
+
+import { useCallback, useEffect, useState, type JSX } from "react";
+import {
+	SETTING_DEFAULTS,
+	SETTING_RANGES,
+	translate,
+	type Locale,
+	type MessageKey,
+	type SettingKey,
+	type Settings,
+} from "@guidesense/shared";
+import { FIELD_ENUMS, FIELD_LABEL_KEYS, SECTION_ORDER, sectionKeyOf, type FieldIssue } from "./form-schema.js";
+
+type FieldValue = string | number | boolean | Record<string, string | number>;
+
+function trSafe(locale: Locale, key: MessageKey): string {
+	try {
+		return translate(locale, key);
+	} catch {
+		return key;
+	}
+}
+
+function labelFor(key: string, locale: Locale): { text: string; raw: boolean } {
+	const alias = FIELD_LABEL_KEYS[key];
+	if (alias) return { text: trSafe(locale, alias), raw: false };
+	// 约定键 settings.field.<完整键名>；trSafe 缺键时原样返回键名，据此回落
+	const dotted = `settings.field.${key}` as MessageKey;
+	const text = trSafe(locale, dotted);
+	return text === dotted ? { text: key, raw: true } : { text, raw: false };
+}
+
+export function App() {
+	const [settings, setSettings] = useState<Settings | null>(null);
+	const [issues, setIssues] = useState<FieldIssue[]>([]);
+	const [backedUpTo, setBackedUpTo] = useState<string | undefined>(undefined);
+
+	useEffect(() => {
+		void window.guideSense.getSettings().then((r) => {
+			setSettings(r.settings);
+			setIssues(r.issues ?? []);
+			setBackedUpTo(r.backedUpTo);
+		});
+		return window.guideSense.onStateChanged((s) => setSettings(s.settings));
+	}, []);
+
+	const commit = useCallback(async (key: string, value: unknown): Promise<void> => {
+		const res = await window.guideSense.setSettings({ [key]: value });
+		// 保留本次 sanitize 的全部 issue（嵌套键就近显示）；
+		// 钳制后的权威值随 state.changed 广播回来，onStateChanged 已更新表单
+		setIssues(res.issues ?? []);
+		if (!res.ok && res.error) console.warn("settings.set failed", res.error);
+	}, []);
+
+	const commitNested = useCallback(
+		async (key: string, sub: string, value: unknown): Promise<void> => {
+			const cur = settings ? (settings[key as keyof Settings] as Record<string, string | number>) : {};
+			await commit(key, { ...cur, [sub]: value });
+		},
+		[commit, settings],
+	);
+
+	if (!settings) return <div className="page">…</div>;
+	const locale = settings["system.language"] ?? "zh-CN";
+	const issuesFor = (key: string): FieldIssue[] =>
+		issues.filter((i) => i.key === key || key.startsWith(`${i.key}.`) || i.key.startsWith(`${key}.`));
+
+	const renderNumber = (key: string, value: number): JSX.Element => {
+		const range = SETTING_RANGES[key as SettingKey];
+		return (
+			<>
+				<input
+					type="number"
+					min={range?.[0]}
+					max={range?.[1]}
+					step={key.includes("Step") || key === "zoom.wheelStep" ? 0.05 : 0.1}
+					value={value}
+					onChange={(e) => {
+						const n = Number(e.target.value);
+						if (Number.isFinite(n)) void commit(key, n);
+					}}
+				/>
+			</>
+		);
+	};
+
+	const renderField = (key: string, value: FieldValue): JSX.Element => {
+		if (typeof value === "boolean") {
+			return <input type="checkbox" checked={value} onChange={(e) => void commit(key, e.target.checked)} />;
+		}
+		if (typeof value === "number") return renderNumber(key, value);
+		if (typeof value === "string") {
+			const opts = FIELD_ENUMS[key];
+			if (opts) {
+				return (
+					<select value={value} onChange={(e) => void commit(key, e.target.value)}>
+						{opts.map((o) => (
+							<option key={o} value={o}>
+								{o}
+							</option>
+						))}
+					</select>
+				);
+			}
+			return (
+				<input
+					type="text"
+					value={value}
+					onChange={(e) => {
+						const v = e.target.value;
+						if (v.length <= 64) void commit(key, v);
+					}}
+				/>
+			);
+		}
+		// 嵌套对象（magnifier.sizeLogicalPx / fx.ringParams）：逐子字段展开
+		return (
+			<div style={{ display: "flex", gap: 6 }}>
+				{Object.entries(value).map(([sub, sv]) =>
+					typeof sv === "number" ? (
+						<label key={sub} style={{ fontSize: 11, color: "#6e6e73" }}>
+							{sub}
+							<input
+								type="number"
+								value={sv}
+								onChange={(e) => {
+									const n = Number(e.target.value);
+									if (Number.isFinite(n)) void commitNested(key, sub, n);
+								}}
+							/>
+						</label>
+					) : (
+						<label key={sub} style={{ fontSize: 11, color: "#6e6e73" }}>
+							{sub}
+							<input
+								type="color"
+								value={String(sv)}
+								onChange={(e) => void commitNested(key, sub, e.target.value)}
+							/>
+						</label>
+					),
+				)}
+			</div>
+		);
+	};
+
+	const groups = SECTION_ORDER.map((prefix) => ({
+		prefix,
+		title: prefix === "" ? trSafe(locale, "app.name") : trSafe(locale, `settings.section.${prefix}` as MessageKey),
+		keys: Object.keys(SETTING_DEFAULTS).filter((k) => k !== "schemaVersion" && sectionKeyOf(k) === prefix),
+	})).filter((g) => g.keys.length > 0);
+
+	return (
+		<div className="page">
+			{backedUpTo !== undefined && (
+				<div className="banner">{trSafe(locale, "settings.banner.corruptBackup")}</div>
+			)}
+			{groups.map((g) => (
+				<section key={g.prefix || "general"}>
+					<h2>{g.title}</h2>
+					{g.keys.map((key) => {
+						const lab = labelFor(key, locale);
+						const errs = issuesFor(key);
+						return (
+							<div className="row" key={key}>
+								<span className="label">
+									{lab.raw ? <span className="raw">{lab.text}</span> : lab.text}
+									{errs.length > 0 && (
+										<span className="raw">
+											{errs.map((i) => `${i.reason}: ${JSON.stringify(i.from)} → ${JSON.stringify(i.to)}`).join("；")}
+										</span>
+									)}
+								</span>
+								{/* 键集来自 SETTING_DEFAULTS（表单生成依据），值取当前 settings */}
+								{renderField(key, settings[key as keyof Settings] as FieldValue)}
+							</div>
+						);
+					})}
+				</section>
+			))}
+		</div>
+	);
+}

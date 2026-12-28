@@ -1,0 +1,20 @@
+[package]
+name = "gs-protocol"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "GSIP/v1 线协议唯一真相源：消息类型、帧编解码、握手套接与 ts-rs 导出（不含 Windows 依赖）"
+
+[lib]
+name = "gs_protocol"
+path = "src/lib.rs"
+
+[[bin]]
+name = "gen-ts"
+path = "src/bin/gen_ts.rs"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+ts-rs = { workspace = true }

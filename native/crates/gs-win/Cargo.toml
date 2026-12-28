@@ -1,0 +1,11 @@
+[package]
+name = "gs-win"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Win32 封装层：视图变换/弹簧/状态机/DPI 换算/命名管道传输/放大镜探测（windows 依赖只在本 crate 出现）"
+
+[dependencies]
+windows = { workspace = true }
+gs-protocol = { workspace = true }
