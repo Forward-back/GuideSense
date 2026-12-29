@@ -3,7 +3,8 @@
   "version": "0.0.0",
   "private": true,
   "type": "commonjs",
-  "main": "./out/index.js",
-  "scripts": { "build": "tsc -b" },
+  "main": "./out/preload.js",
+  "types": "./out/index.d.ts",
+  "scripts": { "build": "tsc -b && node ../../scripts/build-preload.mjs" },
   "dependencies": { "@guidesense/shared": "workspace:*" }
 }

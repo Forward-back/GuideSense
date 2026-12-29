@@ -79,6 +79,9 @@ if (!skipBuild) {
   run(cargo, ["build", "--manifest-path", join("native", "Cargo.toml"), "-p", "gs-sidecar"]);
   run(pnpmCmd, pa(["gen:protocol"]));
   run(pnpmCmd, pa(["exec", "tsc", "-b"]));
+  // tsc 出的是 per-file preload（含 require("./channels.js")），sandbox:true 下加载即崩；
+  // 必须再跑 esbuild 单文件打包，让 require.resolve("@guidesense/preload") 解析到单文件产物。
+  run(pnpmCmd, pa(["build:preload"]));
 }
 
 if (!existsSync(electronBin)) {
