@@ -952,30 +952,13 @@ mod tests {
         std::thread::sleep(Duration::from_millis(sleep_ms));
     }
 
-    /// 真实帧冒烟（需交互式桌面 + 硬件 D3D11；CI/headless 跳过）。
-    ///
-    /// 判据（对齐 spikes/stage0/RESULTS.md wincap 段，见 WP3a 报告）：
-    /// 1. 自建 480×270 GDI 动画窗口 → `CaptureItem::create_for_window` 尺寸 == (480,270)；
-    /// 2. `CapturePipeline::open` + `start_session` 后首帧 ≤150ms（决策 3 预算；spike 实测 17.9ms）；
-    /// 3. ≥30 帧；各帧尺寸一致且 == item 尺寸；帧间隔 stats 打印（spike avg≈26.7ms）；
-    /// 4. 像素变化：(4,4) 背景 R 通道（计数器低 8 位）出现 ≥2 个不同值，且整帧 buffer 前后不同；
-    /// 5. 舞台：`Stage::render` 至少 1 次到期呈现；`capture_excluded()`==true；
-    ///    对舞台强制呈现纯品红帧后，另开管线做主屏监视器捕获——采样舞台中心像素，
-    ///    多帧均不得为品红（WDA_EXCLUDEFROMCAPTURE 生效⇒捕获看不到舞台内容）；
-    ///    `create_for_window(stage_hwnd)` 的结果为日志性断言（系统对排除窗口的
-    ///    CreateForWindow 行为无文档承诺，以像素断言为准）；
-    /// 6. 收尾：stop_session 后 poll_frame==None（IDLE 零帧率）；窗口销毁无残留（spike
-    ///    FRAME_RESIDUAL_WINDOW=false 同款）。
-    ///
-    /// solo 命令（计时打印走测试 stdout；勿与全库并发跑，独占桌面更稳）：
-    /// `cargo test --manifest-path native/Cargo.toml -p gs-win --lib -- --ignored stage_smoke --nocapture`
     /// 会话重启回归（dev 侧 E_FAIL 刷屏排查，2026-12-29）：同管线连续
     /// start_session→首帧→stop_session ×3，验证决策 3 单会话生命周期的
     /// 可重入性。失败=库内 bug（池占位/Close 回滚路径）；通过=dev 刷屏为
     /// 环境因素（前台窗口不可捕获等），舞台线程须退避而非硬重试。
     /// solo 命令：`cargo test --manifest-path native/Cargo.toml -p gs-win --lib -- --ignored restart_smoke --nocapture`
     #[test]
-    #[ignore = "真实 GPU/桌面冒烟：同上"]
+    #[ignore = "真实 GPU/桌面冒烟：需交互会话、无锁屏；判据与 solo 命令见函数文档"]
     fn restart_smoke_session_cycle() {
         use crate::capture::{CaptureItem, CapturePipeline, SessionOptions};
         let _ = crate::dpi::set_process_dpi_aware_pm_v2();
@@ -1054,6 +1037,23 @@ mod tests {
         }
     }
 
+    /// 真实帧冒烟（需交互式桌面 + 硬件 D3D11；CI/headless 跳过）。
+    ///
+    /// 判据（对齐 spikes/stage0/RESULTS.md wincap 段，见 WP3a 报告）：
+    /// 1. 自建 480×270 GDI 动画窗口 → `CaptureItem::create_for_window` 尺寸 == (480,270)；
+    /// 2. `CapturePipeline::open` + `start_session` 后首帧 ≤150ms（决策 3 预算；spike 实测 17.9ms）；
+    /// 3. ≥30 帧；各帧尺寸一致且 == item 尺寸；帧间隔 stats 打印（spike avg≈26.7ms）；
+    /// 4. 像素变化：(4,4) 背景 R 通道（计数器低 8 位）出现 ≥2 个不同值，且整帧 buffer 前后不同；
+    /// 5. 舞台：`Stage::render` 至少 1 次到期呈现；`capture_excluded()`==true；
+    ///    对舞台强制呈现纯品红帧后，另开管线做主屏监视器捕获——采样舞台中心像素，
+    ///    多帧均不得为品红（WDA_EXCLUDEFROMCAPTURE 生效⇒捕获看不到舞台内容）；
+    ///    `create_for_window(stage_hwnd)` 的结果为日志性断言（系统对排除窗口的
+    ///    CreateForWindow 行为无文档承诺，以像素断言为准）；
+    /// 6. 收尾：stop_session 后 poll_frame==None（IDLE 零帧率）；窗口销毁无残留（spike
+    ///    FRAME_RESIDUAL_WINDOW=false 同款）。
+    ///
+    /// solo 命令（计时打印走测试 stdout；勿与全库并发跑，独占桌面更稳）：
+    /// `cargo test --manifest-path native/Cargo.toml -p gs-win --lib -- --ignored stage_smoke --nocapture`
     #[test]
     #[ignore = "真实 GPU/桌面捕获冒烟：需交互会话；判据与 solo 命令见函数文档"]
     fn stage_smoke_real_frames() {

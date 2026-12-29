@@ -87,10 +87,18 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 			this.setStatus("offline", `spawn failed: ${err instanceof Error ? err.message : String(err)}`);
 			return;
 		}
-		// sidecar stderr 转发主进程控制台（诊断关键：舞台会话/探测降级只出现在这里）
+		// sidecar stderr 转发主进程控制台（诊断关键：舞台会话/探测降级只出现在这里）。
+		// chunk 可能在行中劈开：缓冲尾行，下次拼接，避免碎行日志（OCR 2026-12-29）。
 		this.child.stderr?.setEncoding("utf8");
+		let stderrPending = "";
 		this.child.stderr?.on("data", (chunk: string) => {
-			for (const line of chunk.split(/\r?\n/)) if (line.trim()) console.log(`[sidecar] ${line}`);
+			stderrPending += chunk;
+			const lines = stderrPending.split(/\r?\n/);
+			stderrPending = lines.pop() ?? "";
+			for (const line of lines) if (line.trim()) console.log(`[sidecar] ${line}`);
+		});
+		this.child.stderr?.on("close", () => {
+			if (stderrPending.trim()) console.log(`[sidecar] ${stderrPending.trim()}`);
 		});
 		this.child.on("error", (err: Error) => {
 			// ENOENT（exe 缺失）等：不重连——exe 不会自己出现，直接停在 offline 并给出原因

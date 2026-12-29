@@ -569,3 +569,17 @@
 1. owner 肉眼验收：🔍/🖥 按钮响应、缩放画面内容位置（几何原点判据）、无开启闪现。
 2. outbox 断线期丢帧的正式修复（ack 队列 + 全量 resend 覆盖 zoom/magnifier/master）归 M2。
 3. `start_session_ms` 贴线观察随 P2 性能基线一并复判。
+
+---
+
+## 2026-12-29（深夜）假演示循环关闭与 OCR 二轮小修
+
+- **舞台"频闪"观感定案（`672f198`）**：driver.rs 的 4s 假周期（fake Press/Wheel/Release）一直在喂状态机 → 舞台 4s 一显一隐。修复：`start_driver` 增 `demo` 参数、`ServerConfig.driver_demo` **默认 false**，产品进程 `GS_DEMO=1` 才开（stage_e2e spawn 自带）；真实输入 M2 接线后由钩子喂 `machine.handle`。回归钉 `demo_off_means_no_frames`：demo 关时即使 `zoom.enabled.set=true` 窗口内 0 帧、心跳照常。dev 复验：重启后 40s 无 start_session/first_frame，舞台线程只起不建会话 ✓。
+- **OCR 二轮（`e72f8ec..16e2886`，5 项）分诊落地**：
+  1. `stage.rs` `start_session_ms` 复用 `zoom_in_at`：500ms 重试链上边沿戳不刷新 → 计时虚高误判 150ms 预算。改 `try_start` 入口自计时（管线自有延迟）；`first_frame_ms` 保持首按锚定不变。
+  2. `gs-win/stage.rs` restart_smoke 文档误并于 stage_smoke 判据块：拆回各自函数文档，`#[ignore]` 文案自述。
+  3. `supervisor.ts` stderr chunk 行中劈开产生碎行日志：尾行缓冲 + `close` 冲刷。
+  4. `window-factory.ts:33 sandbox:false`（三窗共享）安全观察：本轮不改代码，写入 ROADMAP M2 待办（preload 单文件打包后翻回 `sandbox:true`），防长期默认化。
+  5. 三 renderer `vite.config.ts` optimizeDeps 重复：记为可选重构，不落地。
+- 验证：gs-win 74、gs-sidecar lib 17 + pipe_ipc 3 + pump_stress 4 全绿；`tsc -b` 0 错；`pnpm test` 42 passed + 3 skipped（集成用例 exe 环境门）。
+- 下一步不变：owner 肉眼验收（现在无频闪；真实交互暂不可用属预期——输入钩子 M2）；M2 首项 = 真实鼠标输入进 ZoomMachine。

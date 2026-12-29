@@ -735,8 +735,12 @@ fn try_start(
         return;
     }
     let opts = SessionOptions::default();
+    // OCR：自计时而非复用 zoom_in_at——边沿戳在 500ms 重试链上不刷新，复用会把
+    // 重试等待计进管线延迟，虚高误判 150ms 预算（first_frame_ms 仍以边沿为锚）。
+    let t_open = Instant::now();
     let started = CaptureItem::create_for_raw_hwnd(fg as usize)
         .and_then(|item| pipe.start_session(&item, &opts));
+    let open_ms = t_open.elapsed().as_secs_f64() * 1000.0;
     match started {
         Ok((w, h)) => {
             *retry_at = None;
@@ -757,14 +761,10 @@ fn try_start(
             });
             eprintln!("[sidecar] stage session started {w}x{h}");
             // 两段打点分离（2026-12-29 E_FAIL 排查后决策）：start_session_ms=
-            // 管线自有延迟（边沿→会话建好，确定性，判 150ms 预算）；first_frame_ms=
-            // 含被摄窗口下次重绘的内容延迟（第三方大窗口实测 150–210ms，非本库可控）。
-            if let Some(t) = zoom_in_at {
-                eprintln!(
-                    "[sidecar] stage start_session_ms={:.1}",
-                    t.elapsed().as_secs_f64() * 1000.0
-                );
-            }
+            // 管线自有延迟（本次调用→会话建好，确定性，判 150ms 预算；OCR 修订：
+            // 自计时，不受重试链上的旧边沿戳影响）；first_frame_ms=含被摄窗口下次
+            // 重绘的内容延迟（第三方大窗口实测 150–210ms，非本库可控，锚=首按边沿）。
+            eprintln!("[sidecar] stage start_session_ms={open_ms:.1}");
         }
         Err(e) => {
             *retry_at = Some(Instant::now() + RETRY_DELAY);
