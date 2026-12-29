@@ -79,6 +79,10 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 					GS_SESSION_TOKEN: this.deps.token,
 					GS_IPC_PIPE: this.pipePath,
 					GS_IPC_TOKEN: tokenU64.toString(10),
+					// M2 A3 真实鼠标输入（WH_MOUSE_LL 侧键+滚轮）。native 是"存在即开"
+					// 语义（main.rs:46 var_os().is_some()），所以关闭必须**删键**而不是传 "0"：
+					// 外层 shell 设 GS_INPUT_HOOK=0 即整体禁用；未设则默认注入 "1"。
+					...(process.env.GS_INPUT_HOOK === "0" ? null : { GS_INPUT_HOOK: process.env.GS_INPUT_HOOK ?? "1" }),
 				},
 				stdio: ["ignore", "ignore", "pipe"],
 				windowsHide: true,

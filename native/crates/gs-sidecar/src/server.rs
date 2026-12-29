@@ -28,6 +28,7 @@ use gs_win::magnifier;
 use gs_win::pipe::{PipeError, PipeServer, ServerConn};
 
 use crate::driver::{self, SharedViewState, Sink};
+use crate::input::{self, InputSource, InstalledHook};
 #[cfg(test)]
 use crate::stage::StageRuntime;
 use crate::stage::{self, StageControl};
@@ -42,6 +43,10 @@ pub struct ServerConfig {
     /// 驱动线程内的假演示周期（4s 一轮 fake_event）——默认关，见 driver.rs 文档；
     /// 产品进程由 `GS_DEMO` 环境变量映射到此字段，进程内测试直接构造。
     pub driver_demo: bool,
+    /// M2：是否在驱动启动时装全局鼠标钩子（WH_MOUSE_LL，吞 X2/滚轮）。**默认 false**：
+    /// 装全局钩子会扰动真实输入，必须显式开启（产品侧 `GS_INPUT_HOOK=1`；且 demo=true 时
+    /// 强制不装，二者语义互斥）。非交互会话装钩子失败 → 发 Degrade + 静默零帧，不 crash。
+    pub input_hook: bool,
     pub app_version: String,
     pub windows_edition: String,
     /// 捕获能力探测（默认 stage::probe_capture_cached——进程级缓存一次，lead 指令；
@@ -57,6 +62,7 @@ impl Default for ServerConfig {
             health_interval: Duration::from_millis(1000),
             driver_enabled: true,
             driver_demo: false,
+            input_hook: false,
             app_version: env!("CARGO_PKG_VERSION").to_string(),
             windows_edition: "windows-11".to_string(),
             capture_probe: stage::probe_capture_cached,
@@ -209,8 +215,40 @@ impl Server {
         // WP3b：舞台控制面（driver 推状态 + 消息循环启停共享；线程只在 zoom.enabled.set=true 起）。
         let stage = Arc::new(StageControl::with_launcher(self.cfg.stage_launcher));
 
+        // M2：真实鼠标输入。仅当显式开启（input_hook）且非演示、且驱动在跑时建通道 +
+        // 装全局钩子。默认不装——装 WH_MOUSE_LL 会扰动真实输入，产品侧由 GS_INPUT_HOOK=1 开。
+        let mut input_source: Option<InputSource> = None;
+        let mut input_hook: Option<InstalledHook> = None;
+        let want_hook = self.cfg.input_hook && !self.cfg.driver_demo && self.cfg.driver_enabled;
+
         let mut driver: Option<JoinHandle<()>> = None;
         let heartbeat = Some(self.spawn_heartbeat(tx.clone(), session.clone(), conn_stop.clone()));
+        if want_hook {
+            let (source, sink) = input::new_input_pump(input::CHANNEL_CAP);
+            input_source = Some(source);
+            match input::install(sink) {
+                Ok(inst) => {
+                    input_hook = Some(inst);
+                    eprintln!(
+                        "[sidecar] 真实鼠标钩子已安装（WH_MOUSE_LL；X2/滚轮吞键开关由 driver 每 tick 反写）"
+                    );
+                }
+                Err(e) => {
+                    // 装钩子失败（非交互会话/受限）：发 Degrade，driver 以空通道静默运行
+                    // （零帧），不 crash（决策 2 精神：状态可见、不弹窗）。
+                    eprintln!("[sidecar] 鼠标钩子安装失败 → 降级静默: {e}");
+                    let d = SidecarOutbound::Degrade(Degrade {
+                        feature: gs_protocol::messages::CapabilityId::MirrorZoom,
+                        reason: ErrorCode::Win32Error,
+                        detail: format!("鼠标钩子安装失败: {e}"),
+                        suggestion:
+                            "确认处于交互式桌面会话（非服务/锁屏）；缩放状态机其余部分不受影响"
+                                .into(),
+                    });
+                    let _ = send_outbound(&tx, &d, 0, 1);
+                }
+            }
+        }
         if self.cfg.driver_enabled {
             driver = Some(driver::start_driver(
                 tx.clone(),
@@ -219,19 +257,23 @@ impl Server {
                 conn_stop.clone(),
                 stage.clone(),
                 self.cfg.driver_demo,
+                input_source,
             ));
         }
 
         let result = self.message_loop(&mut rx, &tx, &session, &stage);
 
-        // 收尾顺序：置停止标志 → join 心跳/驱动（无残留写者）→ 舞台线程（stop_session 先行，
-        // 再毁窗口与设备，WM_QUIT+限时 join 不悬挂，WP3b）→ 停泵关句柄。
+        // 收尾顺序：置停止标志 → join 心跳/驱动（无残留写者）→ 停钩子（WM_QUIT+限时 join，泵线程内
+        // unhook，不悬挂）→ 舞台线程（stop_session 先行，再毁窗口与设备，WP3b）→ 停泵关句柄。
         conn_stop.store(true, Ordering::Relaxed);
         if let Some(h) = heartbeat {
             let _ = h.join();
         }
         if let Some(h) = driver {
             let _ = h.join();
+        }
+        if let Some(h) = input_hook {
+            h.stop();
         }
         stage.shutdown();
         pump.shutdown();

@@ -583,3 +583,14 @@
   5. 三 renderer `vite.config.ts` optimizeDeps 重复：记为可选重构，不落地。
 - 验证：gs-win 74、gs-sidecar lib 17 + pipe_ipc 3 + pump_stress 4 全绿；`tsc -b` 0 错；`pnpm test` 42 passed + 3 skipped（集成用例 exe 环境门）。
 - 下一步不变：owner 肉眼验收（现在无频闪；真实交互暂不可用属预期——输入钩子 M2）；M2 首项 = 真实鼠标输入进 ZoomMachine。
+
+---
+
+## 2026-12-29 M2 波次一：真实鼠标输入接入缩放状态机
+
+- **范围**：PRD A3 的输入侧落地——WH_MOUSE_LL 全局钩子喂 ZoomMachine：X2（前进键）按住=进/退缩放会话、按住期间滚轮=±0.05 步进（PRD:356，ZOOM_IDLE_TARGET=1.5 起、钳 [1.25,2.5]）、按住期间 X2 事件吞掉不触发浏览器前进。新 `gs-sidecar/src/input.rs`（钩子线程 + 窄 FFI，无 windows crate 依赖）+ `tests/input_hook_e2e.rs`；改 driver.rs（InputSource 接入、enabled 边沿、每 tick 反写吞放快照）、server.rs（`GS_INPUT_HOOK && !demo && driver_enabled` 门控、装钩失败→Degrade 静默零帧、先停钩再停 driver）、main.rs、state.rs（step 0.05 + `session_target` 会话记忆倍率，PRD:146/417）。
+- **rust-m2-review 审查（有条件合入→修复后全绿）**：H1 panic 路径钩子泄漏/双钩互踩 → `InstalledHook::Drop` 幂等 shutdown + 槽 `owner_tid` 所有权守卫 + `cancelled` 自摘 + `ST_BUSY` 单槽守卫（同时覆盖 M5/L5）；H2 X2 down/up 吞放臂不配对的三个粘滞窗口（(b) 会触发浏览器前进，触 A3 红线）→ `x2_swallowed` 配对位（up 的吞放只看该位）；M4 吞放决策抽纯函数 `swallow_decision(msg,hiword,enabled,wheel_swallow,send_ok,x2_swallowed)` 表驱动测全组合（三窗口各钉回归测）；L2 泵启动 `GetCursorPos` 播种子防 (0,0) 钉角。L3/L6/L7 记录不修：装钩至多滞后 1 tick、install 同步阻塞 ≤2s 只影响首帧、手搓布局备忘。
+- **有意偏差**：① CursorMove 不走事件通道（WM_MOUSEMOVE 高频会灌满 sync_channel(256) 挤掉 Press/Wheel）——改 `InputCursor` 单 AtomicI64 打包快照 + present 位（Release/Acquire）；② 不新增 set_target_zoom，滚轮复用 `Wheel(n)` 语义对 400ms 弹簧零侵入；③ `GS_INPUT_HOOK` 与 `GS_DEMO` 统一"存在即开"（var_os is_some），TS 侧关闭走**删键**（supervisor.ts 外层 `GS_INPUT_HOOK=0` → 不注入）。gs-win 无 hooks.rs 与任务书基线描述不符，已核实历史无此文件（波次假设修正，M3 侧键后退需另建）。
+- **TS 接线**：supervisor.ts spawn env 默认注入 `GS_INPUT_HOOK:"1"`（owner 侧键吞放行为需人肉验收，排障设 `=0` 关闭）。
+- 验证：gs-win lib **79**（+5：step/clamp/session_memory×3）、gs-sidecar lib **30**（+13 决策表/守卫）、pipe_ipc 3、pump_stress 4、input_hook_e2e 1（无 env 自守卫 skip）全绿（CARGO_TARGET_DIR=target-m2 隔离跑，主 target 被 dev 实例占用）；fmt/clippy exit 0（15 处既有告警非本波文件）；`pnpm test` 42+3skip、`tsc -b` 0 错。
+- **遗留**：① A3 真机吞键端到端（前台浏览器历史页 + 真实 X2 按住滚轮）owner 验收未做——SendInput 侧键在本 harness 不落地，press/release 语义由单测钉死；② 生产 exe 尚未从源码重建（dev 实例持锁），重启 dev 后生效；③ Reset 是否清会话记忆待 owner 定夺（现不清，PRD:417 的"跨会话"在实例=会话模型下由 disable/enable 生命周期覆盖，有 `disable_enable_edge_keeps_session_memory`/`reset_keeps_session_memory` 两钉）。

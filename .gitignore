@@ -32,3 +32,6 @@ protocol-check-tmp/
 .env
 .env.local
 *.tmp
+
+# M2 隔离 cargo 验证目录（非产物、可再生）
+native/target-m2/

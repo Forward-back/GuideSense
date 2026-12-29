@@ -610,19 +610,24 @@ fn repro_pump_push_stall() {
     let sum = |v: &[(usize, u128)]| v.iter().map(|x| x.0).sum::<usize>();
 
     // P1 单条 4096B（M1 产品路径的形状：一帧一个缓冲区）
-    pump.writer().write(&[0xAAu8; 4096]).expect("P1 入队");
+    // PumpWriter::write 为整块或报错语义（Ok 恒等于请求长度），显式核对入队字节数。
+    let n1 = pump.writer().write(&[0xAAu8; 4096]).expect("P1 入队");
+    assert_eq!(n1, 4096, "P1 应整块入队");
     let p1 = drain(900);
     // P2 突发 8 条 1024B（控制面连发多条小消息的形状）
     for _ in 0..8 {
-        pump.writer().write(&[0xBBu8; 1024]).expect("P2 入队");
+        let n2 = pump.writer().write(&[0xBBu8; 1024]).expect("P2 入队");
+        assert_eq!(n2, 1024, "P2 应整块入队");
     }
     let p2 = drain(900);
     // P3 停摆之后再投 1 条（外部 SetEvent 触发一次唤醒）
-    pump.writer().write(&[0xCCu8; 1024]).expect("P3 入队");
+    let n3 = pump.writer().write(&[0xCCu8; 1024]).expect("P3 入队");
+    assert_eq!(n3, 1024, "P3 应整块入队");
     let p3 = drain(900);
     // P4 每条之间留 60ms（每条各自触发一次唤醒）
     for _ in 0..8 {
-        pump.writer().write(&[0xDDu8; 1024]).expect("P4 入队");
+        let n4 = pump.writer().write(&[0xDDu8; 1024]).expect("P4 入队");
+        assert_eq!(n4, 1024, "P4 应整块入队");
         thread::sleep(Duration::from_millis(60));
     }
     let p4 = drain(900);

@@ -346,6 +346,10 @@ fn accept_survives_reject_and_serves_next() {
 /// view.frame、`frames_emitted` 恒 0（心跳照常到达，证明驱动线程在跑而非没跑）。
 #[test]
 fn demo_off_means_no_frames() {
+    // 回归钉的前提是**进程环境**里根本没有 GS_DEMO：若外层 shell 恰好设了它，
+    // cargo test 会把它继承给子进程，"demo off" 名不副实（审查 L3）。
+    std::env::remove_var("GS_DEMO");
+    std::env::remove_var("GS_INPUT_HOOK");
     let name = test_pipe_name();
     let token: u64 = 0xFEED_0000_2468_AC01;
     let server = Arc::new(Server::new(
@@ -394,7 +398,11 @@ fn demo_off_means_no_frames() {
         }
     }
     assert!(healths >= 2, "心跳应正常流动，实得 {healths}");
-    assert_eq!(server.frames_emitted(), 0, "演示周期关 → frames_emitted 必为 0");
+    assert_eq!(
+        server.frames_emitted(),
+        0,
+        "演示周期关 → frames_emitted 必为 0"
+    );
 
     conn.write_all(&json_frame(
         &SidecarInbound::Shutdown(Shutdown { reason: None }),

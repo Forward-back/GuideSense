@@ -5,6 +5,7 @@
 //! 2. 否则 stdin 是管道 → stdio 兜底（Electron spawn 经典链路；无驱动线程，
 //!    消息循环语义与管道一致）；
 //! 3. 都没有 → 打印用法退出 2。
+//!
 //! 崩溃语义：消息循环 panic 被 Server::run 捕获并断开该连接；本进程不调用
 //! ClipCursor/SetCapture，因此不存在 S-5 类的全局输入残留（§11）。
 
@@ -40,6 +41,9 @@ fn main() -> ExitCode {
     }
     // 假演示周期开关（存在即开）：默认关，防真机"舞台频闪"观感；测试/冒烟显式设 1。
     cfg.driver_demo = std::env::var_os("GS_DEMO").is_some();
+    // M2 真实鼠标钩子开关（存在即开）：默认关——装全局 WH_MOUSE_LL 会扰动真实输入，
+    // 且需交互桌面会话。与 GS_DEMO 互斥（演示开启时 server.rs 再校验绝不装钩子）。
+    cfg.input_hook = std::env::var_os("GS_INPUT_HOOK").is_some();
 
     if std::env::var_os(gs_protocol::consts::ENV_PIPE).is_some() {
         let pipe = match gs_win::pipe::PipeServer::from_env() {
