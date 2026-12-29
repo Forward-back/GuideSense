@@ -2,7 +2,7 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 文档版本 | v0.8 |
+| 文档版本 | v0.9 |
 | 更新日期 | 2026-12-29 |
 | 关联文档 | `docs/ROADMAP.md`、`docs/ARCHITECTURE.md`、`README.md`、`docs/M1-bootstrap.md`、`docs/decisions/ADR-0005-stage0-gnu-toolchain-fallback.md`、`docs/decisions/ADR-0006-mvp-engineering-alignment.md`、`docs/decisions/ADR-0007-m1-boundary-alignment.md` |
 
@@ -540,3 +540,32 @@
 1. ~~复跑 OCR 全量 diff 的首包~~ 已两轮收口；~~perf gate 空闲复判~~ **18:05 冷却复跑 PASS**（环境漂移实锤，见上）。
 2. owner：本批后 `pnpm dev` 肉眼复验（§8.2 锚点：无开启/首按闪现、舞台画面**位置正确**——几何原点修复的肉眼判据）。
 3. 其余沿用上节 2–5。
+
+---
+
+## 2026-12-29（夜）黑屏排障链收口：四处修复 + 帧池一会话一池 E_FAIL
+
+### 症状 → 根因 → 修复（全部实测收敛，dev 真机链路已通）
+
+- **按钮全哑/黑屏**：三个 Electron 窗 `webPreferences` 未设 `sandbox:true`，而 preload 顶层 `require("electron")` 在 renderer 沙箱下必挂（require is not defined）→ `window.guideSense` 全缺。修复：`src/main/src/windows.ts` 三处补 `sandbox: true`；三个 renderer `vite.config.ts` 补 `optimizeDeps.include["@guidesense/shared"]`（CJS 预打包 ESM）。
+- **握手死循环**：supervisor connect 后先发 GSIP 探针帧，旧实现再补 HELLO → 服务端把首帧当 HELLO 二次校验 → DuplicateMessage 拒。修复：`supervisor.ts` `sentHello` 复用探针帧体为协议 HELLO（同源同序）。
+- **🔍→🖥 切换舞台死**：`server.rs` MagnifierSet(!enabled) 臂误调 `stage.set_enabled(false)` 杀舞台线程。修复：删该行（舞台只归 ZoomEnabledSet 管），degrade 文案改「M1 未实装 magnifier.set」。
+- **断线期 IPC 静默丢失**：outbox `send` 断线即丢、resend 只覆盖 config+renderSync（gap 留 M2）；本批以 `index.ts` online 回放 `onSettingsChanged(store.get())` 兜底。
+- **重启捕获恒 E_FAIL（本次最重）**：`gs-win/capture.rs` 同一 `Direct3D11CaptureFramePool` 对象在上会话 `Close()` 后再 `CreateCaptureSession` 恒返 E_FAIL(0x8000FFFF)（真机回归 `restart_smoke_session_cycle` 首轮复现，dev 侧 start_session 刷屏同源）。修复=**一会话一池**：`pool_used` 位跟踪，start 时已绑定或尺寸不符则重建全新池（open 后首会话复用 open 建的池，保住首启延迟不回归）；stop 重建占位新池并复位 `pool_used`。回归钉：restart_smoke 3/3（每轮含首帧 64–82ms）。
+- **magnifier probe 假阴性**：导出名实为 `MagInitialize/MagUninitialize`（Magnification.dll 10.0.26100 导出表实测，无下划线前缀变体）；写错→能力位 Unsupported。已按实测修正。
+
+### 舞台打点拆段与预算归属（决策）
+
+- `start_session_ms`（ZOOM_IN 边沿→会话建好，本库确定性延迟）= ADR-0007 决策 3 **150ms 预算的真实归属**；`first_frame_ms` 含被摄窗口自身重绘延迟（第三方全屏窗口实测 150–210ms，spike 17.9ms 是 16ms 动画小窗口），`stage_e2e` 拆两段断言（150 / 冒烟护栏 400）。
+- 观测：dev 真机 `start_session_ms` 140–169ms（1920×1040 前台目标，贴预算线偶发越线）——**阈值暂不放宽**，P2 若纳入 CI 判据需先固定被摄目标窗口。
+
+### 验证（本批实测）
+
+- workspace 全绿：gs-win `--lib` 74、gs-sidecar `--lib` 17、pipe_ipc 2、driver 4、protocol 18+3；`stage_e2e --ignored` PASS（start_session_ms=140.3 / first_frame_ms=161.4）；restart_smoke PASS；gs-win stage_smoke（含朝向核验）此前已 PASS。
+- dev 真机：舞台 start→首帧→stop 周期日志连续；GS_STAGE 窗口会话期 `IsWindowVisible=true` 全屏摆放、IDLE 隐藏。
+
+### 下一步
+
+1. owner 肉眼验收：🔍/🖥 按钮响应、缩放画面内容位置（几何原点判据）、无开启闪现。
+2. outbox 断线期丢帧的正式修复（ack 队列 + 全量 resend 覆盖 zoom/magnifier/master）归 M2。
+3. `start_session_ms` 贴线观察随 P2 性能基线一并复判。
