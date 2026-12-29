@@ -6,11 +6,13 @@
 import { BrowserWindow } from "electron";
 import { join } from "node:path";
 
-// 工具条窗口比胶囊本身大一圈（760×88 装 694×52 的 max-content 胶囊）：
-// 窗内四周的透明像素给投影和「内容自适应宽度」留余量，任何组合下都不会裁切或重叠。
+// 工具条窗口的宽是「胶囊 + 投影余量」，不是靠预算内容宽度凑出来的：渲染层 .gs-bar 取 width:100%，
+// 所以 860 − 左右各 8px 透明带 = 胶囊 844；内容富余由状态区吃掉、不足由渲染层的 @container
+// 逐级撤下文字（见 toolbar/src/styles.css），任何语言/状态/DPI/宽度组合都不会重叠或被窗边裁切，
+// 于是窗口宽度不再是「渲染正确」的前提。高度 76 = 上 6 + 胶囊 52 + 下 18（投影尾端）。
 // 账目见 docs/DESIGN-UI.md §13.2。
-export const TOOLBAR_W = 760;
-export const TOOLBAR_H = 88;
+export const TOOLBAR_W = 860;
+export const TOOLBAR_H = 76;
 
 type RendererPkg = "overlay" | "toolbar" | "settings";
 
@@ -61,8 +63,11 @@ export function createOverlayWindow(display: Electron.Display, preloadPath: stri
 		webPreferences: { ...baseWebPreferences(preloadPath), backgroundThrottling: false }, // §13.3：动画不因后台节流掉帧
 	});
 	win.setAlwaysOnTop(true, "screen-saver");
-	// 默认整层穿透 + forward（hover 事件仍可透传给网页），绘制/文本态由 setInteractive 关闭
-	win.setIgnoreMouseEvents(true, { forward: true });
+	// 默认整层穿透，**不开 forward**：forward 会向本窗合成 WM_MOUSEMOVE（Electron #54803），
+	// Chromium 按 CSS 光标 SetCursor，与底下窗口的 WM_SETCURSOR 每帧互抢 → 光标频闪；
+	// 且穿透态 pointerdown 永不达本窗，绘制链路本来就走不通（FR-15 标注态才接管鼠标）。
+	// hover 无需 forward：WS_EX_TRANSPARENT 下系统本就把命中与移动给底层窗口。
+	win.setIgnoreMouseEvents(true);
 	win.once("ready-to-show", () => {
 		if (!win.isDestroyed()) win.showInactive();
 	});
@@ -72,10 +77,13 @@ export function createOverlayWindow(display: Electron.Display, preloadPath: stri
 
 /** toolbar：小尺寸置顶条；拖拽由渲染层 -webkit-app-region: drag 实现。 */
 export function createToolbarWindow(workArea: Electron.Rectangle, preloadPath: string, devUrl: string | null): BrowserWindow {
+	// 小屏（或高缩放下 workArea 变窄）时按工作区收：胶囊 width:100% 会跟着缩，状态区先截断——
+	// 不会溢出屏幕，也不需要重算内容宽度。
+	const w = Math.min(TOOLBAR_W, workArea.width);
 	const win = new BrowserWindow({
-		x: workArea.x + Math.round((workArea.width - TOOLBAR_W) / 2),
-		y: workArea.y + 12,
-		width: TOOLBAR_W,
+		x: workArea.x + Math.round((workArea.width - w) / 2),
+		y: workArea.y + 16, // + 渲染层 #root 的 6px 上余量 ≈ 胶囊顶边落在屏幕上沿 22px 处（与改前一致）
+		width: w,
 		height: TOOLBAR_H,
 		show: false,
 		frame: false,

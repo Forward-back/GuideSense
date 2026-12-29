@@ -19,6 +19,8 @@ interface GdSidecar {
 
 interface GdSnapshot {
 	enabled: boolean;
+	/** FR-15 标注态（权威在 preload channels AppSnapshotDto）。 */
+	annotationMode: boolean;
 	tool: GdTool;
 	annotations: unknown[];
 	canUndo: boolean;
@@ -41,6 +43,8 @@ interface GdApi {
 	redo(): Promise<GdResult>;
 	clearLayer(): Promise<GdResult>;
 	setToolbarVisible(v: boolean): Promise<GdResult>;
+	/** FR-15 标注态请求（通道名沿用 overlay.setInteractive）。 */
+	setOverlayInteractive(v: boolean): Promise<GdResult>;
 	getSidecarStatus(): Promise<GdSidecar>;
 	onSidecarStatus(cb: (s: GdSidecar) => void): () => void;
 	toggleMirrorZoom(): Promise<GdResult>;

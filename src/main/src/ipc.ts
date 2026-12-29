@@ -30,7 +30,7 @@ export interface IpcDeps {
 	getSettingsView(): { settings: Settings; issues: SettingIssue[]; backedUpTo?: string };
 	updateSettings(partial: unknown): IpcResultDto;
 	setToolbarVisible(visible: boolean): void;
-	setOverlayInteractive(on: boolean): void; // 内部已推 input.textFocus.set
+	setOverlayInteractive(on: boolean): void; // FR-15 标注态请求（state.setAnnotationMode：含 textFocus 与广播）
 	getSidecar(): SidecarSnapshotDto;
 	toggleMirrorZoom(): IpcResultDto;
 	toggleMagnifier(): IpcResultDto;

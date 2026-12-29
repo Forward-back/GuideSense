@@ -1,8 +1,8 @@
 /**
  * overlay 视层：只画主进程快照里的批注（§3.1 权威在 main，这里不持有模型）。
  * 笔迹的"活草稿"在本地 canvas 画，pointerup 才 commit——避免每帧往返 IPC。
- * 文本工具的 IME 接缝：工具切到 text → setOverlayInteractive(true) 真聚焦；
- * 提交/失焦 → 释放交互（穿透回桌面），下一次 pointermove（forward 模式仍送达）再拿回。
+ * FR-15 标注态：进入由 main 决定（工具条选工具/Ctrl+Alt+A），本窗只在 Esc 时请求退出；
+ * 文本输入的 IME 接缝也在标注态内——提交后留在标注态，不再自行释放交互。
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -27,7 +27,6 @@ export function App() {
 	const draftRef = useRef<DraftStroke | null>(null);
 	const pressedRef = useRef(false);
 	const redrawRef = useRef<() => void>(() => {});
-	const interactiveForTextRef = useRef(false);
 	// 画笔样式来自 main 的 tool 状态；ref 让 pointer 回调不依赖闭包重订阅
 	const toolStyleRef = useRef({ color: "#FF3B30", lineWidth: 4 });
 	const [tool, setTool] = useState<"pen" | "highlighter" | "eraser" | "text">("pen");
@@ -118,11 +117,6 @@ export function App() {
 	const onPointerMove = useCallback(
 		(e: React.PointerEvent<HTMLDivElement>) => {
 			const p = pointFromEvent(e);
-			if (toolRef.current === "text" && !interactiveForTextRef.current) {
-				// 穿透模式下 pointermove 由 forward:true 送达——重新进入文本交互态
-				interactiveForTextRef.current = true;
-				void window.guideSense.setOverlayInteractive(true);
-			}
 			const draft = draftRef.current;
 			if (!pressedRef.current || !draft) return;
 			const last = draft.points[draft.points.length - 1];
@@ -162,15 +156,25 @@ export function App() {
 				createdAt: Date.now(),
 			});
 		}
-		setTextInput(null);
-		interactiveForTextRef.current = false;
-		void window.guideSense.setOverlayInteractive(false); // 交还键盘，IME 接缝释放点
+		setTextInput(null); // 提交后留在标注态：main 是标注态权威，本窗不再释放交互
 	}, []);
 
 	const inputRef = useRef<HTMLInputElement | null>(null);
 	useEffect(() => {
 		if (textInput) inputRef.current?.focus();
 	}, [textInput]);
+
+	// FR-15：Esc 退出标注态（main 权威，setOverlayInteractive 通道语义已升级为标注态请求）。
+	// 输入框内的 Esc 由 input.onKeyDown 处理——只取消当前输入、留在标注态（PRD:267）。
+	useEffect(() => {
+		const onKey = (e: KeyboardEvent): void => {
+			if (e.key !== "Escape") return;
+			if (e.target instanceof HTMLElement && e.target.tagName === "INPUT") return;
+			void window.guideSense.setOverlayInteractive(false);
+		};
+		window.addEventListener("keydown", onKey);
+		return () => window.removeEventListener("keydown", onKey);
+	}, []);
 
 	return (
 		<div

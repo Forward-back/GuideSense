@@ -81,6 +81,8 @@ export class WindowsManager {
 		for (const [id, d] of live) {
 			if (!this.overlays.has(id)) this.overlays.set(id, this.makeOverlay(d));
 		}
+		// 重建出的 overlay 是默认穿透态；标注态进行中需重新接管（含工具条抬层）
+		if (this.overlayInteractive) this.setInteractive(true);
 		this.deps.onWindowsChanged?.();
 	}
 
@@ -124,9 +126,10 @@ export class WindowsManager {
 	}
 
 	/**
-	 * 交互态（文本输入的 IME 接缝，ADR-0007 决策 3/5）：
-	 * true → overlay 接收鼠标+可聚焦并抢焦点；false → 恢复穿透+不可聚焦。
-	 * input.textFocus.set 推 sidecar（暂停拾取）由 ipc 层调用，不在此处。
+	 * FR-15 标注态开关（ADR-0007 决策 3/5 的窗口侧接缝）：
+	 * true → overlay 接收鼠标+可聚焦并抢焦点，工具条抬到 screen-saver 带顶（标注态里仍可点）；
+	 * false → 恢复穿透+不可聚焦，工具条回落 floating 层。
+	 * input.textFocus.set 推 sidecar（暂停拾取）由 state.setAnnotationMode 调用，不在此处。
 	 */
 	setInteractive(on: boolean): void {
 		this.overlayInteractive = on;
@@ -137,15 +140,23 @@ export class WindowsManager {
 				win.setIgnoreMouseEvents(false);
 				win.focus();
 			} else {
-				win.setIgnoreMouseEvents(true, { forward: true });
+				// 穿透不开 forward：合成的 WM_MOUSEMOVE 让 Chromium 按 CSS SetCursor，
+				// 与底下窗口的 WM_SETCURSOR 互抢 → 光标频闪（见 window-factory.ts 同款注释）
+				win.setIgnoreMouseEvents(true);
 				// 把键盘焦点还给上一级窗口，避免穿透后仍握焦点
 				if (win.isFocused()) win.blur();
 			}
 		}
+		this.setToolbarLayer(on ? "screen-saver" : "floating");
 	}
 
 	get isInteractive(): boolean {
 		return this.overlayInteractive;
+	}
+
+	/** 标注态层级编排：overlay 同为 screen-saver 级，后调用 setAlwaysOnTop 者落在带顶。 */
+	private setToolbarLayer(level: "floating" | "screen-saver"): void {
+		if (this.toolbarWin && !this.toolbarWin.isDestroyed()) this.toolbarWin.setAlwaysOnTop(true, level);
 	}
 
 	openSettings(): void {

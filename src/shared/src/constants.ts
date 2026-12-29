@@ -26,6 +26,7 @@ export const DEFAULT_HOTKEYS = {
   togglePen: "Ctrl+Alt+P",
   toggleEraser: "Ctrl+Alt+E",
   toggleText: "Ctrl+Alt+T",
+  toggleAnnotation: "Ctrl+Alt+A",
   undo: "Ctrl+Alt+U",
   redo: "Ctrl+Alt+R",
   clearLayer: "Ctrl+Alt+Shift+X",

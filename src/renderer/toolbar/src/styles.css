@@ -1,7 +1,8 @@
 /*
 	工具条：浮动半透明材质胶囊（Apple 档，见 src/renderer/apple.css 与 docs/DESIGN-UI.md §13）。
-	窗口 760×88、transparent + #00000000；胶囊按内容 max-content 排布并在窗内居中，
-	四周留出透明余量给投影与「越界即裁切」的余量——遮挡问题从机制上消除，不再手工预算宽度。
+	窗口 860×76、transparent + #00000000；胶囊宽度 = 窗宽 − 左右透明余量（apple.css 里是 width:100%），
+	富余空间由状态区 margin-left:auto 吃掉，不足由 @container 逐级撤下文字（先撤连接文案，再撤降级芯片），
+	宁可少一个字也不截半截中文、不让芯片顶出圆角——遮挡从机制上消除，不再靠手算窗口宽度。
 	视觉：材质底 + 顶缘受光 + 投影；组间 1px 分隔线，不再是每段各自套一个实底框
 	（§12：不把两层半透面叠在一起）。控件顺序与信息架构与重构前一致。
 */
@@ -22,25 +23,31 @@ body {
 	background: transparent;
 }
 
-/* 胶囊在窗内居中；透明像素不参与命中（Windows 上由 main 侧 transparent:true 提供） */
+/* 胶囊顶对齐、水平铺满可用宽度；上下左右只留投影余量（见 .bar），透明带压到最窄 */
 #root {
 	display: flex;
-	align-items: center;
+	align-items: flex-start;
 	justify-content: center;
 	height: 100%;
+	/* 上 6 / 左右 8 / 下 18：投影 0 10px 24px 的尾端在这里衰减，多一像素都是白吃一块点不到的置顶带 */
+	padding: 6px 8px 18px;
 }
 
-/* —— 胶囊：材质配方在 apple.css 的 .gs-bar，这里只钉窗口相关的一笔 —— */
+/* —— 胶囊：材质配方与宽度来源在 apple.css 的 .gs-bar，这里只钉窗口相关和把手相关的一笔 —— */
 .bar {
-	/* 760 − 24：给左右各 12px 透明余量；内容 694px（账目见 docs/DESIGN-UI.md §13.2），
-	   正常态有 42px 富余，降级态由 .status 单侧收缩吸收 */
-	max-width: 736px;
+	/* 宽度不在这里算：860 − 8×2 = 844（账目见 docs/DESIGN-UI.md §13.2）。
+	   这里只声明最坏情况的兜底——万一某个语言/降级组合把内容顶到 844 以上，
+	   也只会由状态区自己收缩截断，绝不越出胶囊圆角。 */
+	min-width: 0;
+	overflow: hidden;
+	/* 左侧 16 + 16：把手区独占 16px，首个芯片不再和把手点纹贴脸 */
+	padding-left: calc(var(--gs-bar-pad) + 16px);
 }
 
 /* —— 拖动把手：退化为纯 affordance，绝对定位所以不占宽度（整条本就是 drag）—— */
 .grip {
 	position: absolute;
-	left: 6px;
+	left: 12px;
 	top: 50%;
 	width: 8px;
 	height: 26px;
@@ -62,6 +69,16 @@ body {
 
 .grip:hover {
 	opacity: 1;
+}
+
+/* FR-15 状态可见性（PRD:271「克制的方式指示标注态」）：零宽度成本——把手点阵染品牌橙；
+   穿透态回落中性灰白。不加边框/徽章，不撞「每屏一个强调」。 */
+.gs-bar.annotation-on .grip {
+	opacity: 1;
+}
+
+.gs-bar.annotation-on .grip::after {
+	background-image: radial-gradient(#ff9500 1px, transparent 1.4px);
 }
 
 /* 所有可点控件一律 no-drag（.gs-bar 整条是 drag，按钮逐个兜底） */
@@ -86,7 +103,7 @@ button {
 
 /* —— 状态区：材质上不再套 soft 底（chip-in-chip，§12）；tone 类名仍由 App.tsx 给，只取文字色 —— */
 .status {
-	max-width: 140px;
+	max-width: 260px;
 }
 
 .status .dot {
@@ -96,26 +113,56 @@ button {
 	background: currentColor; /* 点色 = 状态色，一处定义 */
 }
 
-/* 状态文案在 694px 的内容宽下没有位置（「渲染服务已连接」7 字 ×12 = 84px + 间距）。
-   半截中文比不显示更糟，所以只显示圆点；DOM 文本节点与措辞原样保留（title / 自动化仍可读）。
-   若 main 侧把 TOOLBAR_W 放宽到 800，删掉这条即可恢复文案。见 docs/DESIGN-UI.md §13.2。 */
+/* 状态文案恢复显示（宽度不再由内容预算决定，见 .bar 注释）。
+   弹性收缩链：.status(min-width:0) → .status-text(省略号) → 只剩圆点，逐级降级，永不外溢。 */
 .status-text {
-	display: none;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
+
+/* 遮挡的最后一道闸见文件末尾的 @container 段（必须排在 .status-text / .reasons 基础规则之后，
+   否则同为单类选择器时后面的基础规则会把它盖回去）。 */
 
 /* 降级提示：材质上不带彩色底块（§12「把饱和色放在实色层上，不要放在半透前景」），只用状态色文字 + 图标 */
 .reasons {
 	display: inline-flex;
 	align-items: center;
 	gap: var(--gs-space-xxs);
+	flex: 0 1 auto;
 	min-width: 0;
 	overflow: hidden;
 	color: var(--gs-warning);
 	letter-spacing: normal;
 }
 
+/* .reasons 里是「图标 + 裸文本节点」，裸文本在 flex 容器里是匿名项，吃不到 text-overflow：
+   所以空间不足时直接裁掉尾巴（裁断一个 ASCII 特性名 ≠ 遮挡），图标 flex:none 保证不会被挤没。 */
+
 .reasons .gs-icon {
 	width: 12px;
 	height: 12px;
 	flex: none;
+}
+
+/* —— 遮挡的最后一道闸：按胶囊自身宽度撤文字，不按窗口常量算（apple.css 的 container-type: inline-size）——
+   注意容器查询量的是 .gs-bar 的**内容盒**，不含左右内距（32 + 16 = 48），所以阈值只跟内容算：
+     固定内容链 = 130 工具段 + 232 色板 + 96 编辑 + 96 视图 + 5 条分隔线 + 8 段组间距 = 655
+     文案态预算 = 8 圆点 + 4 + 84 文案（「渲染服务已连接」7 字 ×12px，中文不加字距）= 96 → 内容盒需 ≥ 751
+     降级态预算 = 8 圆点 + 4 + 芯片（12 图标 + 4 + 约 66 特性名）≈ 90 → 内容盒需 ≥ 745
+   窗口 860 → 内容盒 796，两档各有约 45 富余；小屏/高缩放被 main 侧 Math.min 收窄时走这两级撤除：
+   宁可整个撤掉文字，也不留「渲染服…」或「trac…」这种半截字，更不让芯片顶出圆角。
+   于是「窗口宽度」不再是正确渲染的前提，宽度对不对都只会少说明、不会叠乱。 */
+@container gs-bar (max-width: 750px) {
+	.gs-bar .status-text {
+		display: none;
+	}
+}
+
+@container gs-bar (max-width: 744px) {
+	/* 放不下就只留状态圆点：完整降级清单在 status 的 title 与设置页里，不靠这条窄带表达。 */
+	.gs-bar .reasons {
+		display: none;
+	}
 }

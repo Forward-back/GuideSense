@@ -7,7 +7,7 @@
  * 原先直接是十六进制串，读屏念不出来，属无障碍缺陷。
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { DRAW_STYLE, type Locale } from "@guidesense/shared";
 import { paletteLabel } from "./palette.js";
@@ -18,6 +18,8 @@ type Snapshot = Awaited<ReturnType<typeof window.guideSense.getState>>;
 
 export function App() {
 	const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+	const annotationModeRef = useRef(false);
+	annotationModeRef.current = snapshot?.annotationMode ?? false;
 
 	useEffect(() => {
 		const apply = (s: Snapshot): void => setSnapshot(s);
@@ -31,6 +33,15 @@ export function App() {
 			offState();
 			offSidecar();
 		};
+	}, []);
+
+	// 标注态里工具条可能握有键盘焦点（用户刚点过按钮），Esc 在这里也要能退出（FR-15）
+	useEffect(() => {
+		const onKey = (e: KeyboardEvent): void => {
+			if (e.key === "Escape" && annotationModeRef.current) void window.guideSense.setOverlayInteractive(false);
+		};
+		window.addEventListener("keydown", onKey);
+		return () => window.removeEventListener("keydown", onKey);
 	}, []);
 
 	if (!snapshot) return <div className="gs-bar bar">…</div>;
@@ -51,7 +62,11 @@ export function App() {
 	const magnifierCapable = sidecar.capabilities?.magnifier ?? true;
 
 	return (
-		<div className="gs-bar bar" role="toolbar" aria-label={tr(locale, "app.name")}>
+		<div
+			className={`gs-bar bar${snapshot.annotationMode ? " annotation-on" : ""}`}
+			role="toolbar"
+			aria-label={tr(locale, "app.name")}
+		>
 			<div className="grip" title={tr(locale, "toolbar.drag")} />
 			<div className="gs-group seg-tools">
 				<button

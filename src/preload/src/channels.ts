@@ -86,6 +86,8 @@ export interface DegradeInfoDto {
 
 export interface AppSnapshotDto {
 	enabled: boolean;
+	/** FR-15 标注态：true=overlay 接收鼠标（绘制/文本），false=整层点击穿透。 */
+	annotationMode: boolean;
 	tool: ToolStateDto;
 	annotations: AnnotationDto[];
 	canUndo: boolean;

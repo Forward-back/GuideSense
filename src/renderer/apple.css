@@ -60,13 +60,18 @@
 }
 
 /* —— 材质胶囊：一个表面承载全部控件，组间用分隔线而不是各自的盒子
-   （§12「never stack a light translucent surface on another」→ 上一版的段控件实底框全部取消）—— */
+   （§12「never stack a light translucent surface on another」→ 上一版的段控件实底框全部取消）——
+   宽度取 100%（= 工具条窗口减去 #root 的投影余量），不再用 max-content 让胶囊自己决定多宽：
+   上一版 max-content + max-width 时，两者一旦相等（内容自然宽撞上限），胶囊就 exactly 贴住窗口边界，
+   投影被裁、降级芯片顶到圆角外，且「上限」是手工算出来的——状态一多就必然算错。
+   改成 100% 后宽度由窗口给定（是 main 侧唯一的真值），内容多余的空间由 .status 的 margin-left:auto
+   吸收，内容不够时由 .status 单侧收缩截断：任何语言/状态/DPI 组合下都不会重叠，也不会被窗边裁切。 */
 .gs-bar {
 	position: relative;
 	display: flex;
 	align-items: center;
 	gap: var(--gs-gap-group);
-	width: max-content; /* 机制化：内容多宽就多宽，永不挤压重叠 */
+	width: 100%;
 	height: var(--gs-bar-height);
 	padding: 0 var(--gs-bar-pad);
 	background: var(--gs-material-bg);
@@ -81,7 +86,9 @@
 	white-space: nowrap;
 	-webkit-app-region: drag; /* 整条可拖；控件逐个 no-drag 兜底 */
 	will-change: transform, opacity;
-	animation: gs-materialize var(--gs-motion-enter) var(--gs-ease-out) both;
+	/* 不加 fill-mode：both 会让 animation-fill-mode 持续生效，把 .gs-bar 变成后代的包含块
+	   （绝对定位的 .grip 会因此改坐标系）——动画只在进场 200ms 内跑，不需要保持终态。 */
+	animation: gs-materialize var(--gs-motion-enter) var(--gs-ease-out);
 }
 
 /* §12「materialize, don't just fade」：进场 scale + opacity 同步。
@@ -223,13 +230,15 @@
 }
 
 /* —— 状态区：材质上不再套一层 soft 底（chip-in-chip 会把两层半透面叠起来，§12）——
-   只留圆点，点色 = 状态色；文字仍在 DOM 里（title 兜底），窗口加宽后按需放开。 */
+   点色 = 状态色。整条唯一的弹性项：margin-left:auto 把富余空间收到自己左边，
+   min-width:0 + overflow:hidden 让不够时只截自己的文字（截断 ≠ 遮挡）。 */
 .gs-bar .status {
 	display: inline-flex;
 	align-items: center;
 	gap: var(--gs-space-xs);
 	flex: 0 1 auto;
-	min-width: var(--gs-space-lg);
+	min-width: 0;
+	margin-left: auto;
 	overflow: hidden;
 	background: none;
 	padding: 0;
@@ -246,6 +255,22 @@
 	border-radius: var(--gs-radius-full);
 	background: currentColor;
 	box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.18); /* 让点在亮桌面上也站得住 */
+}
+
+/* —— 容器查询锚点：胶囊自己就是容器 ——
+   宽度既然由窗口给定（:100%），「这一屏放得下哪些说明文字」就不该再靠 main 侧手算窗口宽度：
+   让胶囊按自己的实际宽度决定内容的降级顺序（见 toolbar/src/styles.css 的两条 @container）。
+   inline-size containment 顺带把子元素钉在胶囊内，越界内容不会顶穿圆角。 */
+.gs-bar {
+	container-type: inline-size;
+	container-name: gs-bar;
+}
+
+/* 状态区一次只说一件事：降级芯片在场时撤下连接文案——
+   两个彩色说明挤在 100px 里必然互相截断，而降级信息比「已连接」有用。
+   措辞仍在 DOM 与 title 里（自动化/读屏可读），只是不占这条的位置。 */
+.gs-bar .status:has(.reasons) .status-text {
+	display: none;
 }
 
 /* —— 提示气泡：材质同款（overlay 的 DOM 浮层、未来的提示都用这套；画布内提示仍归 draw.ts）—— */

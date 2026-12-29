@@ -23,6 +23,8 @@ export const appState = {
 		color: DRAW_STYLE.palette[0] ?? "#FF3B30",
 		lineWidth: DRAW_STYLE.lineWidthsLogicalPx.pen ?? 4,
 	} as ToolStateDto,
+	/** FR-15 标注态（PRD:95 启动默认不进入）。true=overlay 接收鼠标；退出走 Esc/Ctrl+Alt+A/总开关关。 */
+	annotationMode: false,
 	/** 用户手动隐藏工具条 ≠ 关掉主开关；enabled=false 时两者都藏。 */
 	toolbarUserVisible: true,
 };
@@ -51,6 +53,7 @@ export function buildSnapshot(): AppSnapshotDto {
 	const settings = appState.store?.get() ?? SETTING_DEFAULTS;
 	return {
 		enabled: settings.enabled,
+		annotationMode: appState.annotationMode,
 		tool: appState.tool,
 		annotations: appState.history?.list() ?? [],
 		canUndo: appState.history?.canUndo ?? false,
@@ -75,6 +78,8 @@ export function onAnnotationsChanged(): void {
 
 export function onSettingsChanged(settings: AppSnapshotDto["settings"]): void {
 	if (!appState.windows) return;
+	// PRD:97 总开关关=所有增强关闭：标注态一并退出（重开后回默认穿透态，PRD:263）
+	if (!settings.enabled && appState.annotationMode) setAnnotationMode(false);
 	appState.windows.applySettings(settings); // overlay 显隐 + 捕获排除（工具条显隐由 toolbarAllowed 约束）
 	appState.sidecar?.sendConfigUpdate(settings as unknown as Record<string, unknown>); // 全量快照（ADR-0007 决策 6）
 	appState.sidecar?.sendMaster(settings.enabled);
@@ -91,9 +96,18 @@ export function updateSettings(partial: unknown): ReturnType<IpcDeps["updateSett
 	return okIssueWrap(issues);
 }
 
-export function setOverlayInteractive(on: boolean): void {
-	appState.windows?.setInteractive(on);
-	appState.sidecar?.sendTextFocus(on); // 文本态暂停拾取，防镜像抢焦点
+/**
+ * FR-15 标注态唯一入口：窗口接管 + sidecar 拾取暂停 + 广播（原 setOverlayInteractive 升级）。
+ * 通道名沿用 overlay.setInteractive（preload API 不变），语义=标注态请求。
+ */
+export function setAnnotationMode(on: boolean): void {
+	if (!appState.windows) return;
+	if (appState.annotationMode === on) return; // 幂等：renderer Esc/点击可能连发
+	appState.annotationMode = on;
+	appState.windows.setInteractive(on);
+	appState.sidecar?.sendTextFocus(on); // overlay 前台：暂停点选拾取，防镜像抢焦点
+	console.log(`[main] annotationMode=${on}`); // 排障锚点：与 sidecar 拾取暂停同进退
+	emitState();
 }
 
 export function buildHotkeyHandlers(): HotkeyHandlers {
@@ -103,17 +117,20 @@ export function buildHotkeyHandlers(): HotkeyHandlers {
 		toggleMagnifier: () => updateSettings({ "magnifier.enabled": !(appState.store?.get()["magnifier.enabled"] ?? false) }),
 		togglePen: () => {
 			appState.tool.kind = "pen";
+			setAnnotationMode(true); // 选笔即进入标注态（FR-15：绘制需 overlay 接收鼠标）
 			emitState();
 		},
 		toggleEraser: () => {
 			appState.tool.kind = "eraser";
+			setAnnotationMode(true);
 			emitState();
 		},
 		toggleText: () => {
 			appState.tool.kind = "text";
-			setOverlayInteractive(true); // 文本态要真正聚焦窗口，IME 才可用
+			setAnnotationMode(true); // 文本态要真正聚焦窗口，IME 才可用
 			emitState();
 		},
+		toggleAnnotation: () => setAnnotationMode(!appState.annotationMode),
 		undo: () => appState.history?.undo(),
 		redo: () => appState.history?.redo(),
 		clearLayer: () => appState.history?.clearLayer(),
@@ -155,9 +172,12 @@ export function buildIpcDeps(): IpcDeps {
 			if (p.kind !== undefined) appState.tool.kind = p.kind;
 			if (p.color !== undefined) appState.tool.color = p.color;
 			if (p.lineWidth !== undefined) appState.tool.lineWidth = p.lineWidth;
-			if (p.kind === "text") setOverlayInteractive(true);
-			else if (appState.tool.kind !== "text") setOverlayInteractive(false);
-			emitState();
+			if (p.kind !== undefined) {
+				// 工具条选工具=进入标注态（PRD:264）；setAnnotationMode 自带广播
+				setAnnotationMode(true);
+			} else {
+				emitState(); // 只换色/线宽：不强行进标注态，穿透态预选颜色是合理操作
+			}
 			return { ok: true };
 		},
 		getSettingsView: () => ({
@@ -170,7 +190,8 @@ export function buildIpcDeps(): IpcDeps {
 			appState.toolbarUserVisible = visible;
 			appState.windows?.setToolbarVisible(visible && (appState.store?.get().enabled ?? false));
 		},
-		setOverlayInteractive,
+		// 通道名沿用 overlay.setInteractive（preload API 不变），语义升级为 FR-15 标注态请求
+		setOverlayInteractive: setAnnotationMode,
 		getSidecar: () => appState.sidecar?.getSnapshot() ?? offlineSnapshot(),
 		toggleMirrorZoom: () => updateSettings({ "zoom.mirrorEnabled": !(appState.store?.get()["zoom.mirrorEnabled"] ?? false) }),
 		toggleMagnifier: () => updateSettings({ "magnifier.enabled": !(appState.store?.get()["magnifier.enabled"] ?? false) }),

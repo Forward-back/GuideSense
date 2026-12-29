@@ -594,3 +594,27 @@
 - **TS 接线**：supervisor.ts spawn env 默认注入 `GS_INPUT_HOOK:"1"`（owner 侧键吞放行为需人肉验收，排障设 `=0` 关闭）。
 - 验证：gs-win lib **79**（+5：step/clamp/session_memory×3）、gs-sidecar lib **30**（+13 决策表/守卫）、pipe_ipc 3、pump_stress 4、input_hook_e2e 1（无 env 自守卫 skip）全绿（CARGO_TARGET_DIR=target-m2 隔离跑，主 target 被 dev 实例占用）；fmt/clippy exit 0（15 处既有告警非本波文件）；`pnpm test` 42+3skip、`tsc -b` 0 错。
 - **遗留**：① A3 真机吞键端到端（前台浏览器历史页 + 真实 X2 按住滚轮）owner 验收未做——SendInput 侧键在本 harness 不落地，press/release 语义由单测钉死；② 生产 exe 尚未从源码重建（dev 实例持锁），重启 dev 后生效；③ Reset 是否清会话记忆待 owner 定夺（现不清，PRD:417 的"跨会话"在实例=会话模型下由 disable/enable 生命周期覆盖，有 `disable_enable_edge_keeps_session_memory`/`reset_keeps_session_memory` 两钉）。
+
+---
+
+## 2026-12-29（深夜）收口：工具条二轮几何 + FR-15 标注态落码与频闪根修（两波未提交→本条目随批提交）
+
+### 范围与改动（12 源文件 +244/−77，另本文档/ROADMAP/DESIGN-UI）
+
+- **UI 二轮返工（再报「工具条有遮挡」触发）**：宽度改由窗口给定——`TOOLBAR_W 468→860`、`H 52→76`、`Math.min(workArea.width)` 收口；`.gs-bar width:100%` 删 `max-content` 反推；`@container`（750/744，须置于文件末尾防同特异度坑）按宽撤除状态文案/降级芯片；`:has(.reasons)` 状态区一次只说一件事；grip 动画去 fill-mode（残留 transform 干扰 drag）。UIA 实测越界 0、把手距首按钮 12px、20 控件在案（详 DESIGN-UI §13.8）。
+- **FR-15 标注态**：新状态 `annotationMode` 单入口 `setAnnotationMode()`（快照字段 `AppSnapshotDto.annotationMode`；进入=新热键 `Ctrl+Alt+A`（`toggleAnnotation`）/工具条 setTool 有 kind 即进入（仅换色不强进）；退出=双窗 `Esc`（输入框内 Esc 只取消输入，PRD:267）/总开关 off 强制退并回穿透（PRD:97/263））。旧「文本输入临时接管 + pointermove 重抢」机制全部并入该单入口（overlay App.tsx 删 interactiveForTextRef 等三处）。
+- **频闪根修**：overlay 穿透改 `setIgnoreMouseEvents(true)` **去 `forward:true`**——forwarded 合成鼠标消息即「光标频闪」元凶（M1 期 overlay 用 CSS `display:none` 隐藏、从无 forward，故当时无此症）。配套：标注态把工具条抬层 `screen-saver`（退出回 `floating`）；`onDisplaysChanged` 重建 overlay 后自动恢复标注态；指示=把手点阵染橙 `#ff9500`（PRD:271 克制，零宽度成本，DESIGN-UI §14）。
+- **边界与架构注记**：① 去 forward 的代价=标注态必须先于绘制交互进入，**无「悬停即画」**，交互设计以此为准（PRD:264 语义收紧，合理）；② 空格临时穿透（PRD:119/265，按住期间操作底层）与标注态是互斥态，**未实施**，M2 后续项登记 ROADMAP；③ FR-09 高对比光标未做（依赖标注态光标模型已定型，可直接续）；④ outbox 断线期丢帧 gap（ack 队列+全量 resend）仍留 M2，与本波无关；⑤ renderer 无测试基建（vitest include 无 renderer、无 src/renderer/package.json），FR-15/交互回归只有 OS 探针与手工路径——M2 建议给 preload 通道层补 node-environment 契约测。
+
+### 验证（OS 级探针 + UIA，dev 实例 21:50 起、日终正常退出 code=0）
+
+- 已证 ✅：穿透基线 `WS_EX_TRANSPARENT=True` 且 **forward 合成消息根除**；invoke 文字/橡皮→TRANS 清除+NOACTIVATE 清除+前台=overlay（接管）；向 overlay 注入一笔（PostMessage DOWN/MOVE×8/UP）→工具条「撤销」「清除本层」disabled→enabled——**绘制→commitAnnotation→历史→广播全链通**（修复前此链为死链）；向工具条 PostMessage Esc→overlay 回穿透态；860×76 几何在新实例生效（1079×98 物理@125%）；门禁全绿：`tsc -b` 0、vitest 5 文件 42+3skip、toolbar/overlay build ✓。
+- **未验证（如实，明日续）**：① 标注态 Z 序抬层 OS 级确证——两次探针被 owner 真机操作干扰（invoke 画笔后读到仍穿透），**未定罪为代码 bug 也未排除**，需清场后循环复测（进入→探针→Esc→探针 ×3）；② 工具条透明余量**点击死区**——UIA invoke 不走命中测试测不了，需真鼠标；有死区先回退 toolbar `transparent:true` 保 860 宽（ui-raycast 预案）；③ 光标频闪消除=owner 肉眼项；④ `Ctrl+Alt+A` 全局注册无日志确证（dev 模式 main `console.log` 被吞；复验起 dev 设 `ELECTRON_ENABLE_LOGGING=1`）；⑤ 重开总开关回穿透（逻辑已接线）未实测；⑥ backdrop-filter 在 transparent 窗拿不到桌面像素——无 vibrancy，真毛玻璃需 `backgroundMaterial:"acrylic"`，超本轮授权，记遗留。
+- 退出竞态记档（未修，无害级）：teardown 期一次 `Error occurred in handler for 'state.get'`——renderer 在 ipc unregister 后仍发了一次 getState；消音方案（destroy 前先杀 renderer 或注册空 handler）随 M2 处理。
+- 审查注记：rust-m2-review 对本批返回空消息即中断，其审查范围（输入钩子链）已由「M2 波次一」节全绿覆盖，无未落账发现。
+
+### 明日次序
+
+1. ~~commit~~ 本条目随两波改动一并提交推送。
+2. 清场复测上列 ①②④⑤（dev 带 `ELECTRON_ENABLE_LOGGING=1`）。
+3. owner 肉眼批：频闪消除、A3 真机侧键、A–H 遗留项 → 过关后 M2 剩余（Plan A 能力门控、跟踪接入标注生命周期、空格临时穿透、outbox 正式修）。

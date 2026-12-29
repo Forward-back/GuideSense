@@ -216,7 +216,7 @@ DESIGN.md `{component.text-input}` 的 focused 态只是把 `hairline` 换成 `h
 
 ## 10. 窗口外壳约束与遗留（需主代理决策，均在本任务改动范围之外）
 
-1. **工具条宽度预算**：`TOOLBAR_W = 468`、`resizable: false`（[src/main/src/window-factory.ts:70-93](../src/main/src/window-factory.ts#L70-L93)），即整页可用宽只有 468px，**任何视觉决策都必须先过这条算术**（逐项数字见 [9.1](#91-toolbar46852-浮动胶囊)）。为把 7 个控件组全部装进 468px，做了两处让步，都写成一行可回退的覆盖：图标按钮 26 → **24**、状态徽标**文案隐藏只留圆点**。**（本条预算已被 §13.2 取代：`TOOLBAR_W` 现为 760，命中区回到 28px，状态文案仍隐藏。）**
+1. **工具条宽度预算**：`TOOLBAR_W = 468`、`resizable: false`（[src/main/src/window-factory.ts:70-93](../src/main/src/window-factory.ts#L70-L93)），即整页可用宽只有 468px，**任何视觉决策都必须先过这条算术**（逐项数字见 [9.1](#91-toolbar46852-浮动胶囊)）。为把 7 个控件组全部装进 468px，做了两处让步，都写成一行可回退的覆盖：图标按钮 26 → **24**、状态徽标**文案隐藏只留圆点**。**（本条预算已被 §13.2/§13.8 取代：二轮后 `TOOLBAR_W=860`、`TOOLBAR_H=76`，状态文案改由容器查询按宽度撤除/恢复，不再是硬 `display:none`。）**
    - 若 main 侧把 `TOOLBAR_W` 放到 ≥ 560（例如镜像开关加宽、或状态文案要露出），删除 [toolbar/src/styles.css:69-73](../src/renderer/toolbar/src/styles.css#L69-L73) 与 [:130-131](../src/renderer/toolbar/src/styles.css#L130-L131) 即回到 26px 基准 + 文案自适应（`.status` 已是 `flex: 0 1 auto` + `min-width: 20px` + `max-width: 150px`，多余宽度会自动给文案）。本任务禁改 main，故留在此处待决策。
    - **改动前更糟**：旧样式内容宽约 850px，undo/redo/clear/放大镜/镜像/隐藏/状态整排被裁掉，右侧控件在 468px 窗口里根本点不到；本次把它们全部收进预算内可达。
 2. **真圆角**：toolbar 窗没有 `transparent: true`，`backgroundColor: "#17171a"`，所以 `.bar` 的 `rounded.lg` 四角露出的是窗口本色。要真胶囊需 main 侧加透明 + `hasShadow: false`（一行改动，本任务禁改 main）。**（已落地，见 §13.1；随之而来的待实测风险见 §13.6。）**
@@ -267,33 +267,32 @@ corepack pnpm exec tsc -b → exit 0（含三个 renderer app 的 project refere
 | 文件 | 改了什么 |
 | --- | --- |
 | [src/renderer/apple.css](../src/renderer/apple.css)（新增） | 材质层：`.gs-bar` / `.gs-group` / `.gs-bar-divider` / 材质档控件覆盖 / `.gs-tip` / 显隐动效 / 三条媒体查询。只影响浮动 chrome，settings 表单不受控。 |
-| [src/renderer/toolbar/src/styles.css](../src/renderer/toolbar/src/styles.css) | `html/body` 改 `background: transparent`（原 `--gs-canvas`），`#root` flex 居中；`.grip` 改绝对定位 8px 透明把手（不占宽度）；`.bar` 上限 736px；状态文案 `display: none`。 |
+| [src/renderer/toolbar/src/styles.css](../src/renderer/toolbar/src/styles.css) | `html/body` 改 `background: transparent`（原 `--gs-canvas`），`#root` 顶对齐 + `padding: 6px 8px 18px`；`.grip` 绝对定位 `left: 12px`（不占宽度，与首个芯片留 12px）；`.bar` 左内距 32 给把手让位；两条 `@container` 撤字阶梯（见 §13.2）。 |
 | [src/renderer/toolbar/src/App.tsx](../src/renderer/toolbar/src/App.tsx) | 5 个容器由 `.gs-seg` 换成 `.gs-group`（旧类名 seg-tools/seg-palette/seg-edit/seg-view 保留作钩子），组间插 4 条 `.gs-bar-divider`；隐藏按钮移入视图组（原先孤挂段外，§16 grouping）；色板 `title`/`aria-label` 走 `paletteLabel()`，色值改由 `--gs-swatch-color` 传入。 |
 | [src/renderer/toolbar/src/palette.ts](../src/renderer/toolbar/src/palette.ts)（新增） | `paletteLabel(hex, locale)`：色板可读名（红/橙/黄/绿/蓝/紫/白），未知色回退十六进制串。 |
-| [src/main/src/window-factory.ts:9-10](../src/main/src/window-factory.ts#L9-L10)、`:71-93` | `TOOLBAR_W` 468 → **760**、`TOOLBAR_H` 52 → **88**；toolbar 窗补 `transparent: true`、`hasShadow: false`、`backgroundColor: "#00000000"`（与 overlay 同法）。x/y 公式未动。 |
+| [src/main/src/window-factory.ts:9-14](../src/main/src/window-factory.ts#L9-L14)、`:75-101` | `TOOLBAR_W` 468 → **860**、`TOOLBAR_H` 52 → **76**；toolbar 窗补 `transparent: true`、`hasShadow: false`、`backgroundColor: "#00000000"`（与 overlay 同法）；`width: Math.min(TOOLBAR_W, workArea.width)` 让小屏收口，`y: workArea.y + 16` 保持胶囊顶边落在原视觉位置。 |
 | [src/renderer/overlay/src/styles.css](../src/renderer/overlay/src/styles.css) | `.textInput` 升为材质胶囊（实底 .88 + 顶亮线 + 语境投影 + `max-width: 720px`），附透明度/对比度两档降级。 |
 | [src/renderer/settings/src/styles.css](../src/renderer/settings/src/styles.css) | 只做两件事：`h2` 用字重 600 + `letter-spacing: normal` 建立层级（§15）；按钮与复选框补 100ms 按压 `scale(.97)` + reduced-motion 覆盖（§1/§14）。**不套材质**——设置窗是不透明窗，没有可透的背景。 |
 
-### 13.2 几何账目（遮挡的根治处）
+### 13.2 遮挡的根治：宽度不由内容反推
 
-基准：命中区 28×28（§16 8pt 网格，且与 `draw.ts` 删除把手的 28×28 `hitRect` 一致）、组内 gap 6、组间 gap 12 + 1px 分隔线、胶囊左右内距 16、图标 16、分隔线高 24。
+第一版（同节上一稿）的做法是「算出内容宽 694 → 给 `.bar` 上 `max-width: 736` → 窗 760 居中」。实测证明这类预算必然反复失效：本机降级态下内容自然宽实测 **736**（状态区前多出的间距 + `.reasons` 芯片），`max-content` 与上限相等 ⇒ 胶囊 exactly 贴住窗口左右边界，投影被整刀裁掉、降级芯片（宽 46）越过右圆角 7px。手算少一项就重现一次。
 
-| 段 | 内容 | 宽 |
-| --- | --- | --- |
-| 工具 | 4 × 28 + 3 × 6 | 130 |
-| 色板 | 7 × 28 + 6 × 6 | 232 |
-| 编辑 | 3 × 28 + 2 × 6 | 96 |
-| 视图 + 隐藏 | 3 × 28 + 2 × 6 | 96 |
-| 组间 | 4 × 1 分隔线 + 8 × 12 gap | 100 |
-| 状态 | 8 圆点（文案隐藏） | 8 |
-| 内距 | 左右各 16 | 32 |
-| **合计** | | **694** |
+现做法把宽度变成**窗口的属性**，内容只做撤除，不做扩张（[src/renderer/apple.css:64-85](../src/renderer/apple.css#L64-L85)、[src/renderer/toolbar/src/styles.css:34-46](../src/renderer/toolbar/src/styles.css#L34-L46)）：
 
-- 694 ≤ `.bar` 的 `max-width: 736px`，富余 42px；窗口 760 → 每侧约 33px 透明余量容纳投影与材质。
-- **指令给的 640 装不下**：640 意味着内容 ≤ 616，比 694 少 78px；要压回去只能把命中区降回 24 或砍组间距——那正是上一版遮挡的成因。故取 760。
-- 一行可切的 640 档 fallback 预设：`--gs-tap: 24` + `--gs-gap-intra: 4` + `--gs-gap-group: 8` → 内容 560、窗口 584。需要时改这三行即可，不必重排 DOM。
-- **不再可能重叠的三重保证**：① `.bar` 用 `width: max-content`，胶囊宽由内容决定，控件不会漂进重叠区；② 除 `.status` 外一律 `flex: none`，只有 `.status` 允许 `flex: 0 1 auto` 收缩并以省略号截断；③ 降级态新增的 `.reasons`（约 90px）只会挤压状态区右侧，而该处文案已隐藏，因此任何组合下组间距恒定。
-- 高度账：内容 52px 居中于 88px 窗 → 上下各 18px，容纳 `0 10px 24px` 投影（24px 模糊约需 34px 下余量）而不被窗边界整刀裁掉。顶缘亮线用 `::before` 的 inset 描边实现，不叠大 inset 投影（会糊内容）。
+1. `.gs-bar { width: 100% }` —— 胶囊边框盒宽 = 窗宽 − `#root` 的 `padding: 6px 8px 18px`，即 860 − 16 = **844**。不再有 `max-content` / `max-width` 两个数互相顶。
+2. 固定链恒定：`.gs-group`、`.gs-bar-divider`、`.swatch`、图标按钮一律 `flex: none`，尺寸钉死（28×28 命中区 = §16 8pt 网格，且与 `draw.ts` 删除把手的 28×28 `hitRect` 一致；组内 gap 6；组间 gap 12 + 1px 分隔线；胶囊左内距 32 = 16 把手区 + 16 常规内距，右内距 16）。
+   内容盒固定链 = 130（工具 4×28+3×6）+ 232（色板 7×28+6×6）+ 96（编辑）+ 96（视图含隐藏）+ 5 条分隔线 + 8 段组间距 = **655**（对应边框盒 703）。
+3. 唯一弹性项是状态区：`.gs-bar .status { flex: 0 1 auto; min-width: 0; margin-left: auto }` —— 富余空间由它左边吸收，不足由它自己收缩，永远轮不到按钮互相顶。
+4. **撤除阶梯（`@container`，见 [styles.css 末尾](../src/renderer/toolbar/src/styles.css#L139-L158)）**：胶囊自身即容器（`container-type: inline-size`）。
+   **容器查询量的是内容盒**（不含 48px 左右内距），阈值只跟内容算：文案态预算 = 8 圆点 + 4 间距 + 84 文案（「渲染服务已连接」7 字 × 12px）= 96 → 内容盒 ≥ 751；降级芯片档 ≈ 90 → 内容盒 ≥ 745。
+   故阈值取 `max-width: 750px`（撤文案）与 `744px`（撤芯片），只留状态圆点。窗口 860 → 内容盒 796，两档各有约 45 富余。把阈值按边框盒写会整体偏大 48，是这一节上一稿的算错处。
+   原则：**宁可整个撤掉一个说明，也不留「渲染服…」/「trac…」这种半截字**——文字仍在 DOM 与 `title` 里，读屏与自动化不受影响。
+5. 状态区一次只说一件事（[apple.css `:has()` 规则](../src/renderer/apple.css#L225-L245)）：`.status:has(.reasons) .status-text { display: none }`。降级信息优先于「已连接」。
+6. 高度账：`TOOLBAR_H` 76 = 上 6 + 胶囊 52 + 下 18；`--gs-shadow-float` 的尾端（`0 10px 24px`）在这 18px 内已衰减到约 12% alpha，被窗边裁过的痕迹可忽略，同时不至于像 88px 那样白吃一条点不到的置顶带。顶缘亮线走 `border-top-color`（`--gs-edge-light`），不叠 inset 投影。
+7. 640 档 fallback 预设仍可用：`--gs-tap: 24` + `--gs-gap-intra: 4` + `--gs-gap-group: 8` → 内容盒固定链 533、窗口约 600；此时上面两个阈值需同步下调（533 + 96 / + 90）。改三行即可，不必重排 DOM，也不与上面的机制冲突。
+
+> 中文排版补记（§5/§6 的延伸）：状态文案是 7 个汉字，12px 下宽 84，**不给 letter-spacing**；撤除阈值按汉字整字取，避免截出半个字。
 
 ### 13.3 材质令牌（apple.css `:root` 原值）
 
@@ -329,9 +328,9 @@ corepack pnpm exec tsc -b → exit 0（含三个 renderer app 的 project refere
 ### 13.6 已知观感缺口（本机无法自验，需真实截图）
 
 1. **backdrop-filter 在 transparent 窗上拿不到桌面像素**：无 vibrancy 时材质底下是**未模糊**的桌面，观感是「深色磨砂玻璃但没糊」，对比全靠 .72 实底撑。真毛玻璃需 main 侧 `backgroundMaterial: "acrylic"`（Win11 22H2+，且与 `transparent: true` 冲突需实测），一行改动，因超出授权 diff 未加。
-2. **透明像素是否点击穿透**需实测（指令假定原生穿透）：`.bar` 本身是 drag 区，若余量吃掉点击或拖动失效，先回退 `transparent: true`，保留 760 宽度与材质观感，代价是胶囊四角变直角。
-3. 投影在 88px 窗内被裁的程度是估值，非实测。
-4. 工具条垂直位置：窗顶边从 workArea.y+12 变为 +30（88 高窗居中后 `.bar` 落点随之改变）。若要回到原视觉位置，改 `y` 公式一行即可。
+2. **透明像素是否点击穿透**需实测（指令假定原生穿透）：toolbar 窗从未调用 `setIgnoreMouseEvents`（只有 overlay 调，见 [window-factory.ts:65](../src/main/src/window-factory.ts#L65)），所以左右各 8px、上下 6/18px 的透明带很可能是「点不动」的死区。正因如此这一轮**没有**把窗口放大成整条置顶带（那会让遮挡彻底不可能，但死区宽度翻十倍）；`#root` 余量已压到投影所需的最小值。若实测确认原生穿透，可只放宽 `TOOLBAR_W`，渲染层无需再改。
+3. 投影在 76px 窗内的裁切程度仍是估值（18px 下余量 vs `0 10px 24px`），非像素级实测。
+4. 垂直位置已按 `y: workArea.y + 16` + 上余量 6 对回原观感（胶囊顶边约在屏幕上沿 22px），不必再调。
 
 ### 13.7 验证记录（本节改动后）
 
@@ -350,4 +349,46 @@ corepack pnpm -C src/renderer/overlay build  → ✓ built in 345ms
 - 主测试对渲染层只断言 `dist/index.html` 存在（`src/main/test/launch-args.test.ts`、`native-args.test.ts`）→ 宽度与样式改动无断言压力，`src/main/test` 未改。
 - 图标复核：`src/renderer/**` 内 U+1F000–1FAFF、U+2300–23FF、U+FE0F 命中 **0**；扫描中出现的 `→`、`✓` 全在注释与 settings 诊断串里，非图标位。
 
+### 13.8 第二轮返工（用户再报「工具条有遮挡」）与实测证据
+
+触发（用户原话）：**「工具条有遮挡啊，考虑实现方案，使得遮挡消失」**。用 CUA 读运行中的工具条窗无障碍树取第一手几何（物理像素 ÷ 1.25 = CSS px，本机 125% 缩放）：
+
+| 观测 | 上一版（窗 760、`max-content` + `max-width:736`） | 现版（同窗宽未重启、`width:100%` + `@container`） |
+| --- | --- | --- |
+| 胶囊盒 | 416.8 → 1152.8（736，正好撞上限） | 800 → 1544（744 = 窗宽 − 16） |
+| 把手与首个按钮间距 | 1.6px（贴脸） | 20px |
+| 越出胶囊的子元素 | `.reasons`「tracking」右端 1160 > 1152.8，**溢出 7px** | **0 项** |
+| 状态文案 | `display:none` 硬藏 | 宽够则显示，不够则整条撤下 |
+
+- 溢出根因不是间距算错：降级芯片是「图标 + 裸文本节点」的 `inline-flex`，匿名文本项吃不到 `text-overflow`，于是按自然宽排布并顶出圆角。修法两层——`:has()` 让降级态撤下连接文案（状态区一次只说一件事），`@container` 让宽度不足时连芯片一起撤下。
+- 实测当帧 sidecar 正处于 `tracking` 降级：胶囊内可访问节点 44 → 40，越界列表为空，末位元素「隐藏工具条（托盘可再开）」右端 1462.4 < 1544 ✓。
+- 同一帧顺带校了账：首个按钮左 832.8（= 胶囊左 800 + 内距 32 ✓）、末位按钮右 1462.4 → **实测内容链 630**，比手算的 655 小 25。阈值仍按手算写（750 / 744），即刻意保守 25px，宁可早一档撤文字。
+- 待重启复量：`TOOLBAR_W` 860 / `TOOLBAR_H` 76 是 main 侧常数，dev 编排器不热更 main。重启后胶囊边框盒 844、内容盒 796（− 48 内距），状态文案「渲染服务已连接」恢复显示（796 − 655 = 141 ≥ 96 ✓），降级态仍不越界。
+- 第二轮门禁原样（改完后复跑）：
+
+```
+corepack pnpm exec tsc -b → exit 0（无输出）
+corepack pnpm -C src/renderer/toolbar build → ✓ built in 317ms
+corepack pnpm test → exit 0
+ Test Files  5 passed (5)
+      Tests  42 passed | 3 skipped (45)
+   Duration  735ms
+```
+
+- 产物复核：toolbar dist CSS 命中 `:has(`、`margin-left:auto`、`width:100%`、`padding:6px 8px 18px`、`left:12px`，容器查询被 lightningcss 折叠成范围语法（形如 `@container gs-bar (width<=750px){...}`）；`max-content` 与 `max-width:736` 已 **0 命中**（旧机制彻底移除）。
+- 阈值改为内容盒口径（750 / 744）后经 HMR 复量（窗仍是 760×88、main 未重启）：胶囊 CSS 盒 `8, 5.6, 744, 52.8` ✓ 与设计一致；内容盒 696 < 744 ⇒ 两级撤除同时生效，树内无「渲染服务已连接」也无 `tracking`；胶囊内 41 个节点、**越界 0 项**；20 个控件的可访问名逐个在案（画笔 / 荧光笔 / 橡皮 / 文字 / T / 红橙黄绿蓝紫白 / 撤销 / 重做 / 清除本层 / 局部放大镜 / 整屏放大 / 隐藏工具条（托盘可再开）），措辞与顺序未动。
+- 门禁在阈值修正后原样复跑，仍全绿（`tsc -b` exit 0、toolbar build exit 0、`pnpm test` 42 passed | 3 skipped、`Duration 922ms`）。
+
 > 截图验收要点：工具条在任何状态组合（在线/离线/降级 × 工具四态 × 色板七色 × 撤销重做可用性）下右端控件完整可点、组间有可见分隔、无任何重叠；`隐藏` 按钮在视图组内；按下有 `scale(.97)` 反馈；窗口显隐有材质进场。
+
+---
+
+## 14. 标注态交互模型（FR-15 落码，2026-12-29 夜）
+
+与本次纯视觉改动同批落地，记录于此供后续页面遵循：
+
+- **状态单入口**：`state.ts` 的 `annotationMode` 布尔是唯一真源（快照字段 `AppSnapshotDto.annotationMode`）。进入=热键 `Ctrl+Alt+A`（新 `toggleAnnotation`）、工具条选任意绘制工具（`setTool(kind)` 有 kind 即进入；**仅换色/线宽不强进**）、overlay 文本提交链保留在态内；退出=`Esc`（工具条窗与 overlay 窗都监听，输入框内 `Esc` 只取消输入 PRD:267）、总开关 off（强制退并回穿透 PRD:97/263）。
+- **光标/命中语义（频闪根修）**：穿透态 overlay `setIgnoreMouseEvents(true)` **不再带 `forward:true`**——forwarded 合成鼠标消息正是「光标频闪」根因（M1 期 overlay 是 CSS `display:none` 隐藏，从无 forward，故当时无此症）。代价=标注态**必须**先于任何绘制交互进入，无「悬停即画」路径，交互设计以此为准。
+- **层级**：标注态把工具条抬到 `screen-saver` 带顶（高于 overlay 的 `+2`），退出回 `floating`；显示拓扑变更重建 overlay 后自动恢复标注态。
+- **视觉指示（PRD:271 克制原则）**：不新增控件、不加宽——`.gs-bar.annotation-on .grip` 点阵染橙（`#ff9500`），零宽度成本。
+- **验证边界（未验证如实记）**：OS 级探针 + UIA invoke 已证「绘制链（注入一笔→撤销/清除本层 enabled 翻转）」与「Esc 退穿透」；**Z 序抬层实测两次被真机操作干扰未定罪**；工具条透明余量点击死区未测（UIA 不吃命中测试）；重开总开关回穿透未实测。全部待 owner 真机复验，见 PROGRESS 同日节。
