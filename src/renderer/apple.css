@@ -1,0 +1,338 @@
+/*
+	Apple 材质层：浮动窗口的半透明材质、按压/显隐动效、无障碍媒体查询。
+	落地账目见 docs/DESIGN-UI.md §13「Apple 材质重构」。
+
+	与 raycast.css 的分工：raycast.css 提供令牌与 settings/overlay 的基础组件词汇；本文件只加
+	「材质 + 动效 + 无障碍」三件事，不重复定义颜色。引用顺序必须是
+	raycast.css → apple.css（页面 styles.css 顶部），因为本层要覆盖 Raycast 的两条硬规则：
+	  1) 「全系统禁 box-shadow」→ 改为 §12 Materials 的 context-aware 投影；
+	  2) 「层级只靠不透明色阶」→ 改为「越靠前越透光」的材质层级。
+	取代理由是用户明确指令（原话见 docs/DESIGN-UI.md §13 开头），不是随手放宽。
+
+	章节引用一律指 apple-design SKILL.md：§1 Response、§7 Spatial consistency、§11 Frame-level、
+	§12 Materials & depth、§14 Reduced motion & accessibility、§15 Typography、§16 Foundations。
+*/
+
+:root {
+	/* —— 材质底（§12「translucency conveys hierarchy」）——
+	   简报给的 rgba(28,28,30,.55) 在这里不够：本窗是 transparent 窗，backdrop-filter 在 Windows 上
+	   拿不到桌面像素（Chromium 只模糊本页），所以 .55 底下其实是**未模糊的桌面**。算术：
+	   最坏情形（纯白桌面）.55 → 合成 #828282，ink #f4f4f6 对它只有 3.6:1，小字不达 AA；
+	   .72 → 合成 #606061，对比 5.8:1 ✓ AA。故取 .72，保留 .55 作为大面板档。 */
+	--gs-material-bg: rgba(28, 28, 30, 0.72); /* 工具条：小面积强交互 */
+	--gs-material-panel: rgba(28, 28, 30, 0.55); /* 大面积结构层（预留） */
+	--gs-material-blur: blur(20px) saturate(180%);
+
+	/* —— 缘线：顶缘受光、底缘压暗（§12「bright top edge = light catching the material」）—— */
+	--gs-edge-light: rgba(255, 255, 255, 0.4);
+	--gs-edge-mid: rgba(255, 255, 255, 0.09);
+	--gs-edge-dark: rgba(0, 0, 0, 0.45);
+
+	/* —— 组间 hairline：材质上用白色低透，不用 raycast 的 #242728（在近灰底上会消失）—— */
+	--gs-divider-material: rgba(255, 255, 255, 0.14);
+	--gs-divider-height: 24px;
+
+	/* —— 交互芯片：材质上的选中不是换底色阶，而是叠一层更亮的透光片（用 opacity 过渡，§11 只动合成器属性）—— */
+	--gs-chip-hover: rgba(255, 255, 255, 0.1);
+	--gs-chip-active: rgba(255, 255, 255, 0.18);
+	--gs-chip-press: rgba(255, 255, 255, 0.26);
+
+	/* —— 投影（§12「bigger surfaces read as thicker」+ context-aware）——
+	   两层：一层铺开体积、一层贴地收紧。窗口内预留 18px 垂直余量，尾端已衰减到 ~12% alpha，
+	   被窗口边界裁切的痕迹可忽略（见 §13.3 高度账目）。 */
+	--gs-shadow-float: 0 10px 24px rgba(0, 0, 0, 0.42), 0 2px 6px rgba(0, 0, 0, 0.32);
+	--gs-shadow-chip: 0 1px 2px rgba(0, 0, 0, 0.4);
+
+	/* —— 8pt 网格与命中区（§16 Grouping、§10 Tap "~10px hysteresis"）—— */
+	--gs-tap: 28px; /* 图标按钮见方：16px 图标 + 6px 呼吸 */
+	--gs-tap-radius: 8px;
+	--gs-gap-intra: 6px; /* 同族内距：≥6px 才不粘连 */
+	--gs-gap-group: 12px; /* 组间距（分隔线双侧各 12px） */
+	--gs-bar-pad: 16px;
+	--gs-bar-height: 52px;
+
+	/* —— 动效时长与曲线（§1 即时反馈 ≤150ms；§4 默认临界阻尼，不弹）—— */
+	--gs-motion-press: 100ms;
+	--gs-motion-state: 140ms;
+	--gs-motion-enter: 200ms;
+	--gs-ease-out: cubic-bezier(0.22, 0.61, 0.36, 1);
+	--gs-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* —— 材质胶囊：一个表面承载全部控件，组间用分隔线而不是各自的盒子
+   （§12「never stack a light translucent surface on another」→ 上一版的段控件实底框全部取消）—— */
+.gs-bar {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: var(--gs-gap-group);
+	width: max-content; /* 机制化：内容多宽就多宽，永不挤压重叠 */
+	height: var(--gs-bar-height);
+	padding: 0 var(--gs-bar-pad);
+	background: var(--gs-material-bg);
+	-webkit-backdrop-filter: var(--gs-material-blur);
+	backdrop-filter: var(--gs-material-blur);
+	border: 1px solid var(--gs-edge-mid);
+	border-top-color: var(--gs-edge-light);
+	border-bottom-color: var(--gs-edge-dark);
+	border-radius: var(--gs-radius-full);
+	box-shadow: var(--gs-shadow-float);
+	user-select: none;
+	white-space: nowrap;
+	-webkit-app-region: drag; /* 整条可拖；控件逐个 no-drag 兜底 */
+	will-change: transform, opacity;
+	animation: gs-materialize var(--gs-motion-enter) var(--gs-ease-out) both;
+}
+
+/* §12「materialize, don't just fade」：进场 scale + opacity 同步。
+   blur 半径本应一起从 8px 长到 20px，但 backdrop-filter 半径动画在透明窗上拿不到桌面像素，
+   只会让材质闪一层灰壳，故此处只做 scale + opacity（原因记在 docs/DESIGN-UI.md §13.4）。 */
+@keyframes gs-materialize {
+	from {
+		opacity: 0;
+		transform: scale(0.96);
+	}
+	to {
+		opacity: 1;
+		transform: scale(1);
+	}
+}
+
+/* 同族的纯淡入（reduced-motion 用，§14） */
+@keyframes gs-fade {
+	from {
+		opacity: 0;
+	}
+	to {
+		opacity: 1;
+	}
+}
+
+/* —— 控件组：无底、无边框，只负责组内 6px 呼吸 —— */
+.gs-group {
+	display: flex;
+	align-items: center;
+	gap: var(--gs-gap-intra);
+	flex: none;
+}
+
+/* —— 组间分隔线：1px rgba + 左右各 12px（由 .gs-bar 的 gap 提供，两侧对称，§7）—— */
+.gs-bar-divider {
+	width: 1px;
+	height: var(--gs-divider-height);
+	flex: none;
+	background: var(--gs-divider-material);
+}
+
+/* —— 图标按钮：命中区 28，选中/hover 靠透光片 opacity 交叉淡入（§11 只用 transform/opacity）——
+   基础尺寸与 no-drag 来自 raycast.css 的 .gs-seg-item / .gs-ghost，这里只抬到 Apple 档。 */
+.gs-bar .gs-seg-item,
+.gs-bar .gs-ghost {
+	position: relative;
+	isolation: isolate;
+	width: var(--gs-tap);
+	height: var(--gs-tap);
+	border-radius: var(--gs-tap-radius);
+	color: var(--gs-ink); /* §12 vibrancy：材质上的前景要更高对比，不用灰 */
+	transition: transform var(--gs-motion-press) var(--gs-ease-out);
+}
+
+.gs-bar .gs-seg-item::before,
+.gs-bar .gs-ghost::before {
+	content: "";
+	position: absolute;
+	inset: 0;
+	z-index: -1;
+	border-radius: inherit;
+	background: var(--gs-chip-active);
+	opacity: 0;
+	transition: opacity var(--gs-motion-state) var(--gs-ease-in-out);
+}
+
+.gs-bar .gs-seg-item:hover:not(:disabled)::before,
+.gs-bar .gs-ghost:hover:not(:disabled)::before {
+	opacity: 0.55;
+	background: var(--gs-chip-hover);
+}
+
+.gs-bar .gs-seg-item.active::before,
+.gs-bar .gs-ghost.active::before {
+	opacity: 1;
+}
+
+/* §1 Response：反馈挂在按压上，不是松开后。scale(0.97) + 更亮的片，100ms 到位 */
+.gs-bar .gs-seg-item:active:not(:disabled),
+.gs-bar .gs-ghost:active:not(:disabled),
+.gs-bar .swatch:active:not(:disabled) {
+	transform: scale(0.97);
+	transition-duration: 60ms;
+}
+
+.gs-bar .gs-seg-item:active:not(:disabled)::before,
+.gs-bar .gs-ghost:active:not(:disabled)::before {
+	opacity: 1;
+	background: var(--gs-chip-press);
+}
+
+/* 禁用态：材质上不用 opacity 压暗整颗（会把芯片一起变灰），只降图标对比 */
+.gs-bar .gs-seg-item:disabled,
+.gs-bar .gs-ghost:disabled {
+	color: rgba(235, 235, 245, 0.35); /* iOS 暗色 disabled 白 */
+}
+
+/* 键盘焦点：材质上走高对比外描环，而不是 raycast 的纯白实心（半透底上 2px 纯白会刺出边缘） */
+.gs-bar :where(button, input):focus-visible {
+	outline: 2px solid rgba(255, 255, 255, 0.9);
+	outline-offset: 2px;
+}
+
+/* —— 色板：命中区仍 28，圆点 14；选中用外描环 + 微升高度，不给彩色投影 —— */
+.gs-bar .swatch {
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: var(--gs-tap);
+	height: var(--gs-tap);
+	padding: 0;
+	background: transparent;
+	border: 0;
+	border-radius: var(--gs-tap-radius);
+	cursor: pointer;
+	-webkit-app-region: no-drag;
+	transition: transform var(--gs-motion-press) var(--gs-ease-out);
+}
+
+.gs-bar .swatch::after {
+	content: "";
+	width: 14px;
+	height: 14px;
+	border-radius: var(--gs-radius-full);
+	background: var(--gs-swatch-color, currentColor);
+	box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22), var(--gs-shadow-chip);
+	transition: transform var(--gs-motion-state) var(--gs-ease-in-out);
+}
+
+.gs-bar .swatch:hover:not(.active)::after {
+	transform: scale(1.14);
+}
+
+.gs-bar .swatch.active::after {
+	transform: scale(1.14);
+	box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.3), 0 0 0 1px var(--gs-material-bg), 0 0 0 2.5px rgba(255, 255, 255, 0.9);
+}
+
+/* —— 状态区：材质上不再套一层 soft 底（chip-in-chip 会把两层半透面叠起来，§12）——
+   只留圆点，点色 = 状态色；文字仍在 DOM 里（title 兜底），窗口加宽后按需放开。 */
+.gs-bar .status {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--gs-space-xs);
+	flex: 0 1 auto;
+	min-width: var(--gs-space-lg);
+	overflow: hidden;
+	background: none;
+	padding: 0;
+	border-radius: 0;
+	color: rgba(235, 235, 245, 0.72);
+	font-size: var(--gs-text-caption-sm);
+	letter-spacing: normal; /* §15：中文不加 tracking */
+}
+
+.gs-bar .status .dot {
+	flex: none;
+	width: 8px;
+	height: 8px;
+	border-radius: var(--gs-radius-full);
+	background: currentColor;
+	box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.18); /* 让点在亮桌面上也站得住 */
+}
+
+/* —— 提示气泡：材质同款（overlay 的 DOM 浮层、未来的提示都用这套；画布内提示仍归 draw.ts）—— */
+.gs-tip {
+	position: absolute;
+	padding: var(--gs-space-xs) var(--gs-space-sm);
+	background: var(--gs-material-bg);
+	-webkit-backdrop-filter: var(--gs-material-blur);
+	backdrop-filter: var(--gs-material-blur);
+	border: 1px solid var(--gs-edge-mid);
+	border-top-color: var(--gs-edge-light);
+	border-radius: var(--gs-radius-md);
+	box-shadow: var(--gs-shadow-float);
+	color: var(--gs-ink);
+	font-size: var(--gs-text-caption-sm);
+	line-height: 1.5;
+	letter-spacing: normal;
+	max-width: 260px;
+	-webkit-app-region: no-drag;
+}
+
+/* —— §14 三媒体查询：降级不是关掉反馈，而是换成不打扰的等价物 —— */
+
+/* 1) 降低动效：去掉位移/缩放/材质进场，保留淡入与颜色反馈（cross-fade） */
+@media (prefers-reduced-motion: reduce) {
+	.gs-bar {
+		animation: gs-fade 200ms linear both;
+		will-change: auto;
+	}
+
+	.gs-bar .gs-seg-item,
+	.gs-bar .gs-ghost,
+	.gs-bar .swatch,
+	.gs-bar .swatch::after {
+		transition: opacity var(--gs-motion-state) linear;
+		transform: none !important;
+	}
+
+	.gs-bar .gs-seg-item:active:not(:disabled),
+	.gs-bar .gs-ghost:active:not(:disabled),
+	.gs-bar .swatch:active:not(:disabled) {
+		transform: none;
+	}
+}
+
+/* 2) 降低透明度：材质变霜白实色，去掉 blur（§14「frostier/solid」） */
+@media (prefers-reduced-transparency: reduce) {
+	.gs-bar,
+	.gs-tip {
+		background: #1c1c1e;
+		-webkit-backdrop-filter: none;
+		backdrop-filter: none;
+	}
+
+	.gs-bar .gs-seg-item:disabled,
+	.gs-bar .gs-ghost:disabled {
+		color: var(--gs-ash);
+	}
+}
+
+/* 3) 提高对比度：实色 + 明确边框，缘线不再靠低透白 —— */
+@media (prefers-contrast: more) {
+	.gs-bar,
+	.gs-tip {
+		background: #1c1c1e;
+		-webkit-backdrop-filter: none;
+		backdrop-filter: none;
+		border: 2px solid rgba(255, 255, 255, 0.85);
+		box-shadow: none;
+	}
+
+	.gs-bar-divider {
+		background: rgba(255, 255, 255, 0.55);
+	}
+
+	.gs-bar .gs-seg-item,
+	.gs-bar .gs-ghost,
+	.gs-bar .status {
+		color: #ffffff;
+	}
+
+	.gs-bar .gs-seg-item::before,
+	.gs-bar .gs-ghost::before {
+		background: rgba(255, 255, 255, 0.34);
+	}
+
+	.gs-bar :where(button, input):focus-visible {
+		outline: 3px solid #ffffff;
+	}
+}

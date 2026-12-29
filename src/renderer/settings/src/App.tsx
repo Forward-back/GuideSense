@@ -79,6 +79,7 @@ export function App() {
 					max={range?.[1]}
 					step={key.includes("Step") || key === "zoom.wheelStep" ? 0.05 : 0.1}
 					value={value}
+					aria-label={key}
 					onChange={(e) => {
 						const n = Number(e.target.value);
 						if (Number.isFinite(n)) void commit(key, n);
@@ -90,14 +91,16 @@ export function App() {
 
 	const renderField = (key: string, value: FieldValue): JSX.Element => {
 		if (typeof value === "boolean") {
-			return <input type="checkbox" checked={value} onChange={(e) => void commit(key, e.target.checked)} />;
+			return (
+				<input type="checkbox" aria-label={key} checked={value} onChange={(e) => void commit(key, e.target.checked)} />
+			);
 		}
 		if (typeof value === "number") return renderNumber(key, value);
 		if (typeof value === "string") {
 			const opts = FIELD_ENUMS[key];
 			if (opts) {
 				return (
-					<select value={value} onChange={(e) => void commit(key, e.target.value)}>
+					<select value={value} aria-label={key} onChange={(e) => void commit(key, e.target.value)}>
 						{opts.map((o) => (
 							<option key={o} value={o}>
 								{o}
@@ -110,6 +113,7 @@ export function App() {
 				<input
 					type="text"
 					value={value}
+					aria-label={key}
 					onChange={(e) => {
 						const v = e.target.value;
 						if (v.length <= 64) void commit(key, v);
@@ -119,14 +123,15 @@ export function App() {
 		}
 		// 嵌套对象（magnifier.sizeLogicalPx / fx.ringParams）：逐子字段展开
 		return (
-			<div style={{ display: "flex", gap: 6 }}>
+			<div className="subgrid">
 				{Object.entries(value).map(([sub, sv]) =>
 					typeof sv === "number" ? (
-						<label key={sub} style={{ fontSize: 11, color: "#6e6e73" }}>
+						<label key={sub} className="subfield">
 							{sub}
 							<input
 								type="number"
 								value={sv}
+								aria-label={`${key}.${sub}`}
 								onChange={(e) => {
 									const n = Number(e.target.value);
 									if (Number.isFinite(n)) void commitNested(key, sub, n);
@@ -134,11 +139,12 @@ export function App() {
 							/>
 						</label>
 					) : (
-						<label key={sub} style={{ fontSize: 11, color: "#6e6e73" }}>
+						<label key={sub} className="subfield">
 							{sub}
 							<input
 								type="color"
 								value={String(sv)}
+								aria-label={`${key}.${sub}`}
 								onChange={(e) => void commitNested(key, sub, e.target.value)}
 							/>
 						</label>
@@ -170,7 +176,7 @@ export function App() {
 								<span className="label">
 									{lab.raw ? <span className="raw">{lab.text}</span> : lab.text}
 									{errs.length > 0 && (
-										<span className="raw">
+										<span className="raw issue">
 											{errs.map((i) => `${i.reason}: ${JSON.stringify(i.from)} → ${JSON.stringify(i.to)}`).join("；")}
 										</span>
 									)}

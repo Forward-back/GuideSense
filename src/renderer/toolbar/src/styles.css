@@ -1,126 +1,121 @@
-:root {
-	--bg: rgba(28, 28, 32, 0.92);
-	--fg: #f2f2f5;
-	--accent: #0a84ff;
-	--border: rgba(255, 255, 255, 0.14);
-	font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
-}
+/*
+	工具条：浮动半透明材质胶囊（Apple 档，见 src/renderer/apple.css 与 docs/DESIGN-UI.md §13）。
+	窗口 760×88、transparent + #00000000；胶囊按内容 max-content 排布并在窗内居中，
+	四周留出透明余量给投影与「越界即裁切」的余量——遮挡问题从机制上消除，不再手工预算宽度。
+	视觉：材质底 + 顶缘受光 + 投影；组间 1px 分隔线，不再是每段各自套一个实底框
+	（§12：不把两层半透面叠在一起）。控件顺序与信息架构与重构前一致。
+*/
 
-* {
-	box-sizing: border-box;
-}
+/* Inter 只取拉丁子集三档：latin-*.css 的 unicode-range 不含汉字，中文自动回落 Microsoft YaHei */
+@import "@fontsource/inter/latin-400.css";
+@import "@fontsource/inter/latin-500.css";
+@import "@fontsource/inter/latin-600.css";
+@import "../../raycast.css";
+@import "../../apple.css";
 
 html,
-body,
-#root {
+body {
+	height: 100%;
 	margin: 0;
-	height: 100%;
 	overflow: hidden;
+	/* 窗口已是 transparent + #00000000：这两层必须保持透明，否则 88px 高的窗会盖出一条灰带 */
+	background: transparent;
 }
 
-.bar {
+/* 胶囊在窗内居中；透明像素不参与命中（Windows 上由 main 侧 transparent:true 提供） */
+#root {
 	display: flex;
-	align-items: center;
-	gap: 4px;
-	height: 52px;
-	padding: 0 8px;
-	background: var(--bg);
-	color: var(--fg);
-	border: 1px solid var(--border);
-	border-radius: 10px;
-	user-select: none;
-}
-
-.grip {
-	width: 14px;
-	height: 100%;
-	-webkit-app-region: drag; /* 拖动区：frameless 窗口唯一的移动手段 */
-	cursor: grab;
-	opacity: 0.4;
-}
-
-.sep {
-	width: 1px;
-	height: 26px;
-	margin: 0 4px;
-	background: var(--border);
-}
-
-button {
-	-webkit-app-region: no-drag;
-	display: inline-flex;
 	align-items: center;
 	justify-content: center;
-	min-width: 34px;
-	height: 34px;
-	padding: 0 6px;
+	height: 100%;
+}
+
+/* —— 胶囊：材质配方在 apple.css 的 .gs-bar，这里只钉窗口相关的一笔 —— */
+.bar {
+	/* 760 − 24：给左右各 12px 透明余量；内容 694px（账目见 docs/DESIGN-UI.md §13.2），
+	   正常态有 42px 富余，降级态由 .status 单侧收缩吸收 */
+	max-width: 736px;
+}
+
+/* —— 拖动把手：退化为纯 affordance，绝对定位所以不占宽度（整条本就是 drag）—— */
+.grip {
+	position: absolute;
+	left: 6px;
+	top: 50%;
+	width: 8px;
+	height: 26px;
+	transform: translateY(-50%);
+	-webkit-app-region: drag;
+	cursor: grab;
+	opacity: 0.5;
+	transition: opacity var(--gs-motion-state) var(--gs-ease-in-out);
+}
+
+.grip::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	background-image: radial-gradient(rgba(235, 235, 245, 0.55) 1px, transparent 1.4px);
+	background-size: 4px 4px;
+	background-position: center;
+}
+
+.grip:hover {
+	opacity: 1;
+}
+
+/* 所有可点控件一律 no-drag（.gs-bar 整条是 drag，按钮逐个兜底） */
+button {
+	-webkit-app-region: no-drag;
+}
+
+/* 文字工具保留字母 T（不是 emoji，也是既有文本节点）：Inter 600 与 16px 图标视觉等粗 */
+.seg-text strong {
 	font-size: 15px;
-	color: var(--fg);
-	background: transparent;
-	border: 1px solid transparent;
-	border-radius: 8px;
-	cursor: pointer;
+	font-weight: 600;
+	line-height: 1;
+	color: inherit;
+	letter-spacing: normal;
 }
 
-button:hover:not(:disabled) {
-	background: rgba(255, 255, 255, 0.08);
-}
-
-button.active {
-	background: var(--accent);
-	border-color: var(--accent);
-	color: #fff;
-}
-
-button:disabled {
-	opacity: 0.35;
-	cursor: default;
-}
-
+/* —— 色板外观（28px 命中区 + 14px 圆点 + 选中外描环）在 apple.css 的 .gs-bar .swatch。
+   圆点颜色由 App.tsx 以 --gs-swatch-color 传入，避免把按钮底色本身染成彩色。 —— */
 .swatch {
-	width: 20px;
-	height: 20px;
-	border-radius: 50%;
-	border: 2px solid transparent;
-}
-
-.swatch.active {
-	border-color: #fff;
-	background-clip: content-box;
-	padding: 2px;
-}
-
-.status {
-	margin-left: auto;
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	font-size: 12px;
-	max-width: 150px;
-}
-
-.dot {
-	width: 9px;
-	height: 9px;
-	border-radius: 50%;
 	flex: none;
 }
 
-.dot.online {
-	background: #30d158;
+/* —— 状态区：材质上不再套 soft 底（chip-in-chip，§12）；tone 类名仍由 App.tsx 给，只取文字色 —— */
+.status {
+	max-width: 140px;
 }
 
-.dot.offline {
-	background: #8e8e93;
+.status .dot {
+	width: 8px;
+	height: 8px;
+	border-radius: var(--gs-radius-full);
+	background: currentColor; /* 点色 = 状态色，一处定义 */
 }
 
-.dot.rejected {
-	background: #ff453a;
+/* 状态文案在 694px 的内容宽下没有位置（「渲染服务已连接」7 字 ×12 = 84px + 间距）。
+   半截中文比不显示更糟，所以只显示圆点；DOM 文本节点与措辞原样保留（title / 自动化仍可读）。
+   若 main 侧把 TOOLBAR_W 放宽到 800，删掉这条即可恢复文案。见 docs/DESIGN-UI.md §13.2。 */
+.status-text {
+	display: none;
 }
 
+/* 降级提示：材质上不带彩色底块（§12「把饱和色放在实色层上，不要放在半透前景」），只用状态色文字 + 图标 */
 .reasons {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--gs-space-xxs);
+	min-width: 0;
 	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-	color: #ffd60a;
+	color: var(--gs-warning);
+	letter-spacing: normal;
+}
+
+.reasons .gs-icon {
+	width: 12px;
+	height: 12px;
+	flex: none;
 }

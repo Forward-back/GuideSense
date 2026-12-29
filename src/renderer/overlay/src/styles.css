@@ -1,12 +1,24 @@
-/* 透明全屏层：body 必须全透明，批注之外区域直接显示桌面 */
+/*
+	overlay：全屏穿透标注层。画布内的光标环/放大镜/提示气泡由 draw.ts 绘制（本次不动），
+	本文件只管 DOM chrome。窗口是 transparent + #00000000，所以 html/body 必须保持全透明——
+	raycast.css 刻意不设任何背景，就是为了这一页能沿用同一份令牌。
+	文字输入气泡走 apple.css 的材质档（与工具条同族），但它承担实时编辑，
+	所以底色比工具条更实（.88 而非 .72）：彩色文字压在未模糊的桌面上要先保证读得清。
+*/
+
+@import "@fontsource/inter/latin-400.css";
+@import "@fontsource/inter/latin-500.css";
+@import "@fontsource/inter/latin-600.css";
+@import "../../raycast.css";
+@import "../../apple.css";
+
 html,
 body,
 #root {
-	margin: 0;
-	padding: 0;
 	width: 100%;
 	height: 100%;
-	background: transparent;
+	margin: 0;
+	background: transparent; /* 关键：透明层，任何实底色都会挡住底下的屏幕 */
 	overflow: hidden;
 	user-select: none;
 }
@@ -21,9 +33,9 @@ body,
 	inset: 0;
 	width: 100%;
 	height: 100%;
-	display: block;
 }
 
+/* 工具光标提示（画布未接管 cursor 时的兜底） */
 .stage.tool-pen,
 .stage.tool-highlighter {
 	cursor: crosshair;
@@ -37,14 +49,42 @@ body,
 	cursor: text;
 }
 
+/* 文字工具的输入气泡：材质胶囊（半透底 + 顶缘受光 + 柔和投影），
+   font-size / color 由 App.tsx 内联给出以与画布字号、当前色板对齐，此处只写外观 */
 .textInput {
 	position: absolute;
 	min-width: 120px;
-	background: rgba(20, 20, 24, 0.9);
-	color: #fff;
-	border: 1px solid #007aff;
-	border-radius: 4px;
-	padding: 2px 6px;
-	font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
-	outline: none;
+	max-width: 720px;
+	padding: 6px 12px;
+	background: rgba(28, 28, 30, 0.88);
+	-webkit-backdrop-filter: var(--gs-material-blur);
+	backdrop-filter: var(--gs-material-blur);
+	border: 1px solid var(--gs-edge-mid);
+	border-top-color: var(--gs-edge-light);
+	border-bottom-color: var(--gs-edge-dark);
+	border-radius: var(--gs-radius-md);
+	box-shadow: var(--gs-shadow-float);
+	color: var(--gs-ink);
+	caret-color: var(--gs-primary);
+	line-height: 1.2;
+	letter-spacing: normal; /* §15：中文不加 tracking */
+}
+
+/* §14 三媒体查询里的两条与材质有关（本层没有位移动画，motion 那条无需降级） */
+@media (prefers-reduced-transparency: reduce) {
+	.textInput {
+		background: #1c1c1e;
+		-webkit-backdrop-filter: none;
+		backdrop-filter: none;
+	}
+}
+
+@media (prefers-contrast: more) {
+	.textInput {
+		background: #1c1c1e;
+		-webkit-backdrop-filter: none;
+		backdrop-filter: none;
+		border: 2px solid rgba(255, 255, 255, 0.85);
+		box-shadow: none;
+	}
 }

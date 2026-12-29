@@ -1,0 +1,335 @@
+/*
+	Raycast 视觉基座：设计令牌 + 跨页组件词汇。落地规范见 docs/DESIGN-UI.md。
+	所有原值逐条取自 Raycast 设计系统文档（Colors / Rounded / Spacing / Typography / Components 五节的 Precise Values），
+	不要在此文件里凭感觉调色。
+
+	三条硬规则：
+	1. 层级只靠「表面色阶 + 1px hairline」，本文件内禁用 box-shadow（DESIGN.md「Elevation & Depth」明确 Raycast 无投影）。
+	   例外：工具条已按用户指令改走 Apple 材质档（同目录 apple.css：半透明 + 投影 + 动效），
+	   该例外只作用于 .gs-bar / .gs-tip 词汇，settings 与 overlay 仍守本文件的规则。见 docs/DESIGN-UI.md §13。
+	2. 本文件不设置任何 background——overlay 需要保持全透明；页面底色由各页 styles.css 自行声明。
+	3. 各页用法：styles.css 顶部先 @import 字体三档，再 @import "../../raycast.css"（页面样式在 <app>/src/，本文件在 src/renderer/），
+	   需要材质层的页面再补 @import "../../apple.css"，最后写页面级样式。
+*/
+
+:root {
+	/* —— 表面阶梯（DESIGN.md「Surface Colors」）—— */
+	--gs-canvas: #07080a; /* 页面最底 */
+	--gs-surface: #0d0d0d; /* 容器底：段控件、输入框 */
+	--gs-surface-elevated: #101111; /* 抬一层：中性徽标 */
+	--gs-surface-card: #121212; /* 选中态芯片、keycap 渐变起点 */
+	--gs-button-fg: #18191a; /* 深色实心按钮面性（本项目暂未使用） */
+	--gs-hairline: #242728; /* 1px 边框主力 */
+	--gs-hairline-soft: rgba(255, 255, 255, 0.08); /* 弱分隔 */
+	--gs-hairline-strong: rgba(255, 255, 255, 0.16); /* 强调描边、色板描边 */
+	--gs-hover: rgba(255, 255, 255, 0.04); /* hover 色阶（规范未记 hover，属本地补齐，见 Known Gaps） */
+
+	/* —— 文字阶梯（DESIGN.md「Text Colors」）—— */
+	--gs-ink: #f4f4f6; /* 一级：标题、选中项文字 */
+	--gs-body: #cdcdcd; /* 二级：正文、控件文字 */
+	--gs-charcoal: #d3d3d4; /* 次级标题（营销页用得多，工具窗少用） */
+	--gs-mute: #9c9c9d; /* 三级：说明、次级标签 */
+	--gs-ash: #6a6b6c; /* 四级：占位符、禁用态 */
+	--gs-stone: #434345; /* 五级：最弱符号 */
+
+	/* —— 品牌与状态色（状态只允许 soft 底 + 主色文字的徽标形态）—— */
+	--gs-primary: #ffffff;
+	--gs-primary-pressed: #e8e8e8;
+	--gs-on-primary: #000000;
+	--gs-info: #57c1ff;
+	--gs-info-soft: rgba(87, 193, 255, 0.15);
+	--gs-success: #59d499;
+	--gs-success-soft: rgba(89, 212, 153, 0.15);
+	--gs-warning: #ffc533;
+	--gs-warning-soft: rgba(255, 197, 51, 0.15);
+	--gs-danger: #ff6161;
+	--gs-danger-soft: rgba(255, 97, 97, 0.15);
+
+	/* —— keycap 渐变（DESIGN.md「key-bg-start / key-bg-end」）—— */
+	--gs-key-from: #121212;
+	--gs-key-to: #0d0d0d;
+
+	/* —— 圆角刻度（DESIGN.md「Border Radius Scale」）—— */
+	--gs-radius-xs: 4px;
+	--gs-radius-sm: 6px;
+	--gs-radius-md: 8px;
+	--gs-radius-lg: 10px;
+	--gs-radius-xl: 16px;
+	--gs-radius-full: 9999px; /* 只给芯片/胶囊，不给按钮组 */
+
+	/* —— 间距刻度（DESIGN.md「Spacing System」）—— */
+	--gs-space-xxs: 2px;
+	--gs-space-xs: 4px;
+	--gs-space-sm: 8px;
+	--gs-space-md: 12px;
+	--gs-space-lg: 16px;
+	--gs-space-xl: 24px;
+	--gs-space-xxl: 32px;
+
+	/* —— 字体（Inter 只覆盖拉丁，中文回落雅黑；ss03 是 DESIGN.md 点名的 alternates）—— */
+	--gs-font-ui: "Inter", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+	--gs-font-features: "calt", "kern", "liga", "ss03";
+
+	/* —— 字号阶梯：只保留工具窗用得到的档；56/64 展示级与 22px heading-lg 刻意不采用 —— */
+	--gs-text-caption-sm: 12px;
+	--gs-text-caption-md: 13px;
+	--gs-text-body-sm: 14px;
+	--gs-text-body-md: 16px;
+	--gs-text-heading-sm: 18px;
+	--gs-text-heading-xl: 24px;
+
+	/* 让原生控件（select 弹层、滚动条、number 步进箭头）走暗色，避免开窗闪白 */
+	color-scheme: dark;
+}
+
+/* —— 基座排版 —— */
+* {
+	box-sizing: border-box;
+}
+
+body {
+	margin: 0;
+	font-family: var(--gs-font-ui);
+	font-feature-settings: var(--gs-font-features);
+	font-size: var(--gs-text-body-sm); /* body-sm 14/400/1.6 */
+	line-height: 1.6;
+	color: var(--gs-body);
+	-webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select,
+textarea {
+	font: inherit;
+	font-feature-settings: var(--gs-font-features);
+	color: inherit;
+}
+
+/* 键盘焦点：2px 纯白外描环，不发光、不用阴影 */
+:where(button, input, select, textarea, a):focus-visible {
+	outline: 2px solid var(--gs-primary);
+	outline-offset: 1px;
+}
+
+/* 图标：16px 栅格、单色 currentColor（DESIGN.md：饱和色只出现在插图里，chrome 一律单色） */
+.gs-icon {
+	display: block;
+	width: 16px;
+	height: 16px;
+	flex: none;
+}
+
+/* —— 段控件：命令面板行语言 ——
+   容器 = surface + 1px hairline + radius md；
+   选中项 = surface-card 芯片（radius sm），非渐变、非彩色；
+   hover = 色阶，不是描边变化。 */
+.gs-seg {
+	display: flex;
+	align-items: center;
+	gap: var(--gs-space-xxs);
+	padding: var(--gs-space-xxs);
+	background: var(--gs-surface);
+	border: 1px solid var(--gs-hairline);
+	border-radius: var(--gs-radius-md);
+}
+
+.gs-seg-item {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 26px;
+	height: 26px;
+	padding: 0;
+	background: transparent;
+	border: 0;
+	border-radius: var(--gs-radius-sm);
+	color: var(--gs-body);
+	cursor: pointer;
+	-webkit-app-region: no-drag;
+}
+
+/* hover：抬到极淡色阶并把文字升到 ink */
+.gs-seg-item:hover:not(:disabled) {
+	background: var(--gs-hover);
+	color: var(--gs-ink);
+}
+
+/* 选中：surface-card 芯片 + ink 文字（各页沿用既有 .active 类名） */
+.gs-seg-item.active {
+	background: var(--gs-surface-card);
+	color: var(--gs-ink);
+}
+
+.gs-seg-item:disabled {
+	color: var(--gs-stone);
+	cursor: default;
+}
+
+/* —— ghost 按钮：段控件同族的独立按钮（透明 → hover 色阶） —— */
+.gs-ghost {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 26px;
+	height: 26px;
+	padding: 0;
+	background: transparent;
+	border: 0;
+	border-radius: var(--gs-radius-sm);
+	color: var(--gs-mute);
+	cursor: pointer;
+	-webkit-app-region: no-drag;
+}
+
+.gs-ghost:hover:not(:disabled) {
+	background: var(--gs-hover);
+	color: var(--gs-ink);
+}
+
+.gs-ghost.active {
+	background: var(--gs-surface-card);
+	color: var(--gs-ink);
+}
+
+.gs-ghost:disabled {
+	color: var(--gs-stone);
+	cursor: default;
+}
+
+/* 段控件内的竖向 hairline 分隔（比 .sep 更弱，用于把同族按钮再分小簇） */
+.gs-seg-divider {
+	width: 1px;
+	height: 16px;
+	margin: 0 2px;
+	background: var(--gs-hairline);
+	flex: none;
+}
+
+/* —— 主 CTA：纯白实心 + 黑字 weight 500，每屏最多一个（DESIGN.md Do's and Don'ts）。
+   圆角取 {component.button-primary} 原值 rounded.md，不是 rounded.full；
+   当前三页都是即时落盘、没有「保存」动作，故此类先建后补，见 docs/DESIGN-UI.md。 —— */
+.gs-cta {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-height: 36px;
+	padding: 8px 16px;
+	background: var(--gs-primary);
+	border: 0;
+	border-radius: var(--gs-radius-md);
+	color: var(--gs-on-primary);
+	font-size: var(--gs-text-body-sm);
+	font-weight: 500;
+	cursor: pointer;
+	-webkit-app-region: no-drag;
+}
+
+.gs-cta:hover:not(:disabled) {
+	background: var(--gs-primary-pressed);
+}
+
+.gs-cta:disabled {
+	background: var(--gs-surface-elevated);
+	color: var(--gs-ash);
+	cursor: default;
+}
+
+/* —— keycap：快捷键键帽（DESIGN.md {component.keycap}）。
+   内容是拉丁/符号，故这里保留 DESIGN.md 的 caption tracking；中文标签一律不加 tracking。 —— */
+.gs-keycap {
+	display: inline-flex;
+	align-items: center;
+	height: 20px;
+	padding: 0 6px;
+	background: linear-gradient(180deg, var(--gs-key-from), var(--gs-key-to));
+	border: 1px solid var(--gs-hairline);
+	border-radius: var(--gs-radius-xs);
+	color: var(--gs-body);
+	font-size: var(--gs-text-caption-md);
+	letter-spacing: 0.1px;
+	white-space: nowrap;
+}
+
+/* —— 徽标：状态色只走 soft 底 + 主色文字；红色斜纹带是 hero 专属，工具窗禁用 —— */
+.gs-badge {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--gs-space-xs);
+	padding: 2px 6px;
+	border-radius: var(--gs-radius-xs);
+	font-size: var(--gs-text-caption-sm);
+	line-height: 1.5;
+	white-space: nowrap;
+}
+
+.gs-badge-neutral {
+	background: var(--gs-surface-elevated);
+	color: rgba(255, 255, 255, 0.72); /* on-dark-mute，{component.badge-pro} */
+}
+
+.gs-badge-info {
+	background: var(--gs-info-soft);
+	color: var(--gs-info);
+}
+
+.gs-badge-success {
+	background: var(--gs-success-soft);
+	color: var(--gs-success);
+}
+
+.gs-badge-warning {
+	padding: 2px 8px;
+	background: var(--gs-warning-soft);
+	color: var(--gs-warning);
+}
+
+.gs-badge-danger {
+	padding: 2px 8px;
+	background: var(--gs-danger-soft);
+	color: var(--gs-danger);
+}
+
+/* —— 输入框（DESIGN.md {component.text-input} 的 surface 档）——
+   偏差说明：规范内 focused 只把边框换成 hairline-strong；本项目按无障碍要求改为 2px 纯白外描环（见上文 :focus-visible）。 */
+.gs-input {
+	background: var(--gs-surface);
+	border: 1px solid var(--gs-hairline);
+	border-radius: var(--gs-radius-md);
+	color: var(--gs-ink);
+}
+
+/* —— 提示气泡：overlay 的画布内提示是 draw.ts 绘制的，DOM 侧后续加浮层时用这套参数
+   （rounded.sm–md、hairline、色阶底，文字 caption-sm 12）。当前无宿主，留给后续页面。 —— */
+.gs-tip {
+	position: absolute;
+	padding: var(--gs-space-xs) var(--gs-space-sm);
+	background: var(--gs-surface);
+	border: 1px solid var(--gs-hairline);
+	border-radius: var(--gs-radius-sm);
+	color: var(--gs-body);
+	font-size: var(--gs-text-caption-sm);
+	line-height: 1.5;
+	max-width: 260px;
+	-webkit-app-region: no-drag;
+}
+
+/* 文字层级工具类 */
+.gs-ink {
+	color: var(--gs-ink);
+}
+
+.gs-mute {
+	color: var(--gs-mute);
+}
+
+.gs-ash {
+	color: var(--gs-ash);
+}
+
+/* hairline 分隔线：设置页用它分组，而不是堆卡片 */
+.gs-hairline {
+	height: 1px;
+	background: var(--gs-hairline);
+	border: 0;
+}

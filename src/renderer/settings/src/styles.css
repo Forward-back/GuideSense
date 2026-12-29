@@ -1,88 +1,272 @@
-:root {
-	font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
-	--fg: #1d1d1f;
-	--muted: #6e6e73;
-	--line: #e5e5ea;
-	--accent: #0a84ff;
-	--err: #d70015;
-}
+/*
+	设置页（有原生标题栏的普通窗口，760×600；见 docs/DESIGN-UI.md「窗口外壳」说明）。
+	Raycast 语言：暗色表面阶梯 + hairline 分组（不堆卡片）、输入框 surface 底 + 白 focus 环、
+	文字三级 ink/body/mute。全页禁用 box-shadow。
+	本轮（Apple 材质重构）只借它的两条纪律：§16 的分组/网格节奏与 §1 的按压反馈，
+	不引入半透明材质——设置窗是不透明的常规窗口，套材质只会降低表单可读性。
+*/
 
-* {
-	box-sizing: border-box;
+@import "@fontsource/inter/latin-400.css";
+@import "@fontsource/inter/latin-500.css";
+@import "@fontsource/inter/latin-600.css";
+@import "../../raycast.css";
+
+html,
+body {
+	background: var(--gs-canvas);
 }
 
 body {
-	margin: 0;
-	color: var(--fg);
-	background: #fff;
+	/* 表单密度：body-sm 14 为基准，行距收到 1.4（工具窗不做长文排版） */
+	font-size: var(--gs-text-body-sm);
+	line-height: 1.4;
 }
 
 .page {
-	max-width: 680px;
+	max-width: 720px;
 	margin: 0 auto;
-	padding: 20px 24px 40px;
+	padding: var(--gs-space-xl) var(--gs-space-xl) var(--gs-space-xxl);
 }
 
+/* —— 分组：hairline 分隔，不做卡片堆叠（DESIGN.md「Elevation & Depth」：层级来自色阶，不来自阴影） —— */
 section {
-	margin-bottom: 22px;
+	padding: var(--gs-space-lg) 0;
+	border-bottom: 1px solid var(--gs-hairline);
 }
 
+section:first-of-type {
+	padding-top: 0;
+}
+
+section:last-of-type {
+	border-bottom: 0;
+}
+
+/* 组标题：一级文字（ink）。§15「层级靠 weight + size + leading 一组值建立」：
+   这里加存在感用 600 字重而不是放大字号（放大要多吃一行高度，表单密度不划算）。 */
 h2 {
-	font-size: 15px;
-	margin: 14px 0 8px;
-	border-bottom: 1px solid var(--line);
-	padding-bottom: 6px;
+	margin: 0 0 var(--gs-space-md); /* 12px：标题到首个字段的距离 */
+	font-size: var(--gs-text-body-md);
+	font-weight: 600;
+	line-height: 1.4;
+	color: var(--gs-ink);
+	letter-spacing: normal;
 }
 
 .row {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
-	gap: 16px;
-	padding: 6px 0;
+	gap: var(--gs-space-lg);
+	padding: var(--gs-space-sm) 0; /* 卡内 8–16px，避免规范反对的 32px+ 行距 */
 }
 
+/* 字段名：二级文字（body） */
 .label {
-	font-size: 13px;
+	display: flex;
+	flex-direction: column;
+	gap: var(--gs-space-xxs);
+	font-size: var(--gs-text-body-sm);
+	color: var(--gs-body);
+	min-width: 0;
 }
 
+/* 原始键名 / 取值提示：三级文字（mute），中文不加 tracking */
 .label .raw {
-	color: var(--muted);
-	font-size: 11px;
-	display: block;
+	font-size: var(--gs-text-caption-sm);
+	color: var(--gs-mute);
+	word-break: break-all;
 }
 
+/* sanitize 回传的钳制说明：状态色只走文字，不做彩色底块 */
+.label .raw.issue {
+	color: var(--gs-danger);
+}
+
+/* —— 输入控件：surface 底 + hairline 边框 + rounded.md；focus 由 raycast.css 给 2px 纯白外描环 —— */
 input[type="number"],
 input[type="text"],
 select {
-	width: 180px;
-	padding: 4px 8px;
-	border: 1px solid var(--line);
-	border-radius: 6px;
-	font-size: 13px;
+	background: var(--gs-surface);
+	border: 1px solid var(--gs-hairline);
+	border-radius: var(--gs-radius-md);
+	color: var(--gs-ink);
+	font-size: var(--gs-text-caption-md);
+	height: 32px;
+	padding: 0 var(--gs-space-sm);
+	transition: border-color 120ms ease;
 }
 
+input[type="number"] {
+	width: 104px;
+}
+
+input[type="text"],
+select {
+	width: 220px;
+}
+
+input[type="number"]:hover:not(:disabled),
+input[type="text"]:hover:not(:disabled),
+select:hover:not(:disabled) {
+	border-color: var(--gs-hairline-strong);
+}
+
+/* 数字框只留键盘输入，去掉 Chromium 自带的上下箭头（与 Raycast 的平整输入面一致） */
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+	-webkit-appearance: none;
+	margin: 0;
+}
+
+/* 下拉：自绘 16px 单色 chevron（data: 图受 CSP img-src 'self' data: 允许） */
+select {
+	appearance: none;
+	padding-right: 30px;
+	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m4.5 6.5 3.5 3.5 3.5-3.5' fill='none' stroke='%239c9c9d' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+	background-repeat: no-repeat;
+	background-position: right 8px center;
+	background-size: 16px 16px;
+	cursor: pointer;
+}
+
+option {
+	background: var(--gs-surface);
+	color: var(--gs-ink);
+}
+
+/* —— 开关：ghost 轨道 + 白色滑块。选中态不给纯白实心面——纯白在 Raycast 里是主 CTA 专用，一屏只允许一个 —— */
+input[type="checkbox"] {
+	appearance: none;
+	position: relative;
+	flex: none;
+	width: 34px;
+	height: 20px;
+	background: var(--gs-surface);
+	border: 1px solid var(--gs-hairline);
+	border-radius: var(--gs-radius-full);
+	cursor: pointer;
+	transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+input[type="checkbox"]:hover {
+	border-color: var(--gs-hairline-strong);
+}
+
+input[type="checkbox"]::after {
+	content: "";
+	position: absolute;
+	top: 3px;
+	left: 3px;
+	width: 12px;
+	height: 12px;
+	border-radius: var(--gs-radius-full);
+	background: var(--gs-ash);
+	transition: transform 120ms ease, background-color 120ms ease;
+}
+
+input[type="checkbox"]:checked {
+	background: var(--gs-surface-card);
+	border-color: var(--gs-hairline-strong);
+}
+
+input[type="checkbox"]:checked::after {
+	transform: translateX(14px);
+	background: var(--gs-primary);
+}
+
+/* 取色器：只保留色块本身，外面套 hairline */
 input[type="color"] {
-	width: 48px;
+	width: 40px;
 	height: 28px;
-	border: none;
-	background: none;
 	padding: 0;
+	background: var(--gs-surface);
+	border: 1px solid var(--gs-hairline);
+	border-radius: var(--gs-radius-sm);
+	cursor: pointer;
 }
 
-.issue {
-	color: var(--err);
-	font-size: 11px;
-	flex: 1;
-	text-align: right;
+input[type="color"]::-webkit-color-swatch-wrapper {
+	padding: 3px;
 }
 
+input[type="color"]::-webkit-color-swatch {
+	border: 0;
+	border-radius: var(--gs-radius-xs);
+}
+
+/* —— 嵌套字段（magnifier.sizeLogicalPx / fx.ringParams）：原本写在 JSX 里的内联样式搬到此处 —— */
+.subgrid {
+	display: flex;
+	align-items: flex-end;
+	gap: var(--gs-space-sm);
+}
+
+.subfield {
+	display: flex;
+	flex-direction: column;
+	gap: var(--gs-space-xs);
+	font-size: var(--gs-text-caption-sm); /* 11px 不在字号阶梯上，收到 caption-sm 12 */
+	color: var(--gs-mute);
+}
+
+.subfield input[type="number"] {
+	width: 76px;
+}
+
+/* —— 顶部提示条：warning soft（15% 底 + 主色文字），红色斜纹带是 hero 专属，此处禁用 —— */
 .banner {
-	background: #fff3e0;
-	border: 1px solid #ffb74d;
-	color: #7a4b00;
-	font-size: 12px;
-	padding: 8px 10px;
-	border-radius: 6px;
-	margin-bottom: 12px;
+	margin-bottom: var(--gs-space-lg);
+	padding: var(--gs-space-sm) var(--gs-space-md);
+	background: var(--gs-warning-soft);
+	border: 1px solid var(--gs-hairline);
+	border-radius: var(--gs-radius-sm);
+	color: var(--gs-warning);
+	font-size: var(--gs-text-caption-md);
+	line-height: 1.4;
+}
+
+/* —— §1 Response：反馈挂在按下而不是松开。只动 transform（合成器属性，§11），
+   时长 100ms 量级——表单里 200ms 以上的按压会读成「卡」—— */
+button,
+input[type="checkbox"] {
+	transition: transform 100ms ease-out, background-color 120ms ease, border-color 120ms ease;
+}
+
+button:active:not(:disabled),
+input[type="checkbox"]:active:not(:disabled) {
+	transform: scale(0.97);
+}
+
+/* §14：降低动效时保留颜色反馈，去掉缩放与位移 */
+@media (prefers-reduced-motion: reduce) {
+	button,
+	input[type="checkbox"],
+	input[type="checkbox"]::after {
+		transition: background-color 120ms ease, border-color 120ms ease;
+	}
+
+	button:active:not(:disabled),
+	input[type="checkbox"]:active:not(:disabled) {
+		transform: none;
+	}
+}
+
+/* —— 暗色滚动条：层级用 surface / hairline，不给窗口加阴影 —— */
+::-webkit-scrollbar {
+	width: 10px;
+}
+
+::-webkit-scrollbar-track {
+	background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+	background: var(--gs-surface-card);
+	border: 2px solid var(--gs-canvas);
+	border-radius: var(--gs-radius-full);
+}
+
+::-webkit-scrollbar-thumb:hover {
+	background: var(--gs-hairline);
 }
