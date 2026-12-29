@@ -43,6 +43,10 @@ function bootstrap(): void {
 	appState.store = new SettingsStore(dir, loaded, onSettingsChanged);
 
 	const preloadPath = require.resolve("@guidesense/preload");
+	// IPC 注册必须先于建窗：renderer 一加载就 invoke("state.get")，晚注册即
+	// "No handler registered for 'state.get'"（2026-12-29 dev 日志实测竞态）。
+	appState.history = new AnnotationHistory(onAnnotationsChanged);
+	unregisterIpc = registerIpc(buildIpcDeps());
 	appState.windows = new WindowsManager({
 		preloadPath,
 		targets: env.renderers,
@@ -51,8 +55,6 @@ function bootstrap(): void {
 	appState.windows.create();
 	appState.windows.applySettings(appState.store.get());
 
-	appState.history = new AnnotationHistory(onAnnotationsChanged);
-	unregisterIpc = registerIpc(buildIpcDeps());
 	appState.windows.setToolbarVisible(appState.store.get().enabled && appState.toolbarUserVisible);
 
 	if (env.sidecarExe && existsSync(env.sidecarExe)) {
