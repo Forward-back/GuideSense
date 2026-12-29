@@ -450,11 +450,11 @@
 
 ### 提交与推送
 
-- 本轮收口改动（7 文件：pipe.rs/server.rs/lib.rs/pipe_ipc.rs/client.ts/sidecar.test.ts/dev.mjs + 文档）提交于 `m1/skeleton`。
-- push 结果：见下一节/提交后回写。
+- 本轮收口改动提交为 `661b5b0 feat(m1): overlapped 单 IO 线程泵与控制面 ack 修复（M1 收口）`（12 文件 +675/−144：pipe.rs / server.rs / lib.rs / pipe_ipc.rs / client.ts / sidecar.test.ts / dev.mjs + README / ARCHITECTURE / PROGRESS / tests/README / .gitignore），落在 `m1/skeleton`。
+- push：走全局代理 `127.0.0.1:7890` 失败（`Failed to connect to github.com port 443 via 127.0.0.1`，代理进程未启动）；`git -c http.proxy= -c https.proxy= push origin m1/skeleton` 直推成功 `22880c1..661b5b0`。**代理不可用时的绕行法**：临时去代理直连；代理恢复后仍走默认配置，不改全局设置。
+- 本回填段落随后并入 `m1/skeleton` 下一笔 docs 提交。
 
 ### 下一步
 
-1. `git push origin m1/skeleton`（本轮对齐第 3 项：agent 执行；若再遇代理故障记录现象）。
-2. P1 启动：spike 代码迁入 `native/`（ADR-0007 决策 4 映射表）；M1.5 WGC/DXGI 抓帧进 `capture` 能力位。
-3. owner：§7 人工目视验收；网络窗口期安装 MSVC 后删 `rust-toolchain.toml` 复测。
+1. P1 启动：spike 代码迁入 `native/`（ADR-0007 决策 4 映射表）；M1.5 WGC/DXGI 抓帧进 `capture` 能力位。
+2. owner：§7 人工目视验收；网络窗口期安装 MSVC 后删 `rust-toolchain.toml` 复测。
