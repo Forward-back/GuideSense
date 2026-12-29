@@ -39,6 +39,18 @@ windows = { version = "0.101.0", features = [
     "Win32_Storage_FileSystem",
     "Win32_Security",
     "Win32_Security_Authorization",
+    # —— P1 spike 迁移 / M1.5 WGC 捕获与舞台所需（ADR-0007 决策 4；对齐 spikes/stage0/Cargo.toml 实测集）——
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D_Fxc",
+    "Graphics_Capture",
+    "Graphics_DirectX",
+    "Graphics_DirectX_Direct3D11",
+    "Foundation",
+    "Win32_UI_Accessibility",
 ] }
 # 内部 crate 依赖统一从 workspace 继承
 gs-protocol = { path = "crates/gs-protocol" }

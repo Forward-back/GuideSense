@@ -1,10 +1,13 @@
-//! gs-win —— M1 的 Windows 侧纯逻辑与窄封装（无捕获、无跟踪）。
+//! gs-win —— Windows 侧纯逻辑与窄封装（P1 起含捕获/舞台/透镜/跟踪内核）。
 //!
-//! 依据 docs/ARCHITECTURE.md §5.2/§8.2/§8.3 与 docs/M1-bootstrap.md §6：
+//! 依据 docs/ARCHITECTURE.md §5.2/§8.2/§8.3、docs/M1-bootstrap.md §6 与
+//! docs/decisions/ADR-0007-m1-boundary-alignment.md 决策 4（spike 迁移映射）：
 //! - [spring] / [state] / [view]：S-6 spike（zoommath.rs）迁移的纯数学与状态机，可单测、无 Win32 依赖；
 //! - [dpi]：物理↔逻辑像素换算（§5.3 物理像素权威）与 DPI 感知设置；
 //! - [pipe]：S-7 spike（ipc.rs）迁移的命名管道传输（GSIP 握手 + 字节双工 + 当前用户 ACL）；
-//! - [magnifier] / [overlay]：M1 只保留最小 FFI 探测，能力不可用时返回类型化 Unsupported（§6 决策注释）。
+//! - [capture] / [stage]：M1.5 迁移（util/capture/wincap.rs）的 WGC 捕获管线与 D3D11 舞台呈现；
+//! - [lens] / [track]：P1 迁移（lens.rs / track.rs）的 WC_MAGNIFIER 透镜与模板匹配跟踪内核；
+//! - [magnifier] / [overlay]：M1 保留的最小 FFI 探测与窗口层占位（§6 决策注释）。
 //!
 //! 约定：edition 2021；`unsafe` 仅限 Win32 调用点且逐个注释不变量；host 为
 //! x86_64-pc-windows-gnu（无 MSVC Build Tools，勿传 --target）。
@@ -13,12 +16,16 @@
 #![warn(unsafe_op_in_unsafe_fn)]
 #![allow(clippy::unnecessary_cast)]
 
+pub mod capture;
 pub mod dpi;
+pub mod lens;
 pub mod magnifier;
 pub mod overlay;
 pub mod pipe;
 pub mod spring;
+pub mod stage;
 pub mod state;
+pub mod track;
 pub mod view;
 
 pub use dpi::{
