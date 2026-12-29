@@ -49,14 +49,26 @@ function shutdown(code = 0) {
 process.on("SIGINT", () => shutdown(130));
 process.on("SIGTERM", () => shutdown(143));
 
-const pnpm = process.env.GS_PNPM ?? "pnpm";
+// pnpm 解析链：GS_PNPM 显式指定 > PATH 上的 pnpm > corepack 代理（`corepack pnpm …`）。
+// 本机常态只有 corepack 而无 pnpm shim（spawn shell:false 不解析 .cmd，找不到就是
+// status=null），此前 `pnpm gen:protocol` 直接崩在这里。
+let pnpm = process.env.GS_PNPM ?? "pnpm";
+let pnpmPrefix = [];
+if (!process.env.GS_PNPM) {
+  const probe = spawnSync("pnpm", ["-v"], { stdio: "ignore", shell: false });
+  if (probe.error || probe.status !== 0) {
+    pnpm = "corepack";
+    pnpmPrefix = ["pnpm"];
+  }
+}
+const pa = (a) => [...pnpmPrefix, ...a];
 const cargo = process.env.GS_CARGO ?? "cargo";
 const electronBin = join(repoRoot, "node_modules", "electron", "dist", "electron.exe");
 
 if (!skipBuild) {
   run(cargo, ["build", "--manifest-path", join("native", "Cargo.toml"), "-p", "gs-sidecar"]);
-  run(pnpm, ["gen:protocol"]);
-  run(pnpm, ["exec", "tsc", "-b"]);
+  run(pnpm, pa(["gen:protocol"]));
+  run(pnpm, pa(["exec", "tsc", "-b"]));
 }
 
 if (!existsSync(electronBin)) {
@@ -75,7 +87,7 @@ const token = randomBytes(16).toString("hex");
 const pipeName = `guidesense-${process.pid}-${token.slice(0, 8)}`;
 
 for (const [name, port] of Object.entries(RENDERERS)) {
-  start(`vite:${name}`, pnpm, ["--filter", `@guidesense/renderer-${name}`, "exec", "vite", "--port", String(port), "--strictPort"], { GS_RENDERER: name });
+  start(`vite:${name}`, pnpm, pa(["--filter", `@guidesense/renderer-${name}`, "exec", "vite", "--port", String(port), "--strictPort"]), { GS_RENDERER: name });
 }
 
 const env = {
