@@ -425,11 +425,13 @@ impl Server {
                     send_outbound(tx, &d, FLAG_REPLY, f.seq)?;
                 }
                 SidecarInbound::MagnifierSet(msg) if !msg.enabled => {
-                    stage.set_enabled(false);
+                    // WP3b 接线修正（M1 遗留耦合）：magnifier off 曾顺带销毁舞台——
+                    // 但放大镜是独立开关，关闭它不应杀掉镜像舞台（zoom.enabled.set=false
+                    // 与 master off 才是舞台生命周期边界，见上两臂）。
                     let d = SidecarOutbound::Degrade(Degrade {
                         feature: gs_protocol::messages::CapabilityId::Capture,
                         reason: ErrorCode::CapabilityUnavailable,
-                        detail: "M1 未实装 magnifier.set（off 已顺带停舞台）".into(),
+                        detail: "M1 未实装 magnifier.set（舞台不受本消息影响）".into(),
                         suggestion: "等待 M2+ 迁移捕获/标注原语".into(),
                     });
                     send_outbound(tx, &d, FLAG_REPLY, f.seq)?;

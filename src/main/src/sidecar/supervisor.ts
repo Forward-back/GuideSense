@@ -80,13 +80,18 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 					GS_IPC_PIPE: this.pipePath,
 					GS_IPC_TOKEN: tokenU64.toString(10),
 				},
-				stdio: "ignore",
+				stdio: ["ignore", "ignore", "pipe"],
 				windowsHide: true,
 			});
 		} catch (err) {
 			this.setStatus("offline", `spawn failed: ${err instanceof Error ? err.message : String(err)}`);
 			return;
 		}
+		// sidecar stderr 转发主进程控制台（诊断关键：舞台会话/探测降级只出现在这里）
+		this.child.stderr?.setEncoding("utf8");
+		this.child.stderr?.on("data", (chunk: string) => {
+			for (const line of chunk.split(/\r?\n/)) if (line.trim()) console.log(`[sidecar] ${line}`);
+		});
 		this.child.on("error", (err: Error) => {
 			// ENOENT（exe 缺失）等：不重连——exe 不会自己出现，直接停在 offline 并给出原因
 			this.setStatus("offline", `spawn error: ${err.message}`);

@@ -28,6 +28,9 @@ const baseWebPreferences = (preload: string): Electron.WebPreferences => ({
 	preload,
 	contextIsolation: true,
 	nodeIntegration: false,
+	// 沙箱化 preload 只能 require('electron')，本包 out/index.js 需 require('./channels.js')，
+	// 故关沙箱（contextIsolation + nodeIntegration:false 保留；未来若上商店再改为打包单文件 preload）。
+	sandbox: false,
 });
 
 /** overlay：铺满指定显示器；透明+穿透；默认不吃焦点（文本交互态由 setInteractive 翻转）。 */

@@ -66,7 +66,13 @@ function bootstrap(): void {
 				(appState.store?.get() ?? SETTING_DEFAULTS) as unknown as Record<string, unknown>,
 			buildWindows: () => appState.windows?.getRegisteredWindows() ?? [],
 		});
-		appState.sidecar.on("status", (snap) => appState.windows?.broadcast(IPC_CHANNELS.sidecarStatusChanged, snap));
+		appState.sidecar.on("status", (snap) => {
+			appState.windows?.broadcast(IPC_CHANNELS.sidecarStatusChanged, snap);
+			// 上线（首连或重连）即回放一次当前设置：否则 sidecar 保持默认态，
+			// 持久化的 mirror/magnifier 开关联在用户下次改设置前根本不会下发——
+			// 表现为工具条按钮“没反应”（stage 不出现）。push 幂等，重连安全。
+			if (snap.status === "online") onSettingsChanged(appState.store?.get() ?? SETTING_DEFAULTS);
+		});
 		appState.sidecar.on("degrade", () => emitState());
 		appState.sidecar.start();
 	} else {

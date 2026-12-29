@@ -25,7 +25,10 @@ pub enum MagnifierOutcome {
 }
 
 // FARPROC 在 windows 0.101 即 Option<unsafe extern "system" fn() -> isize>；
-// Mag_Initialize/Mag_Uninitialize 真实返回 BOOL(isize)，M2 使用时 transmute 成精确签名。
+// MagInitialize/MagUninitialize 真实返回 BOOL(isize)，M2 使用时 transmute 成精确签名。
+// 导出名注意：Magnification.dll（10.0.26100 实测导出表）用无下划线拼写
+// MagInitialize/MagUninitialize，不是文档口语里常见的 Mag_Initialize——写错会静默
+// 得到 Unsupported（magnifier 能力位假阴性），勿再改回。
 type FnMagBool = unsafe extern "system" fn() -> isize;
 
 fn wide(s: &str) -> Vec<u16> {
@@ -45,21 +48,21 @@ pub fn probe() -> MagnifierOutcome {
         else {
             return MagnifierOutcome::Unsupported("Magnification.dll 不可加载".into());
         };
-        let init = GetProcAddress(hmod, PCSTR(b"Mag_Initialize\0".as_ptr()));
-        let uninit = GetProcAddress(hmod, PCSTR(b"Mag_Uninitialize\0".as_ptr()));
+        let init = GetProcAddress(hmod, PCSTR(b"MagInitialize\0".as_ptr()));
+        let uninit = GetProcAddress(hmod, PCSTR(b"MagUninitialize\0".as_ptr()));
         let _ = FreeLibrary(hmod);
         // FARPROC == Option<unsafe extern "system" fn() -> isize> == Option<FnMagBool>，
         // 下面赋值即类型锚点（形状变化会在此处编译失败，M2 直链接线受控）。
         let entry: Option<FnMagBool> = init;
         let _ = uninit;
         if entry.is_none() || uninit.is_none() {
-            return MagnifierOutcome::Unsupported("Mag_Initialize/Mag_Uninitialize 缺失".into());
+            return MagnifierOutcome::Unsupported("MagInitialize/MagUninitialize 缺失".into());
         }
         MagnifierOutcome::Available
     }
 }
 
-/// 探测 Magnification 是否可用（不执行 Mag_Initialize）。
+/// 探测 Magnification 是否可用（不执行 MagInitialize）。
 pub fn initialize_supported() -> bool {
     probe() == MagnifierOutcome::Available
 }
@@ -85,5 +88,24 @@ mod tests {
             set_zoom_factor(2.0),
             MagnifierOutcome::Unsupported(_)
         ));
+    }
+
+    /// 导出名回归防护：Magnification.dll 真实导出表为无下划线拼写（10.0.26100 实测），
+    /// 若误写成 Mag_Initialize 前缀，GetProcAddress 返回 None → magnifier 能力位静默假阴性。
+    #[test]
+    fn probe_finds_real_export_names() {
+        let dll = wide("Magnification.dll");
+        let Ok(hmod) =
+            (unsafe { LoadLibraryExW(PCWSTR(dll.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32) })
+        else {
+            // 系统组件缺失（极端精简环境）：只保探测语义不 panic，跳过断言。
+            return;
+        };
+        unsafe {
+            assert!(GetProcAddress(hmod, PCSTR(b"MagInitialize\0".as_ptr())).is_some());
+            assert!(GetProcAddress(hmod, PCSTR(b"MagUninitialize\0".as_ptr())).is_some());
+            let _ = FreeLibrary(hmod);
+        }
+        assert_eq!(probe(), MagnifierOutcome::Available);
     }
 }

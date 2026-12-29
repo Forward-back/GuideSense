@@ -6,5 +6,7 @@ export default defineConfig({
 	plugins: [react(), cspMeta()],
 	base: "./",
 	server: { port: 5175, strictPort: true },
+	// workspace 包产物是 CJS；dev 下必须预打包成 ESM，否则具名 import 直接 SyntaxError（黑屏根因之一）。
+	optimizeDeps: { include: ["@guidesense/shared"] },
 	build: { outDir: "dist", emptyOutDir: true },
 });
