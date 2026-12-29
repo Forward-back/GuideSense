@@ -367,3 +367,43 @@
 2. 手工 `pnpm dev` 验证端到端最小环并留证据（要等第 1 条，否则只会复现 ack 卡死）。
 3. ~~提交骨架~~ **已完成（2026-12-28 22:19）**：`m1/skeleton` 上两个提交 —— `6dcc232 feat(m1): 落地控制面与 sidecar 工程骨架`、`ce808c8 docs(m1): 同步骨架落地状态与管道 I/O 实测结论`；`git push -u origin m1/skeleton` 成功（新建远端分支）。顺带收口分支状态：`git push origin cb26967:refs/heads/main` 把 `origin/main` 从 `f02e637` 快进到合并提交 `cb26967`（`git merge-base --is-ancestor` 先确认），并按 ADR-0006 决策 5 删除已并回的 `spike/stage0`（本地此前已删，远端 `git push origin --delete spike/stage0` 现已删）。`git ls-remote --heads origin` = `main` `cb26967` / `m1/skeleton` `ce808c8`。
 4. owner 侧遗留：M2 开工前完成 `spikes/stage0/RESULTS.md` §7 的人工验收；MSVC Build Tools 装好后删 `rust-toolchain.toml` 并复测（bootstrap §8）。
+
+## 2026-12-29 开工对齐（第三轮问答卡）与优先级 TODO
+
+### 问答卡结论（owner 逐项选定）
+
+1. **直接开工**：本轮对齐写入文档后，同一会话内实现 overlapped 单 IO 线程泵（M1 收口第 1 项），不等下一次。
+2. **分支**：不另开短期分支，M1 收口在 `m1/skeleton` 上继续（HEAD `22880c1`，工作树干净）。
+3. **push 分工修订**：改为 **agent 提交并 push**（含 `git push origin m1/skeleton`）；仍禁止强推/`--delete`/`reset --hard`/`clean`。ADR-0007 决策 5 中「不执行 git push」的自我约束随之作废（见该 ADR 修订记录）。
+4. **MSVC**：本轮复测微软 CDN 速度，达标即报告 owner 执行安装（系统级 UAC 仍在 owner 侧）；不达标继续 GNU，不阻塞 M1 收口。
+5. **人工目视验收**：`spikes/stage0/RESULTS.md` §7（居中放大镜观感、真中文 IME、外部窗口捕获）确认**未做**，继续列为 M2 开工前置待办（owner 项）。
+
+### 环境事实修正
+
+- 本会话 `workspace-write` 沙箱下 `pwsh` 的 ACL 授权仍失败（`sandbox-local: windows-acl ... SetNamedSecurityInfoW failed (Win32 5): grantWrite(E:\Self_Projects\GuideSense)`，`cua_run_code` 同症状）；切 `danger-full-access` 后 `git`/`cargo`/`pnpm` 可用。ADR-0007 决策 5 的「pwsh 已可用」仅在 danger-full-access 策略下成立。
+
+### 开发优先级 TODO（本轮对齐后生效）
+
+- **P0 · M1 收口（阻塞一切后续）**
+  1. `native/crates/gs-win/src/pipe.rs`：`CreateNamedPipeW`/`CreateFileW` 加 `FILE_FLAG_OVERLAPPED`；`PipeConn` 改持 `HANDLE` + 每操作独立 `OVERLAPPED`/event。
+  2. `native/crates/gs-sidecar/src/server.rs`：`serve_conn` 改单 IO 线程泵（`issue_read`/`finish_io`/`wait_any`），心跳与 driver 帧经 mpsc 进泵，禁止其它线程直写管道句柄（`docs/ARCHITECTURE.md` §9.2.0）。
+  3. 解除 `#[ignore]` 转绿：`gs-win` `pipe::tests::concurrent_read_write_same_pipe`、`gs-sidecar` `tests/pipe_ipc.rs` `pipe_full_lifecycle`；后者补「≥2 个 `seq>0` 且无 `reply_to` 的 health 帧」「shutdown ack」「线程回收」断言。
+  4. `GS_RUN_INTEGRATION=1 pnpm test` 全绿；提交并 push `m1/skeleton`。
+  5. 手工 `pnpm dev` 端到端最小环留证据；runtime 观察项：`file://` + `crossorigin` 是否被 CSP 放行、透明覆盖层观感、托盘占位图标。
+- **P1 · M2 前置/并行**：spike 代码迁移改造进 `native/`（ADR-0007 决策 4 映射表）；MSVC 安装 + 最小链接 smoke + 删 `rust-toolchain.toml`；owner 完成 §7 人工验收；补测环境准备（≥26100.8038 真机、双屏、会议软件）。
+- **P2 · M2**：放大镜 / 光标特效 / 舞台状态机 + 会话懒建 + Plan B + 降级提示（退出条件 PRD A2–A4、A11；首帧 ≤150ms 实测数据）。
+- **P3 · M3**：标注与跟踪（`annotation.render.sync` 绘制权切换、前台归属门控 ARCHITECTURE 7.3、崩溃 `PINNED_SCREEN`、舞台窗口样式目视定案）。
+- **P4 · M4**：多屏 DPI、设置持久化（全量快照）、NSIS per-user + 便携版、Electron/`windows` 升级重测。
+- **P5 · M5**：性能基线 + 手工清单留痕。
+
+### 注意要点（写入即约束）
+
+- 标注对象模型真相源只在 `src/main/`；>1.0x 绘制权归 sidecar 舞台合成线程（同设备、同视图变换、同 `Present` 硬要求）。
+- 协议改动必须过 `pnpm check:protocol`（Rust 定义 + ts-rs 生成，禁手写第二份偏移表/常量）。
+- `config.update` 全量快照 + 事件单调 `seq`：新增通道不得破此语义。
+- 可见性策略：覆盖层/放大镜默认可被捕获；工具条/设置默认 `WDA_EXCLUDEFROMCAPTURE`。
+- GNU 工具链期间避免引入依赖 MSVC/C++ 构建脚本的 crate。
+
+### 下一步
+
+按 P0 顺序开工：overlapped 改造 → 解除 ignore 跑绿 → 活体集成全绿 → 提交 push → `pnpm dev` 留证据；MSVC CDN 复测结果与本轮收口结论回写本节。

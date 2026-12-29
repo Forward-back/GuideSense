@@ -58,7 +58,7 @@ Accepted（2026-12-28）
 
 - 会话文件沙箱已切到 `danger-full-access` 且审批关闭；实测 `pwsh` 可用：`git status` 正常、`cargo 1.100.1`、`node v24.14.1`、`pnpm` **未安装**（已确认事实，不再列为猜测）。
 - 因此 `docs/M1-bootstrap.md` 的 §1–§9 由 agent 自己执行，包括 `git commit`、`git merge --no-ff spike/stage0`、`git branch -d`、`corepack enable` 安装 pnpm、`pnpm install`、`cargo build/test`、起 Electron 观察。
-- 自我约束（对 owner 的承诺）：写入范围只限仓库 `E:\Self_Projects\GuideSense` 与既有工具链目录 `D:\DevTools\`；**不执行** `git push`、`git push --delete`、`git reset --hard`、`clean -fd`、任何仓库外删除；影响远端或系统级安装的动作先说明再单独征得同意。
+- 自我约束（对 owner 的承诺，2026-12-29 修订）：写入范围只限仓库 `E:\Self_Projects\GuideSense` 与既有工具链目录 `D:\DevTools\`；**agent 可提交并 push**（普通快推，取代原文「不执行 git push」，经 owner 问答卡确认）；仍**不执行**强推、`git push --delete`、`git reset --hard`、`clean -fd`、任何仓库外删除；系统级安装（MSVC Build Tools）动作先说明再单独征得同意。
 - MSVC Build Tools 安装属系统级安装（`Start-Process vs_buildtools.exe`），仍需 owner 明确点头，不在"一条龙"默认授权内。
 
 ### 6. 设置持久化：控制面单写 + 全量快照下发
@@ -124,3 +124,9 @@ Accepted（2026-12-28）
 - 单项增量下发；sidecar 侧持久化（决策 6 备选）。
 - golden screenshot diff 作为门槛；不写自动化测试（决策 7 备选）。
 - 保留 Win10 承诺；机器级安装 + 默认自启（决策 8 备选）。
+
+## 修订记录
+
+- **2026-12-29（owner 问答卡确认）**：
+  1. 决策 5 执行分工修订——**agent 提交并 push**（普通快推）解禁；强推、`--delete`、`reset --hard`、`clean`、仓库外删除、系统级安装仍需 owner 同意的约束不变。原「不执行 git push」条目作废。
+  2. 环境事实补注——「`pwsh` 可用」仅在会话文件策略为 `danger-full-access` 时成立；`workspace-write` 沙箱下工作区 ACL 授权仍会失败（`SetNamedSecurityInfoW failed (Win32 5)`），`cua_run_code` 同症状。2026-12-28 的可用记录按此限定理解。

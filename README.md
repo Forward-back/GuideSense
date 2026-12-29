@@ -8,7 +8,7 @@ GuideSense 是一款面向知识型讲解者（教师/培训师、产品经理�
 
 - 已落地：PRD（v0.3）、架构设计（v0.4）、路线图（v0.3）、7 份架构决策记录（ADR）、MIT 许可证、目录骨架、M1 开工引导（[docs/M1-bootstrap.md](docs/M1-bootstrap.md)）；Rust 双工具链（`stable-msvc` 为 rustup 默认但缺 `link.exe`，`stable-gnu` 实际可用并由仓库根 `rust-toolchain.toml` 钉住，见 [ADR-0005](docs/decisions/ADR-0005-stage0-gnu-toolchain-fallback.md)）；阶段 0 两轮 spike 及其数据（`spikes/stage0/`，结论见 [spikes/stage0/RESULTS.md](spikes/stage0/RESULTS.md)）。
 - spike 结论：`info`、`capture-probe`、`lens-demo`、`overlay-demo`、`window-capture-demo`、S-6（缩放数学）、S-7（IPC/崩溃恢复）、S-8（标注跟踪）通过；S-1 窗口排除列表在本机 build `10.0.26100.6725` 上不可用（低于 `26100.8038`），整屏舞台改为按能力门控实现、发布前在满足条件的环境补端到端实测，**能力不满足时的 Plan B（单窗口舞台）已跑通并定为首选降级路线**（[ADR-0007](docs/decisions/ADR-0007-m1-boundary-alignment.md) 决策 2）；S-9（透明覆盖层 IME 与焦点）部分通过，真实中文 IME 输入与底层焦点还原待人工验证。
-- 分支状态：两轮 spike 已按 [ADR-0006](docs/decisions/ADR-0006-mvp-engineering-alignment.md) 决策 5 以 `git merge --no-ff spike/stage0` 并回 `main`（合并提交 `cb26967`，`origin/main` 已快进到该提交，`spike/stage0` 本地与远端均已删除）。当前工作分支 `m1/skeleton`，两个提交已推送：`6dcc232 feat(m1)`（骨架代码）与 `ce808c8 docs(m1)`（文档同步）。
+- 分支状态：两轮 spike 已按 [ADR-0006](docs/decisions/ADR-0006-mvp-engineering-alignment.md) 决策 5 以 `git merge --no-ff spike/stage0` 并回 `main`（合并提交 `cb26967`，`origin/main` 已快进到该提交，`spike/stage0` 本地与远端均已删除）。当前工作分支 `m1/skeleton`（HEAD `22880c1`，工作树干净），三个提交已推送 `origin/m1/skeleton`：`6dcc232 feat(m1)`（骨架代码）、`ce808c8 docs(m1)`、`22880c1 docs(m1)`（收尾门禁实测）。2026-12-29 起 push 分工改为 **agent 提交并 push**（普通快推；见 ADR-0007 修订记录）。
 - 第二轮边界对齐（2026-12-28，[ADR-0007](docs/decisions/ADR-0007-m1-boundary-alignment.md)）已定案 8 项：缩放态标注由 sidecar 舞台合成绘制、S-1 失败改走单窗口舞台 Plan B、捕获会话懒建（首帧 ≤150ms）、spike 代码迁移后目录冻结、**开工命令由 agent 直接执行**、协议与配置 payload 细则、分层测试（自动化门 vs 手工清单）、支持面 Windows 11 x64 与 NSIS per-user 安装。
 - 未开始：MVP 业务功能实现（整屏缩放、局部放大镜、光标特效、标注与跟踪的实际逻辑）、打包配置（rebuild/builder 推迟到 M4）。控制面依赖已安装（pnpm 12.31.0 经 corepack；Electron 33.2.0 等，取值全表见 `docs/M1-bootstrap.md` §11）。下一步见 [docs/PROGRESS.md](docs/PROGRESS.md) 2026-12-28 一节的「下一步」：先做 overlapped 泵，再手工验 `pnpm dev` 端到端最小环。
 - 仍受阻塞：MSVC Build Tools 安装（微软 CDN 国内节点下载仅约 3.2 KB/s）与 MSVC 最小链接验证；S-2 会议共享可见性、S-3 真实端到端延迟、S-4 提权窗口、S-5 真实双屏/混合 DPI 需要补测环境。
@@ -29,6 +29,7 @@ GuideSense 是一款面向知识型讲解者（教师/培训师、产品经理�
 | [docs/decisions/ADR-0004-overlay-output-and-degradation.md](docs/decisions/ADR-0004-overlay-output-and-degradation.md) | ADR：置顶覆盖层输出、整屏共享与降级策略 |
 | [docs/decisions/ADR-0005-stage0-gnu-toolchain-fallback.md](docs/decisions/ADR-0005-stage0-gnu-toolchain-fallback.md) | ADR：阶段 0 临时使用 GNU 工具链、MSVC 仍为最终发布基线 |
 | [docs/decisions/ADR-0006-mvp-engineering-alignment.md](docs/decisions/ADR-0006-mvp-engineering-alignment.md) | ADR：MVP 开工前工程落地对齐——遮挡前台门控、协议单一真相源、崩溃语义、舞台能力门控、仓库与构建链、版本基线 |
+| [docs/decisions/ADR-0007-m1-boundary-alignment.md](docs/decisions/ADR-0007-m1-boundary-alignment.md) | ADR：M1 开工第二轮边界对齐——缩放态绘制归属、舞台 Plan B、会话生命周期、spike 代码迁移、执行分工（2026-12-29 修订：agent 提交并 push）、协议与配置 payload、测试分层、支持面与安装形态 |
 
 ## 目标平台与技术栈摘要
 
@@ -55,14 +56,15 @@ GuideSense/
 │  ├─ ARCHITECTURE.md
 │  ├─ ROADMAP.md
 │  ├─ PROGRESS.md
-│  ├─ M1-bootstrap.md           # 开工命令清单与失败排查（owner 执行）
+│  ├─ M1-bootstrap.md           # 开工命令清单与失败排查（agent 执行）
 │  └─ decisions/
 │     ├─ ADR-0001-scope-live-local-windows.md
 │     ├─ ADR-0002-annotation-tracking-lifecycle.md
 │     ├─ ADR-0003-tech-framework-electron-rust-sidecar.md
 │     ├─ ADR-0004-overlay-output-and-degradation.md
 │     ├─ ADR-0005-stage0-gnu-toolchain-fallback.md
-│     └─ ADR-0006-mvp-engineering-alignment.md
+│     ├─ ADR-0006-mvp-engineering-alignment.md
+│     └─ ADR-0007-m1-boundary-alignment.md
 ├─ spikes/
 │  └─ stage0/                   # 阶段 0 技术 spike（Cargo 项目，GNU 工具链；第二轮在 spike/stage0 分支）
 │     ├─ Cargo.toml
@@ -91,8 +93,8 @@ GuideSense/
 | --- | --- |
 | Node.js | 已安装 v24.14.1 |
 | npm | 已安装 11.11.0 |
-| pnpm | **未安装**（2026-12-28 实测 `pnpm: The term 'pnpm' is not recognized`，本机只有 npm 11.11.0）。M1 布局按 pnpm workspace 定，先 `corepack enable pnpm`（仍失败才 `npm i -g pnpm`），见 `docs/M1-bootstrap.md` 第 1 节与排查表 10.8 |
-| Electron | 未安装进控制面（根 `package.json` 仍是占位）。M1 基线锁定 spike 实测版本 **33.2.0**（ADR-0006 决策 6） |
+| pnpm | **已安装 12.31.0**（corepack shim 落 `%LOCALAPPDATA%\pnpm-shim`，不在默认 PATH；每个新 shell 需前置该目录，`scripts/dev.mjs` 已自动注入子进程 PATH）。根 `package.json` 用 `packageManager` 钉住 |
+| Electron | **已安装 33.2.0** 进 `node_modules`（pnpm 12 需 `pnpm approve-builds electron esbuild` 才会落 `dist/electron.exe`；`allowBuilds` 已写入 `pnpm-workspace.yaml`）。主进程必须 `tsc` 预编译（内置 Node 20.18.0） |
 | `windows` crate | spike 实测版本 **0.101.0**（`spikes/stage0/Cargo.toml`）；M1 基线沿用 |
 | Git | 已安装 2.54 |
 | Rust（stable-msvc） | 已安装 1.100.1（默认工具链），位于 `D:\DevTools\Rust`（`RUSTUP_HOME` / `CARGO_HOME` 已持久化到用户级环境变量） |
@@ -105,4 +107,3 @@ GuideSense/
 ## 许可证
 
 本项目基于 [MIT License](LICENSE) 开源，版权归 GuideSense contributors 所有（2026）。
-| [docs/decisions/ADR-0007-m1-boundary-alignment.md](docs/decisions/ADR-0007-m1-boundary-alignment.md) | ADR：M1 开工前第二轮边界对齐——缩放态绘制归属、舞台 Plan B、会话生命周期、spike 代码迁移、执行分工、协议与配置 payload、测试分层、支持面与安装形态 |
