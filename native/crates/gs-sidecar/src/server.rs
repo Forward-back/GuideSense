@@ -39,6 +39,9 @@ pub struct ServerConfig {
     pub health_interval: Duration,
     /// 是否在连接建立时启动 60Hz 驱动线程（stdio transport 关闭）。
     pub driver_enabled: bool,
+    /// 驱动线程内的假演示周期（4s 一轮 fake_event）——默认关，见 driver.rs 文档；
+    /// 产品进程由 `GS_DEMO` 环境变量映射到此字段，进程内测试直接构造。
+    pub driver_demo: bool,
     pub app_version: String,
     pub windows_edition: String,
     /// 捕获能力探测（默认 stage::probe_capture_cached——进程级缓存一次，lead 指令；
@@ -53,6 +56,7 @@ impl Default for ServerConfig {
         Self {
             health_interval: Duration::from_millis(1000),
             driver_enabled: true,
+            driver_demo: false,
             app_version: env!("CARGO_PKG_VERSION").to_string(),
             windows_edition: "windows-11".to_string(),
             capture_probe: stage::probe_capture_cached,
@@ -214,6 +218,7 @@ impl Server {
                 self.frames_emitted.clone(),
                 conn_stop.clone(),
                 stage.clone(),
+                self.cfg.driver_demo,
             ));
         }
 

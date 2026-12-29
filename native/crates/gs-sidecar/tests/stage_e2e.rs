@@ -114,6 +114,7 @@ fn stage_e2e_first_frame_budget() {
             .env(gs_protocol::consts::ENV_PIPE, &name)
             .env(gs_protocol::consts::ENV_TOKEN, token.to_string())
             .env("GS_SIDECAR_HEALTH_MS", "500")
+            .env("GS_DEMO", "1") // 本冒烟依赖 driver 假周期造 ZOOM_IN 边沿
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())

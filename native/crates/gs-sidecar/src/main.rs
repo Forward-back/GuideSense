@@ -38,6 +38,8 @@ fn main() -> ExitCode {
             .map(|v| v == "1")
             .unwrap_or(true);
     }
+    // 假演示周期开关（存在即开）：默认关，防真机"舞台频闪"观感；测试/冒烟显式设 1。
+    cfg.driver_demo = std::env::var_os("GS_DEMO").is_some();
 
     if std::env::var_os(gs_protocol::consts::ENV_PIPE).is_some() {
         let pipe = match gs_win::pipe::PipeServer::from_env() {

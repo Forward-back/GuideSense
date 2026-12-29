@@ -76,6 +76,7 @@ fn pipe_full_lifecycle() {
         ServerConfig {
             health_interval: Duration::from_millis(250),
             driver_enabled: true,
+            driver_demo: true, // 本测试断言帧/心跳 frames_emitted>0，依赖演示周期
             ..Default::default()
         },
     ));
@@ -287,6 +288,7 @@ fn accept_survives_reject_and_serves_next() {
         PipeServer::new(name.clone(), token),
         ServerConfig {
             driver_enabled: false, // 纯握手/消息层测试
+            driver_demo: false,
             ..Default::default()
         },
     ));
@@ -337,4 +339,73 @@ fn accept_survives_reject_and_serves_next() {
     );
     drop(ok);
     h.join().expect("thread").expect("run ok");
+}
+
+/// 回归钉（2026-12-29 用户要求"把循环关掉"）：演示周期默认关——`driver_demo=false` 时
+/// 即使连接完整且收到 zoom.enabled.set=true，也不得注入 fake 4s 周期：窗口内 0 帧
+/// view.frame、`frames_emitted` 恒 0（心跳照常到达，证明驱动线程在跑而非没跑）。
+#[test]
+fn demo_off_means_no_frames() {
+    let name = test_pipe_name();
+    let token: u64 = 0xFEED_0000_2468_AC01;
+    let server = Arc::new(Server::new(
+        PipeServer::new(name.clone(), token),
+        ServerConfig {
+            driver_enabled: true,
+            driver_demo: false,
+            health_interval: Duration::from_millis(200), // 加速采样 frames_emitted
+            ..Default::default()
+        },
+    ));
+    let srv = server.clone();
+    let t = thread::spawn(move || srv.run_pipe());
+
+    let (mut conn, ack) = connect_pipe(&name, token, Duration::from_secs(5)).expect("connect");
+    assert_eq!(ack.status, HandshakeStatus::Ok);
+    conn.write_all(&json_frame(
+        &SidecarInbound::Hello(Hello {
+            protocol_version: 1,
+            app_version: "t".into(),
+            pid: 0,
+            settings: serde_json::json!({}),
+        }),
+        1,
+    ))
+    .unwrap();
+    wait_for(&mut conn, Duration::from_secs(3), |f, m| {
+        f.kind == MsgKind::HelloAck.code() && matches!(m, SidecarOutbound::HelloAck(_))
+    });
+    conn.write_all(&json_frame(
+        &SidecarInbound::ZoomEnabledSet(gs_protocol::messages::ZoomEnabledSet { enabled: true }),
+        2,
+    ))
+    .unwrap();
+
+    // 2.5s 窗口覆盖假周期 Press@800ms 边沿（开着演示此时早已发帧）。
+    let deadline = Instant::now() + Duration::from_millis(2500);
+    let mut healths = 0usize;
+    while Instant::now() < deadline {
+        let f = read_frame(&mut conn).expect("read");
+        if f.kind == MsgKind::ViewFrame.code() {
+            panic!("演示周期关闭时不应出现 view.frame");
+        }
+        if f.kind == MsgKind::Health.code() {
+            healths += 1;
+        }
+    }
+    assert!(healths >= 2, "心跳应正常流动，实得 {healths}");
+    assert_eq!(server.frames_emitted(), 0, "演示周期关 → frames_emitted 必为 0");
+
+    conn.write_all(&json_frame(
+        &SidecarInbound::Shutdown(Shutdown { reason: None }),
+        3,
+    ))
+    .unwrap();
+    wait_for(
+        &mut conn,
+        Duration::from_secs(3),
+        |_, m| matches!(m, SidecarOutbound::Health(h) if h.reply_to == Some(3)),
+    );
+    drop(conn);
+    t.join().expect("thread").expect("run ok");
 }

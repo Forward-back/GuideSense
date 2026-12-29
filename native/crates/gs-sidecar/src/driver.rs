@@ -1,6 +1,7 @@
 //! 视图状态机驱动（60Hz tick 线程，§8.3 capture-session-lazy 规则的 M1 形态）：
-//! 假想光标/事件源驱动 gs_win::ZoomMachine，非 IDLE 状态发 view.frame 二进制帧，
-//! IDLE 一律静默（不发空帧、不发占位帧）。
+//! 状态机事件源 + view.frame 二进制帧写出；IDLE 一律静默（不发空帧、不发占位帧）。
+//! 假想光标/事件源（fake_event/fake_cursor）仅在演示模式（`driver_demo`）注入，
+//! 默认关闭——真实输入接线在 M2（见 start_driver 文档）。
 
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -115,12 +116,18 @@ pub fn send_zoom_state(
 }
 
 /// 启动驱动线程。返回句柄：drop 或 stop.store(true) 后线程在下一 tick 退出。
+///
+/// `demo` 控制假演示循环（4s 一周期的 fake_event/fake_cursor）——默认**关闭**：
+/// 它曾在真机上表现为舞台 4s 一显一隐的"频闪"，且掩盖真实输入路径（M2 钩子
+/// 接入后由钩子喂 `machine.handle`）。产品侧由 `GS_DEMO` 环境变量开启
+/// （集成测试/冒烟显式设置）；单元测试直接传参。
 pub fn start_driver(
     sink: Sink,
     view_state: SharedViewState,
     frames_emitted: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
     stage: Arc<StageControl>,
+    demo: bool,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         let seq_alloc = Arc::new(AtomicU32::new(1));
@@ -134,11 +141,13 @@ pub fn start_driver(
         while !stop.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(16));
             let t_ms = (start.elapsed().as_millis() as u64) % CYCLE_MS;
-            if let Some(ev) = fake_event(prev_ms, t_ms) {
-                machine.handle(ev);
+            if demo {
+                if let Some(ev) = fake_event(prev_ms, t_ms) {
+                    machine.handle(ev);
+                }
+                machine.set_cursor(fake_cursor(t_ms));
             }
             prev_ms = t_ms;
-            machine.set_cursor(fake_cursor(t_ms));
             machine.tick(gs_win::spring::TICK_DT);
 
             // WP3b：把 machine 现态推入舞台共享控制面（Idle→非Idle 边沿刷首按戳；
@@ -212,6 +221,7 @@ mod tests {
             emitted.clone(),
             stop.clone(),
             Arc::new(StageControl::new()),
+            true, // 本测试测的正是演示周期发帧路径
         );
         // 等过一个完整周期再停
         std::thread::sleep(Duration::from_millis(CYCLE_MS + 300));
