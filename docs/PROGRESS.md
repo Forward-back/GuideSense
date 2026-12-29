@@ -526,7 +526,7 @@
 - gs-win `--lib` **73/73**（含 strip 几何、track 恢复时序回归钉）；gs-sidecar `--lib` **17/17**、`--test pipe_ipc` **2/2**、`--test pump_stress` **4/4**、doc/integration 全绿；`check-protocol` 协议一致性通过。
 - 真机（release，--ignored）：gs-win `stage_smoke`（含朝向核验）**PASS**（首帧 51.5ms，WDA 品红判据过）；gs-sidecar `stage_e2e_first_frame_budget` **PASS**（`first_frame_ms=146.7`，1920×1040 前台窗口）。
 - TS：`vitest run` **42 passed + 3 skipped**（integration 需 `GS_RUN_INTEGRATION=1`，历史口径不变）、`tsc -b` 0 错。
-- **perf gate 本批复跑受阻于测量环境**（与 §P1 迁移波 WP2 归因同型）：release `perf_gate_step_budget_release_only` 连测 479–497µs>400 预算；`git stash` 回 HEAD 同码仍 487µs → **排除本批代码因素**，为 16:58 那次 355µs 后的环境态漂移（本机长时编译负载/电源状态）。待空闲窗口按「对照实验流程」复判（§P1 迁移波 WP2 节已制度化）；**不放宽阈值**。
+- **perf gate 本批复跑受阻于测量环境→冷却复判 PASS**（与 §P1 迁移波 WP2 归因同型，闭环）：17:51 连测 479–497µs>400 预算；`git stash` 回 HEAD 同码仍 487µs → 排除本批代码因素；**18:05 停负载冷却 10 分钟后原样复跑 `test result: ok`（≤400µs 达标）**——环境态漂移（长时编译负载/电源状态）实锤，**不放宽阈值**，「红→对照 stash 复测→冷却复跑」三步流程首次完整走通。
 
 ### 决策与教训（本批新增）
 
@@ -537,6 +537,6 @@
 
 ### 下一步（更新）
 
-1. ~~复跑 OCR 全量 diff 的首包~~ 已两轮收口；**perf gate 空闲复判**仍挂（见上，环境漂移型）。
+1. ~~复跑 OCR 全量 diff 的首包~~ 已两轮收口；~~perf gate 空闲复判~~ **18:05 冷却复跑 PASS**（环境漂移实锤，见上）。
 2. owner：本批后 `pnpm dev` 肉眼复验（§8.2 锚点：无开启/首按闪现、舞台画面**位置正确**——几何原点修复的肉眼判据）。
 3. 其余沿用上节 2–5。
