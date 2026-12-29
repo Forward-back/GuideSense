@@ -2,5 +2,6 @@
 
 pub mod driver;
 pub mod server;
+pub mod stage;
 
-pub use server::{Server, ServerConfig, ServeError};
+pub use server::{ServeError, Server, ServerConfig};

@@ -1,0 +1,39 @@
+{
+  "host": {
+    "arch": "x86_64",
+    "computer": "吴力源的OPPOA5",
+    "cpus": 16,
+    "os": "windows",
+    "os_build": "Windows_NT",
+    "profile": "debug"
+  },
+  "name": "pump_shutdown_mid_write",
+  "pass": true,
+  "samples": {
+    "bytes_pushed_before_close": 8523776,
+    "client_read_bounded_ms": 0,
+    "client_read_sequence": [
+      "4096B",
+      "4096B",
+      "4096B",
+      "4096B",
+      "4096B",
+      "4096B",
+      "4096B",
+      "4096B"
+    ],
+    "client_write_after_shutdown_returns": true,
+    "shutdown_ms": 1,
+    "would_block_retries": 38,
+    "writer_terminal_error": "pump closed",
+    "writer_thread_exit_ms": 61
+  },
+  "thresholds": {
+    "client_read_timeout_ms": 6000,
+    "no_thread_may_hang": true,
+    "shutdown_join_timeout_ms": 5000,
+    "writer_terminal_error": "pump closed",
+    "writer_thread_timeout_ms": 8000
+  },
+  "ts": "2026-12-29T08:46:13Z"
+}

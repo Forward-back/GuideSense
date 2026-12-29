@@ -1,0 +1,31 @@
+{
+  "host": {
+    "arch": "x86_64",
+    "computer": "吴力源的OPPOA5",
+    "cpus": 16,
+    "os": "windows",
+    "os_build": "Windows_NT",
+    "profile": "debug"
+  },
+  "name": "pump_full_pipe_backpressure_recover",
+  "pass": true,
+  "samples": {
+    "byte_identical": true,
+    "pipe_out_buffer_bytes": 131072,
+    "push_ms": 0,
+    "pushed_bytes": 262144,
+    "queue_entry_cap": 2048,
+    "receive_ms": 50,
+    "receive_reads": 32,
+    "received_bytes": 262144,
+    "shard_bytes": 2048,
+    "total_bytes": 262144,
+    "would_block_retries": 0
+  },
+  "thresholds": {
+    "bounded_seconds": 20,
+    "no_byte_loss": true,
+    "shard_bytes_under_io_cap": true
+  },
+  "ts": "2026-12-29T08:46:13Z"
+}

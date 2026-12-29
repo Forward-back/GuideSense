@@ -458,3 +458,48 @@
 
 1. P1 启动：spike 代码迁入 `native/`（ADR-0007 决策 4 映射表）；M1.5 WGC/DXGI 抓帧进 `capture` 能力位。
 2. owner：§7 人工目视验收；网络窗口期安装 MSVC 后删 `rust-toolchain.toml` 复测。
+
+---
+
+## 2026-12-29 P1 迁移波：spike 迁入 gs-win 与 M1.5 捕获接线（ADR-0007 决策 4）
+
+> 本轮由 lead + 4 个并行子代理完成（WP1 lens / WP2 track / WP3a capture+stage / WP4 perf / WP3b wiring）。迁移基线：`spikes/stage0/` 冻结为证据，产品代码自此独立演进。提交 `075cc41`（gs-win 四模块）+ 本波 sidecar 接线提交。
+
+### 已完成（gs-win 迁入，提交 `075cc41 feat(p1): spike 迁移进 gs-win——lens/track/capture/stage`）
+
+- **lens.rs（WP1）**：局部放大镜。纯函数面（plan_frame/clamp_zoom/pick_bounds/source_size）可单测化，spike 帧几何逐样本回归；`MagInitialize` 进程级引用计数；样式组合与 spike 逐字（LAYERED|TRANSPARENT|NOACTIVATE|TOPMOST|TOOLWINDOW + WC_MAGNIFIER|MS_SHOWMAGNIFIEDCURSOR + filter EXCLUDE host）。软失败计数进 `LensStats`。真机 6 项（点击穿透/不抢焦点/无双影/光标三态/观感/负坐标多屏）仍属 owner §7 人工清单。
+- **track.rs（WP2）**：2185 行内核（金字塔 NCC + ROI 预测 + 失配状态机）迁入，`step()` 无墙钟无副作用；测试→spike RESULTS §9.3 映射全绿：平移 mean≤6/p95≤16/≤24px≥98%、失配→Hidden 300ms±40、Hidden→可见关闭实测 **75ms**（修正 spike 首读 1.80→1.88s≈80ms 的口径）、返回首帧 search=full。perf gate（avg≤400µs，release-only `#[ignore]`）：**归因闭环——非内核回退，是测量环境漂移**。lead 三轮 438–460µs 超阈后，WP2 对照实验证实：同码同机（spike 原二进制今日重编译）实测 **465–499µs，比移植版还慢 4–12%**；静态 diff 证明热点链零算术改动，且移植删除了 `std::env::var` per-step 查找、轨迹更便宜（107px/s 匀速，ROI half 恒 32）——移植版更快。359µs 锚定的是 2026-11 测量条件（本机后改平衡电源计划，未证实但量级吻合）。处置：判据保留原阈值与绝对语义（不放宽）；`#[ignore]` release-only 手动跑；漂移判红复判走对照实验流程（gate doc 注释已写）；历史口径不自洽（spike p95=522 亦记 PASS）待 owner/ADR 补口径说明；归因已闭环；**M2 perf 基线待办：改机内标定归一化门（标定负载 machine_factor，WP2 方案 a）**，并补一句 ADR/RESULTS 口径说明（绝对阈值锚定历史测量环境，红即走对照实验复判）。
+- **capture.rs / stage.rs（WP3a）**：WGC 管线（Plan B 前台窗口 `CreateForWindow`）+ D3D11 舞台（uv 重映射 shader + 100ms 呈现调度）。真机冒烟实测：**首帧 48.8ms（预算 ≤150）**、30 帧间隔 avg 27.5ms、CopyResource avg 182µs、WDA 排除判据（品红像素）过。事件驱动改轮询（等价性论证见 spike：TryGetNextFrame 错误静默）。ID3D11Buffer 改 cbuffer b0（全屏三角 VS 惯例）。
+- 环境实证：**直链 windows 0.101.0 `#[implement]`/COM 在 GNU 工具链成立**（无 MSVC 也能编 Graphics.Capture interop，spike RESULTS §1/§3 + 本波复验）；`rustfmt` 组件已补装进 stable-x86_64-pc-windows-gnu。
+
+### 已完成（gs-sidecar M1.5 接线，WP3b）
+
+- **`gs-sidecar/src/stage.rs`（新增 856 行）**：`StageControl/StageRuntime` 共享控制面（driver 每 tick `note_machine` 推状态；消息面 `set_enabled` 幂等启停、generation 计边沿）；2ms 轮询舞台线程（决策 3 三硬指标全实现：开启=设备/帧池/隐藏窗口不建会话；首按=Idle→非Idle 边沿戳→首帧 render_forced 打点；IDLE=毁会话保设备、零帧率）；teardown=WM_QUIT+1500ms join 超时 detach；线程体 catch_unwind 兜底（库代码零 panic 外溢）。
+- **server.rs**：`hello_ack` 的 `capture` 能力位与 degrade 条目改由**启动探测**动态填充（进程级 OnceLock 缓存，每条连接零 probe；probe 含 DPI 感知状态进失败原因）；`ZoomEnabledSet` 驱动舞台启停（探测失败→degrade 带原因，sidecar 不受影响）；`MasterSet`/`MagnifierSet` off-guard 顺带停舞台防窗口滞留；收尾链 heartbeat/driver join → `stage.shutdown()` → pump.shutdown。
+- **driver.rs**：`make_record` 接 `flags`（bit0=`FLAG_STAGE_SOURCE_LOST`，复用现有字段不扩协议）；source_lost 边沿经既有 Degrade 消息带出（ADR 决策 2：不弹窗、状态可见）；`zoom.state.enabled` 不再硬编码。
+- **真机 e2e（`tests/stage_e2e.rs`，#[ignore]）实测两轮**：管道全生命周期 + 首帧 **124.6ms / 149.6ms ≤150ms PASS**（1920×1040 前台窗口；149.6 贴预算——起点含 spring 起动延迟，终点受前台窗口绘制节奏约束，M2 perf 基线须盯「静止前台窗口」形态）；IDLE 零帧率与有序退出（exit 0）实证。
+- 测试：gs-sidecar `--lib` 14/14、`--test pipe_ipc` 2/2（能力位断言改「capture 位↔degrade 条目互斥」不变式）、`stage_e2e --ignored` 1/1；gs-win `--lib` 71/71（含泵停摆回归钉，见下 WP4 节；0 warning，本波清理 unused imports×3 + track 测试补 `frames_out_of_view`/`Accuracy.max` 贯通断言与 `CamMap::Zoom` 往返用例）。
+
+### 已完成（WP4 perf + P0 泵推送停摆修复）
+
+- **P0 泵停摆（本波真机实锤并修复）**：WP4 压测发现连发小消息泵「存活但不推进」——根因 `wake` 建成 auto-reset（多次 SetEvent 折叠成一次信号）× 泵每轮只 pop 一条 × 读侧永挂 INFINITE 等待。修复（gs-win/pipe.rs）：wake 改 manual-reset；每轮 WFMO 后**先 `ResetEvent` 再清队**；写段改排空循环（PENDING 才出环），出口不变式「在途写或队列已空」⇒ INFINITE 下队列无休眠条目。回归钉双保险：gs-win `pump_burst_small_frames_all_delivered`（64×2B 连发保序全达，0.00s，旧实现必红）+ gs-sidecar `pump_stress::repro_pump_push_stall`（**取消 ignore 转常驻**，P1–P4 四形态全绿，P4 每 60ms 准点投递）。修复前后对照：shards 场景 25s 收 136KB → 亚秒全达 6.29MB。
+- **pump_stress（4/4 绿，debug 5.6s）**：6MiB 帧随机 1–4KiB 分片 `shards=2426 would_block=217 入队331ms 重组840ms`，fnv1a 逐字节一致；256KiB 背压恢复 `push_ms=0 receive_ms=50`；`shutdown_ms=1`、写线程 61ms 退出——**在途队列 shutdown 后有界送达再断**（lead 判定的语义，待 ADR 钉；UI 勿靠 EOF 判退出）。
+- **perf_baseline（3/3 绿，全 `#[ignore]` solo 跑）**：管道回环 rtt **n=2000 p50=36µs p95=55µs max=187µs**；1080p 帧走 encode→pump→decode `avg=9.59ms/帧 ≤20ms`（debug 留痕，release 判定另跑）；真 sidecar 30s 心跳连续性 **31 帧零缺号**（间隔偏差 25.5ms、uptime 漂移 0.9ms、shutdown 96ms、watchdog 未开火）。看门狗开火即变红（不再静默 taskkill 报绿）。
+- **codec 吞吐（gs-protocol 3/3 绿）**：256² BGRA `encode 复用缓冲 9368MB/s / 新缓冲 3285MB/s、read_frame 3243MB/s`；JSON 帧 health/config.update 编解 MB/s 级；设 debug 冒烟地板防量级回退，release 门槛按 spike S-7 2103MB/s 量级另抬。
+- 留痕：`results/perf/*.json` 9 份，统一 schema `{name,ts,host,samples,thresholds,pass}`；`GS_PERF_JSON=1` 才写盘。
+- **WP4 报告的上游观察（本波不修）**：① 泵队列按条数限流（`PUMP_MAX_QUEUE=2048` 条）而非字节，小分片场景内存上界失控放大——M2 候选（字节水位或 ADR 钉死「分片≈帧」）；② 帧头无 CRC、`read_frame` 每帧分配清零、`MsgKind`/`u8` 混用——M1.5 双缓冲与协议卫生候选；③ 心跳实测 ~1012ms（+1.2%），UI 勿按整秒对齐画进度。
+- 测试口径更新：workspace 全量 **15+3+14+2+4+71 全绿 0 fail**；TS `GS_RUN_INTEGRATION=1 pnpm test` 45/45（能力位断言已改 M1.5 不变式：capture 位 ↔ degrade 条目互斥、tracking 恒降级）；typecheck 0 错。
+
+### 决策与教训
+
+- **并行 agent 共享 cargo target 目录 = 锁车队风险**：wp4 一条无超时阻塞调用的 pump_stress 悬挂 2h45m，把 wp3b 的全量测试拖停（持锁 exe 被悬挂进程锁死 → 链接 Permission denied）。对策已制度化：每测试阶段必须带超时（`recv_timeout`/join 限时）、悬挂进程由 lead 从进程表确诊（CPU≈0 + 存活时长）后外杀。
+- **Windows 测试防孤儿**：spawn 子进程的测试必须配 `ChildGuard`（Drop kill+wait），否则失败路径孤儿进程锁 exe 阻塞后续重建（本波真实踩过）。
+- `Win32_Graphics_Dwm`/`Win32_UI_Accessibility` 经全源码 grep 无引用，已从 P1 feature 追加集删除（spike 遗留的过度声明）；`Graphics_DirectX` 实证必要。
+
+### 下一步
+
+1. ~~WP4 收口~~ **已收口（16:49 终报全绿，见上节）**。
+2. open-code-review 本波全量 diff；集成后按 ROADMAP 推进 M2（真实输入事件进 ZoomMachine、整屏 Plan A 能力门控、跟踪接入标注生命周期）。
+3. ADR 待补（本波产生、需制度化）：泵 wake「manual-reset + 先复位后清队」协议与「shutdown 在途有界送达」语义进 ARCHITECTURE §9.2.0；perf gate 口径（绝对阈值锚定历史环境，红走对照实验复判）进 ADR/RESULTS 说明。
+4. M2 候选登记（WP4 报告 §5）：泵队列字节水位限流、帧头 CRC/`read_frame` 复用缓冲、`MsgKind` 类型收敛、心跳 +1.2% 周期偏差（UI 对齐注意）、machine_factor 归一化 perf gate。
+5. owner：透镜 6 项目视、§7 人工清单、MSVC 窗口期复测。

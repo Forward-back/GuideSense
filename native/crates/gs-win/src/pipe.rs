@@ -52,8 +52,8 @@ use windows::Win32::System::Pipes::{
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, OpenProcessToken, SetEvent, WaitForMultipleObjects,
-    WaitForSingleObject, INFINITE,
+    CreateEventW, GetCurrentProcess, OpenProcessToken, ResetEvent, SetEvent,
+    WaitForMultipleObjects, WaitForSingleObject, INFINITE,
 };
 
 use gs_protocol::consts::{
@@ -654,7 +654,7 @@ impl Write for PumpWriter {
         }
         q.push_back(buf.to_vec());
         drop(q);
-        // unsafe 不变量：wake.0 为 pump 与写者共同持有的有效 auto-reset 事件句柄。
+        // unsafe 不变量：wake.0 为 pump 与写者共同持有的有效 manual-reset 事件句柄。
         let _ = unsafe { SetEvent(self.wake.0) };
         Ok(buf.len())
     }
@@ -697,8 +697,11 @@ impl Pump {
             cv: Condvar::new(),
         });
         let q: Arc<Mutex<VecDeque<Vec<u8>>>> = Arc::new(Mutex::new(VecDeque::new()));
-        // wake：写者入队后 SetEvent 的 auto-reset 事件；pump 阻塞在 WFMO 时被唤醒。
-        let wake = match unsafe { CreateEventW(None, false, false, PCWSTR::null()) } {
+        // wake：写者入队后 SetEvent 的 manual-reset 事件。auto-reset 会把连续多次
+        // SetEvent 折叠成一次唤醒，队列剩余条目将失去唤醒源（2026-12-29 pump 停摆
+        // 事故根因之一）；manual-reset 下 pump 按「先复位、再清队」顺序消费，
+        // 复位后的任何新入队都重新置位，不丢唤醒。
+        let wake = match unsafe { CreateEventW(None, true, false, PCWSTR::null()) } {
             Ok(ev) => Arc::new(OwnedHandle(ev)),
             Err(_) => Arc::new(OwnedHandle(HANDLE::default())),
         };
@@ -794,10 +797,14 @@ fn pump_thread(
     let mut wpending = false;
     let mut wcur: Vec<u8> = Vec::new();
 
-    loop {
+    'pump: loop {
         if stop.load(Ordering::SeqCst) {
             break;
         }
+        // manual-reset wake 消费协议：先复位、后清队（见 Pump::start 注释）。
+        // 复位与 WFMO 之间任何入队都会重新置位事件，下一次 WFMO 立即返回——不丢唤醒。
+        // SAFETY: wake.0 为 Pump::start 创建的有效事件句柄，随 Arc 存活。
+        let _ = unsafe { ResetEvent(wake.0) };
         // 补投递：读（未挂起且环形缓冲低于高水位）与写（未挂起且队列非空）各至多一次。
         if !rpending {
             let cnt = {
@@ -827,22 +834,31 @@ fn pump_thread(
                 }
             }
         }
-        if !wpending {
-            let next = q.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
-            if let Some(bytes) = next {
-                wo.reset();
-                let mut got = 0u32;
-                let issued = unsafe {
-                    WriteFile(h, Some(&bytes), Some(&mut got), Some(&mut wo.ov))
-                };
-                match issued {
-                    Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
-                        wcur = bytes;
-                        wpending = true;
-                    }
-                    Ok(()) => {}
-                    Err(_) => break,
+        // 排空写队列：写槽同一时刻至多一条；同步即刻完成的快路径必须继续取下一条，
+        // 否则队列滞留（旧实现每轮只 pop 一条，连发批次在管道缓冲有余量时停摆）。
+        // 本段出口不变式：wpending，或队列已空——INFINITE 等待下队列不可能有休眠条目。
+        while !wpending {
+            let next = q
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pop_front();
+            let Some(bytes) = next else { break };
+            wo.reset();
+            let mut got = 0u32;
+            // SAFETY: wcur 持有 bytes 直到收割；同一时刻至多一个未完成写，wo.ov 唯一对应。
+            let issued = unsafe { WriteFile(h, Some(&bytes), Some(&mut got), Some(&mut wo.ov)) };
+            match issued {
+                Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
+                    wcur = bytes;
+                    wpending = true;
+                    break;
                 }
+                Ok(()) => {
+                    if q.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+                        break;
+                    }
+                }
+                Err(_) => break 'pump,
             }
         }
         // 等待：wake / 读完成 / 写完成 任一；无挂起 IO 时用 10ms 轮询兜底。
@@ -975,5 +991,50 @@ mod tests {
         );
         pump.shutdown();
         rt.join().unwrap();
+    }
+
+    /// 回归钉（2026-12-29 pump 停摆事故）：客户端握手后完全静默（服务端投递读永不
+    /// 完成 ⇒ 泵进 INFINITE 等待）时，PumpWriter 连发 N 条小帧必须全部到达。
+    /// 旧实现 auto-reset wake 折叠唤醒 + 每轮只 pop 一条 ⇒ 队列滞留、泵「存活但不
+    /// 推进」；新实现 manual-reset + 排空写队列（先复位后清队）后此场景必绿。
+    #[test]
+    fn pump_burst_small_frames_all_delivered() {
+        let name = format!(r"\\.\pipe\gs-burst-{}", std::process::id());
+        let srv = PipeServer::new(name.clone(), 0xBEEF);
+        let (ctx, crx) = std::sync::mpsc::channel::<Result<ServerConn, PipeError>>();
+        std::thread::spawn(move || {
+            let _ = ctx.send(srv.accept());
+        });
+        let (mut client, ack) = connect_pipe(&name, 0xBEEF, Duration::from_secs(2))
+            .expect("connect ok");
+        assert_eq!(ack.status, HandshakeStatus::Ok);
+        let conn = crx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("accept pending")
+            .expect("accept ok");
+        let mut pump = conn.into_pump();
+
+        let n = 64usize;
+        let mut w = pump.writer();
+        for i in 0..n {
+            w.write_all(&[b'F', i as u8]).expect("入队应成功");
+        }
+        // 客户端全程不向服务端发字节：旧实现下泵将在个位数条交付后停摆。
+        let (gtx, grx) = std::sync::mpsc::channel::<usize>();
+        std::thread::spawn(move || {
+            let mut got = [0u8; 2];
+            for i in 0..n {
+                if client.read_exact(&mut got).is_err() || got != [b'F', i as u8] {
+                    let _ = gtx.send(i);
+                    return;
+                }
+            }
+            let _ = gtx.send(n);
+        });
+        let delivered = grx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("5s 内读侧未收敛（泵疑似停摆）");
+        assert_eq!(delivered, n, "连发 {n} 条仅送达 {delivered} 条");
+        pump.shutdown();
     }
 }

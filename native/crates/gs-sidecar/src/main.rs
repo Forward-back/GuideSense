@@ -16,8 +16,13 @@ use gs_win::pipe::stdin_is_pipe;
 
 fn main() -> ExitCode {
     // DPI 感知失败（旧系统/会话限制）不致命：按 96 基线继续并记录。
+    // WP3b：DPI 感知是 capture 正确性的前提（WP3a 实测非感知时 CreateForWindow 拿到
+    // 缩放后错尺寸），结果记入 stage 探测，作为能力位/开启失败原因的一部分。
     if let Err(e) = set_process_dpi_aware_pm_v2() {
+        gs_sidecar::stage::note_dpi_aware(false);
         eprintln!("[sidecar] DPI awareness 设置失败（按 96 基线继续）: {e:?}");
+    } else {
+        gs_sidecar::stage::note_dpi_aware(true);
     }
 
     let mut cfg = ServerConfig::default();
@@ -29,7 +34,9 @@ fn main() -> ExitCode {
         }
     }
     if std::env::var_os("GS_SIDECAR_DRIVER").is_some() {
-        cfg.driver_enabled = std::env::var("GS_SIDECAR_DRIVER").map(|v| v == "1").unwrap_or(true);
+        cfg.driver_enabled = std::env::var("GS_SIDECAR_DRIVER")
+            .map(|v| v == "1")
+            .unwrap_or(true);
     }
 
     if std::env::var_os(gs_protocol::consts::ENV_PIPE).is_some() {

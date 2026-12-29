@@ -1,0 +1,41 @@
+{
+  "host": {
+    "arch": "x86_64",
+    "cpu_count": 16,
+    "exe": "E:\\Self_Projects\\GuideSense\\native\\target\\debug\\build\\gs-protocol\\328913468a4f9472\\out\\codec_throughput-328913468a4f9472.exe",
+    "family": "windows",
+    "os": "windows",
+    "profile": "debug"
+  },
+  "name": "codec-encode-bgra-frame",
+  "pass": true,
+  "samples": {
+    "bytes_per_pixel": 4,
+    "calls": 400,
+    "frame_bytes": 262198,
+    "frame_cost_ms_at_gate": 0.833,
+    "frame_cost_ms_measured": 0.026,
+    "fresh_buffer_MBps": 2519.397,
+    "fresh_ns_per_call": 99245,
+    "header_bytes": 14,
+    "height": 256,
+    "payload_bytes": 262184,
+    "record_bytes": 40,
+    "record_only_MBps": 239.471,
+    "record_only_ns_per_call": 159,
+    "reused_buffer_MBps": 9756.254,
+    "reused_ns_per_call": 25628,
+    "spike_reference": {
+      "io_packet_bytes": 65536,
+      "raw_pipe_MBps": 2103.4,
+      "source": "spikes/stage0/RESULTS.md 9.4 S-7"
+    },
+    "width": 256
+  },
+  "thresholds": {
+    "note": "冒烟地板：debug 只挡量级回归，release 按 spike 裸管道量级判；端到端 20ms/帧 门在 gs-sidecar/tests/perf_baseline.rs",
+    "payload_MBps_min": 300.0,
+    "profile": "debug"
+  },
+  "ts": "2026-12-29T08:50:40Z"
+}

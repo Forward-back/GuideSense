@@ -1,0 +1,42 @@
+{
+  "host": {
+    "arch": "x86_64",
+    "cpu_count": 16,
+    "exe": "E:\\Self_Projects\\GuideSense\\native\\target\\debug\\build\\gs-protocol\\328913468a4f9472\\out\\codec_throughput-328913468a4f9472.exe",
+    "family": "windows",
+    "os": "windows",
+    "profile": "debug"
+  },
+  "name": "codec-json-frame",
+  "pass": true,
+  "samples": {
+    "calls_config": 500,
+    "calls_health": 5000,
+    "config_update_decode_MBps": 16.382,
+    "config_update_decode_ns_per_call": 240775,
+    "config_update_encode_MBps": 19.679,
+    "config_update_encode_ns_per_call": 200437,
+    "config_update_json_bytes": 4136,
+    "health_decode_MBps": 26.651,
+    "health_decode_ns_per_call": 5510,
+    "health_encode_MBps": 15.31,
+    "health_encode_ns_per_call": 9593,
+    "health_json_bytes": 154,
+    "payload_watermark": {
+      "config_update_vs_MAX_PAYLOAD": 0.0,
+      "config_update_vs_PIPE_BUF_SIZE": 0.032
+    },
+    "spike_reference": {
+      "raw_pipe_MBps": 2103.4,
+      "small_packet_MBps_at_40B": 77.4,
+      "source": "spikes/stage0/RESULTS.md 9.4 S-7"
+    }
+  },
+  "thresholds": {
+    "decode_MBps_min": 6.0,
+    "encode_MBps_min": 8.0,
+    "note": "JSON 文本量级门（非帧吞吐门）：8KiB config.update 单帧远低于 8MiB len 上限",
+    "profile": "debug"
+  },
+  "ts": "2026-12-29T08:50:40Z"
+}

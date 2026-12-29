@@ -23,9 +23,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use windows::core::{s, w, Error, Interface, HSTRING, PCSTR, PCWSTR};
-use windows::Win32::Foundation::{
-    COLORREF, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, RECT, WPARAM,
-};
+use windows::Win32::Foundation::{ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::{ID3DBlob, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP};
 use windows::Win32::Graphics::Direct3D11::{
@@ -48,7 +46,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetSystemMetrics,
     LoadCursorW, PeekMessageW, RegisterClassExW, SetWindowDisplayAffinity, ShowWindow,
     TranslateMessage, CS_HREDRAW, CS_VREDRAW, IDC_ARROW, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN,
-    SW_HIDE, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WM_ERASEBKGND, WM_QUIT,
+    SW_HIDE, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WM_ERASEBKGND, WM_QUIT,
     WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -658,6 +656,9 @@ impl Stage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // 仅测试代码用到的 windows 类型（库路径上未用，故不入模块顶部 import）。
+    use windows::Win32::Foundation::{COLORREF, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE;
     use crate::view::SourceRect;
 
     fn sr(l: f32, t: f32, r: f32, b: f32) -> SourceRect {

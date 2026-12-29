@@ -12,8 +12,8 @@ use gs_protocol::codec::{encode_json_frame, read_frame, Frame};
 use gs_protocol::handshake::HandshakeStatus;
 use gs_protocol::kind::MsgKind;
 use gs_protocol::messages::{
-    AnnotationRenderSync, ConfigUpdate, GeometryKind, Hello, Point2d, RenderAnnotation,
-    SidecarInbound, SidecarOutbound, Shutdown,
+    AnnotationRenderSync, ConfigUpdate, GeometryKind, Hello, Point2d, RenderAnnotation, Shutdown,
+    SidecarInbound, SidecarOutbound,
 };
 
 use gs_sidecar::{Server, ServerConfig};
@@ -26,7 +26,12 @@ fn test_pipe_name() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .subsec_nanos() as u64;
-    format!(r"\\.\pipe\guidesense-test-{}-{}-{}", std::process::id(), t, n)
+    format!(
+        r"\\.\pipe\guidesense-test-{}-{}-{}",
+        std::process::id(),
+        t,
+        n
+    )
 }
 
 fn json_frame(msg: &SidecarInbound, seq: u32) -> Vec<u8> {
@@ -103,7 +108,10 @@ fn pipe_full_lifecycle() {
         matches!(m, SidecarOutbound::Fatal(_))
     });
     assert_eq!(f.kind, MsgKind::Fatal.code());
-    assert_eq!(f.flags & gs_protocol::consts::FLAG_REPLY, gs_protocol::consts::FLAG_REPLY);
+    assert_eq!(
+        f.flags & gs_protocol::consts::FLAG_REPLY,
+        gs_protocol::consts::FLAG_REPLY
+    );
 
     // —— 4. hello → hello_ack ——
     conn.write_all(&json_frame(
@@ -125,9 +133,31 @@ fn pipe_full_lifecycle() {
     };
     assert_eq!(ha.protocol_version, gs_protocol::PROTOCOL_VERSION);
     assert!(ha.capabilities.mirror_zoom);
-    assert!(!ha.capabilities.capture, "M1 capture 必须为 false");
     assert!(!ha.capabilities.tracking, "M1 tracking 必须为 false");
-    assert_eq!(ha.degraded.len(), 2);
+    // WP3b：capture 位改为启动探测动态填充（各机器结果不同）。不变式=该位与
+    // Capture degrade 条目互斥；Tracking degrade（M1 未迁移）恒在。
+    let cap_degrade = ha
+        .degraded
+        .iter()
+        .find(|d| d.feature == gs_protocol::messages::CapabilityId::Capture);
+    if ha.capabilities.capture {
+        assert!(
+            cap_degrade.is_none(),
+            "capture=true 不得同时携带 Capture degrade 条目"
+        );
+        assert_eq!(
+            ha.degraded.len(),
+            1,
+            "capture=true 时应只剩 Tracking degrade"
+        );
+    } else {
+        let d = cap_degrade.expect("capture=false 必须携带动态生成的 Capture degrade 条目");
+        assert!(
+            !d.detail.is_empty(),
+            "degrade 必须带探测失败原因（含 DPI 感知状态）"
+        );
+        assert_eq!(ha.degraded.len(), 2);
+    }
 
     // —— 5. config.update → health 应答带 config_version ——
     conn.write_all(&json_frame(
@@ -138,9 +168,11 @@ fn pipe_full_lifecycle() {
         2,
     ))
     .unwrap();
-    let f = wait_for(&mut conn, Duration::from_secs(3), |_, m| {
-        matches!(m, SidecarOutbound::Health(h) if h.reply_to == Some(2) && h.config_version == 7)
-    });
+    let f = wait_for(
+        &mut conn,
+        Duration::from_secs(3),
+        |_, m| matches!(m, SidecarOutbound::Health(h) if h.reply_to == Some(2) && h.config_version == 7),
+    );
     let _ = &f;
 
     // —— 6. annotation.render.sync ×2 ——
@@ -161,9 +193,11 @@ fn pipe_full_lifecycle() {
             seq,
         ))
         .unwrap();
-        wait_for(&mut conn, Duration::from_secs(3), move |_, m| {
-            matches!(m, SidecarOutbound::Health(h) if h.reply_to == Some(seq))
-        });
+        wait_for(
+            &mut conn,
+            Duration::from_secs(3),
+            move |_, m| matches!(m, SidecarOutbound::Health(h) if h.reply_to == Some(seq)),
+        );
     }
 
     // —— 7. 驱动相位：IDLE 静默（首帧不早于 600ms）→ view.frame 40B 可解码 →
@@ -174,10 +208,7 @@ fn pipe_full_lifecycle() {
     let mut periodic_health = 0usize;
     let mut scale_below_1_during_frame = false;
     let deadline = Instant::now() + Duration::from_secs(6);
-    while (view_frames < 5
-        || !engaged_seen
-        || health_with_frames < 1
-        || periodic_health < 2)
+    while (view_frames < 5 || !engaged_seen || health_with_frames < 1 || periodic_health < 2)
         && Instant::now() < deadline
     {
         let f = read_frame(&mut conn).expect("read frame");
@@ -191,8 +222,7 @@ fn pipe_full_lifecycle() {
                     );
                 }
                 assert_eq!(f.payload.len(), gs_protocol::VIEW_FRAME_SIZE);
-                let rec =
-                    gs_protocol::ViewFrameRecord::from_bytes(&f.payload).expect("record");
+                let rec = gs_protocol::ViewFrameRecord::from_bytes(&f.payload).expect("record");
                 if rec.scale <= 1.0 {
                     scale_below_1_during_frame = true;
                 }
@@ -223,8 +253,13 @@ fn pipe_full_lifecycle() {
     assert!(server.frames_emitted() >= view_frames as u64);
 
     // —— 8. shutdown → health ack，服务端线程退出 ——
-    conn.write_all(&json_frame(&SidecarInbound::Shutdown(Shutdown { reason: Some("test-done".into()) }), 99))
-        .unwrap();
+    conn.write_all(&json_frame(
+        &SidecarInbound::Shutdown(Shutdown {
+            reason: Some("test-done".into()),
+        }),
+        99,
+    ))
+    .unwrap();
     let f = wait_for(&mut conn, Duration::from_secs(3), |f, m| {
         f.kind == MsgKind::Health.code()
             && matches!(m, SidecarOutbound::Health(h) if h.reply_to == Some(99))
@@ -237,7 +272,10 @@ fn pipe_full_lifecycle() {
     assert_eq!(h.render_sync_seq, 4);
     drop(conn);
 
-    srv_thread.join().expect("server thread").expect("run_pipe ok");
+    srv_thread
+        .join()
+        .expect("server thread")
+        .expect("run_pipe ok");
 }
 
 /// 拒绝韧性 + 连续客户端：3 次错 token 后仍能完整服务正确客户端（§9.5）。
@@ -287,11 +325,16 @@ fn accept_survives_reject_and_serves_next() {
         f.kind == MsgKind::Degrade.code() && matches!(m, SidecarOutbound::Degrade(_))
     });
     let _ = f;
-    ok.write_all(&json_frame(&SidecarInbound::Shutdown(Shutdown { reason: None }), 3))
-        .unwrap();
-    wait_for(&mut ok, Duration::from_secs(3), |_, m| {
-        matches!(m, SidecarOutbound::Health(h) if h.reply_to == Some(3))
-    });
+    ok.write_all(&json_frame(
+        &SidecarInbound::Shutdown(Shutdown { reason: None }),
+        3,
+    ))
+    .unwrap();
+    wait_for(
+        &mut ok,
+        Duration::from_secs(3),
+        |_, m| matches!(m, SidecarOutbound::Health(h) if h.reply_to == Some(3)),
+    );
     drop(ok);
     h.join().expect("thread").expect("run ok");
 }

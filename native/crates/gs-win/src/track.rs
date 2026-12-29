@@ -1745,6 +1745,8 @@ mod tests {
             spike_tolerance_ok(&acc),
             "accuracy outside spike tolerance: {acc:?}"
         );
+        // Accuracy.max 一致性：分位序必须单调（统计器自检，纯确定性 sim）。
+        assert!(acc.max >= acc.p95, "accuracy stats inconsistent: {acc:?}");
         // spike window_pan 关键状态：全程 TRACKING（平移段不触发失配计时）。
         assert!(
             clean_matched >= res.records.len() - 8,
@@ -1756,6 +1758,24 @@ mod tests {
             "unexpected phase in pan scenario"
         );
         assert_eq!(res.frames_full_search, 0);
+        // 平移场景不应产生出界帧（ScenarioResult 计数器贯通断言）。
+        assert_eq!(res.frames_out_of_view, 0);
+    }
+
+    /// CamMap::Zoom 数学守护：screen_of ∘ world_at = id（M2 缩放验收 sim 的前置）。
+    #[test]
+    fn cam_map_zoom_roundtrip_and_view_center() {
+        let cam = CamMap::Zoom {
+            center: Vec2::new(500.0, 400.0),
+            scale: 1.6,
+        };
+        let w = Vec2::new(620.0, 350.0);
+        let s = cam.screen_of(w);
+        let back = cam.world_at(s.x, s.y);
+        assert!((back.x - w.x).abs() < 1e-9 && (back.y - w.y).abs() < 1e-9);
+        // 视口中心 ⇄ 相机中心（Zoom 语义）。
+        let c = cam.screen_of(Vec2::new(500.0, 400.0));
+        assert!((c.x - VIEW_CX).abs() < 1e-9 && (c.y - VIEW_CY).abs() < 1e-9);
     }
 
     // ---- b) 失配 → PendingFade → Hidden（300ms）→ 淡出 → 全画面重捕找回 ----
@@ -2130,10 +2150,16 @@ mod tests {
         );
     }
 
-    // ---- 性能门（spike RESULTS 9.3：单锚点 release p95 ≈ 359–587µs，多锚点摊薄 325µs/锚点）----
+    // ---- 性能门（口径与判据史见下，勿静默改动）----
     // CI 不做墙钟断言；本测试默认跳过，手动验证时在 release 下运行：
     //   cargo test --release --manifest-path native/Cargo.toml -p gs-win --lib track -- --ignored
     // 判据：window_pan 平移场景 Tracker::step 平均耗时 ≤ 400µs/帧（不含金字塔构建，与 spike 口径一致）。
+    // 环境锚定（2026-12-29 归因闭环，WP2 对照实验）：同码重编译 spike 原二进制今日实测
+    // 465–499µs，移植版 443–460µs——400µs 锚的是 2026-12-23 spike 测量环境（当时 359µs，见
+    // spikes/stage0/RESULTS.md §9.3；今日机器为平衡电源计划，漂移量级吻合未逐一证实）。
+    // 绝对值红 ≠ 内核回退；复判
+    // 流程 = 空闲态对照重测 spike 原码。历史口径本不自洽（spike p95=522µs 亦记 PASS，
+    // 现行断言取 avg）；M2 perf 基线拟改机内标定归一化门（machine_factor）。
     #[test]
     #[ignore = "release-only perf gate; run: cargo test --release -p gs-win --lib track -- --ignored"]
     fn perf_gate_step_budget_release_only() {
@@ -2154,7 +2180,8 @@ mod tests {
             }
         };
         let rate = 60.0;
-        let n = 90usize;
+        // 240 帧与 spike window_pan 同口径（90 帧实测均值反而更高，warmup 摊销假设已排除）。
+        let n = 240usize;
         let mut luma = Vec::new();
         let mut total = std::time::Duration::ZERO;
         let mut tracker: Option<Tracker> = None;

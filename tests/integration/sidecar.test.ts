@@ -96,14 +96,17 @@ describe.skipIf(process.env.GS_RUN_INTEGRATION !== "1")("gs-sidecar 集成", () 
 		expect(ack).toBeDefined();
 		expect(ack!.protocolVersion).toBe(1);
 		expect(typeof ack!.serverPid).toBe("number");
-		// M1 语义：mirrorZoom 恒真；magnifier 依运行时探测；capture/tracking 未实现=false，
-		// 且必须出现在 degraded（诚实上报，前端据此降级提示）。
+		// M1.5 语义（server.rs hello_ack_for）：mirrorZoom 恒真；magnifier/capture 依运行时
+		// 探测——capture 位与 degraded 的 capture 条目互斥（探测失败才降级，诚实上报）；
+		// tracking 仍未实现=false 且必在 degraded（M3 接标注生命周期）。
 		expect(ack!.capabilities.mirrorZoom).toBe(true);
 		expect(typeof ack!.capabilities.magnifier).toBe("boolean");
-		expect(ack!.capabilities.capture).toBe(false);
+		expect(typeof ack!.capabilities.capture).toBe("boolean");
 		expect(ack!.capabilities.tracking).toBe(false);
 		expect(Array.isArray(ack!.degraded)).toBe(true);
-		expect(ack!.degraded.map((d) => d.feature)).toContain("capture");
+		const degradedFeatures = ack!.degraded.map((d) => d.feature);
+		expect(degradedFeatures.includes("capture")).toBe(!ack!.capabilities.capture);
+		expect(degradedFeatures).toContain("tracking");
 	});
 
 	it("config.update 有响应（health.replyTo 或 configVersion 前进）", { timeout: 15000 }, async () => {

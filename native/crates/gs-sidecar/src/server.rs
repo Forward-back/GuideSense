@@ -28,6 +28,8 @@ use gs_win::magnifier;
 use gs_win::pipe::{PipeError, PipeServer, ServerConn};
 
 use crate::driver::{self, SharedViewState, Sink};
+use crate::stage::{self, StageControl, StageRuntime};
+use gs_win::capture::CaptureProbe;
 
 /// 服务端可配参数（测试会缩短心跳间隔）。
 #[derive(Debug, Clone)]
@@ -37,6 +39,11 @@ pub struct ServerConfig {
     pub driver_enabled: bool,
     pub app_version: String,
     pub windows_edition: String,
+    /// 捕获能力探测（默认 stage::probe_capture_cached——进程级缓存一次，lead 指令；
+    /// 单测注入 fake 直接看 hello_ack/zoom.enabled.set 联动）。
+    pub capture_probe: fn() -> CaptureProbe,
+    /// 舞台线程入口（默认 stage::run_stage_loop；单测注入无窗 fake 防真窗口弹出）。
+    pub stage_launcher: fn(&StageRuntime),
 }
 
 impl Default for ServerConfig {
@@ -46,6 +53,8 @@ impl Default for ServerConfig {
             driver_enabled: true,
             app_version: env!("CARGO_PKG_VERSION").to_string(),
             windows_edition: "windows-11".to_string(),
+            capture_probe: stage::probe_capture_cached,
+            stage_launcher: stage::run_stage_loop,
         }
     }
 }
@@ -174,9 +183,11 @@ impl Server {
     pub fn serve_stdio(&self) {
         let tx: Sink = Arc::new(Mutex::new(std::io::stdout()));
         let session = Arc::new(Mutex::new(Session::default()));
+        let stage = Arc::new(StageControl::with_launcher(self.cfg.stage_launcher));
         let stdin = std::io::stdin();
         let mut rx = stdin.lock();
-        let _ = self.message_loop(&mut rx, &tx, &session);
+        let _ = self.message_loop(&mut rx, &tx, &session, &stage);
+        stage.shutdown();
     }
 
     /// 服务一个已握手连接（泵 + 读循环 + 心跳 + 驱动线程）。
@@ -189,6 +200,8 @@ impl Server {
         let session = Arc::new(Mutex::new(Session::default()));
         // 每连接停止标志：消息循环退出后置位，驱动/心跳线程在下一个检查点收尾。
         let conn_stop = Arc::new(AtomicBool::new(false));
+        // WP3b：舞台控制面（driver 推状态 + 消息循环启停共享；线程只在 zoom.enabled.set=true 起）。
+        let stage = Arc::new(StageControl::with_launcher(self.cfg.stage_launcher));
 
         let mut driver: Option<JoinHandle<()>> = None;
         let heartbeat = Some(self.spawn_heartbeat(tx.clone(), session.clone(), conn_stop.clone()));
@@ -198,12 +211,14 @@ impl Server {
                 self.view_state.clone(),
                 self.frames_emitted.clone(),
                 conn_stop.clone(),
+                stage.clone(),
             ));
         }
 
-        let result = self.message_loop(&mut rx, &tx, &session);
+        let result = self.message_loop(&mut rx, &tx, &session, &stage);
 
-        // 收尾顺序：置停止标志 → join 旁路线程（确保无残留写者）→ 停泵关句柄。
+        // 收尾顺序：置停止标志 → join 心跳/驱动（无残留写者）→ 舞台线程（stop_session 先行，
+        // 再毁窗口与设备，WM_QUIT+限时 join 不悬挂，WP3b）→ 停泵关句柄。
         conn_stop.store(true, Ordering::Relaxed);
         if let Some(h) = heartbeat {
             let _ = h.join();
@@ -211,6 +226,7 @@ impl Server {
         if let Some(h) = driver {
             let _ = h.join();
         }
+        stage.shutdown();
         pump.shutdown();
         result
     }
@@ -255,6 +271,7 @@ impl Server {
         rx: &mut dyn Read,
         tx: &Sink,
         session: &Arc<Mutex<Session>>,
+        stage: &Arc<StageControl>,
     ) -> Result<(), ServeError> {
         loop {
             let f = match read_frame(rx) {
@@ -309,7 +326,13 @@ impl Server {
                         s.config = Some(msg.config);
                         s.config_version = msg.version;
                     }
-                    let h = build_health(session, &self.view_state, self.started, &self.frames_emitted, Some(f.seq));
+                    let h = build_health(
+                        session,
+                        &self.view_state,
+                        self.started,
+                        &self.frames_emitted,
+                        Some(f.seq),
+                    );
                     send_outbound(tx, &SidecarOutbound::Health(h), FLAG_REPLY, f.seq)?;
                 }
                 SidecarInbound::AnnotationRenderSync(msg) => {
@@ -322,14 +345,92 @@ impl Server {
                         }
                         s.render_count += 1;
                     }
-                    let h = build_health(session, &self.view_state, self.started, &self.frames_emitted, Some(f.seq));
+                    let h = build_health(
+                        session,
+                        &self.view_state,
+                        self.started,
+                        &self.frames_emitted,
+                        Some(f.seq),
+                    );
                     send_outbound(tx, &SidecarOutbound::Health(h), FLAG_REPLY, f.seq)?;
                 }
                 SidecarInbound::Shutdown(_) => {
-                    let h = build_health(session, &self.view_state, self.started, &self.frames_emitted, Some(f.seq));
+                    let h = build_health(
+                        session,
+                        &self.view_state,
+                        self.started,
+                        &self.frames_emitted,
+                        Some(f.seq),
+                    );
                     send_outbound(tx, &SidecarOutbound::Health(h), FLAG_REPLY, f.seq)?;
                     self.stop.store(true, Ordering::Relaxed);
                     return Ok(());
+                }
+                // —— WP3b：舞台生命周期由消息面驱动（协议消息/字段零新增）——
+                SidecarInbound::ZoomEnabledSet(msg) => {
+                    if msg.enabled {
+                        // 探测失败 → degrade 报原因；sidecar 存活与其余消息处理不受影响。
+                        let probe = (self.cfg.capture_probe)();
+                        if probe.supported {
+                            stage.set_enabled(true);
+                            eprintln!("[sidecar] zoom.enabled.set=true → 舞台线程启动（设备/帧池/隐藏窗口，不建会话）");
+                            let h = build_health(
+                                session,
+                                &self.view_state,
+                                self.started,
+                                &self.frames_emitted,
+                                Some(f.seq),
+                            );
+                            send_outbound(tx, &SidecarOutbound::Health(h), FLAG_REPLY, f.seq)?;
+                        } else {
+                            let reason = probe
+                                .reason
+                                .unwrap_or_else(|| "capture probe failed (no detail)".to_string());
+                            eprintln!("[sidecar] zoom.enabled.set rejected: {reason}");
+                            let d = SidecarOutbound::Degrade(Degrade {
+                                feature: gs_protocol::messages::CapabilityId::Capture,
+                                reason: ErrorCode::CapabilityUnavailable,
+                                detail: reason,
+                                suggestion: "检查 GPU 驱动/前台窗口类型；能力来自进程级探测缓存"
+                                    .into(),
+                            });
+                            send_outbound(tx, &d, FLAG_REPLY, f.seq)?;
+                        }
+                    } else {
+                        stage.set_enabled(false);
+                        eprintln!(
+                            "[sidecar] zoom.enabled.set=false → 舞台销毁（stop_session→窗口→设备）"
+                        );
+                        let h = build_health(
+                            session,
+                            &self.view_state,
+                            self.started,
+                            &self.frames_emitted,
+                            Some(f.seq),
+                        );
+                        send_outbound(tx, &SidecarOutbound::Health(h), FLAG_REPLY, f.seq)?;
+                    }
+                }
+                SidecarInbound::MasterSet(msg) if !msg.enabled => {
+                    // 总开关 off：舞台一并停（避免窗口滞留）；消息本身仍按 M1 语义回 degrade。
+                    stage.set_enabled(false);
+                    let d = SidecarOutbound::Degrade(Degrade {
+                        feature: gs_protocol::messages::CapabilityId::Capture,
+                        reason: ErrorCode::CapabilityUnavailable,
+                        detail: "M1 未实装 master.set（off 已顺带停舞台）".into(),
+                        suggestion: "等待 M2+ 迁移捕获/标注原语".into(),
+                    });
+                    send_outbound(tx, &d, FLAG_REPLY, f.seq)?;
+                }
+                SidecarInbound::MagnifierSet(msg) if !msg.enabled => {
+                    stage.set_enabled(false);
+                    let d = SidecarOutbound::Degrade(Degrade {
+                        feature: gs_protocol::messages::CapabilityId::Capture,
+                        reason: ErrorCode::CapabilityUnavailable,
+                        detail: "M1 未实装 magnifier.set（off 已顺带停舞台）".into(),
+                        suggestion: "等待 M2+ 迁移捕获/标注原语".into(),
+                    });
+                    send_outbound(tx, &d, FLAG_REPLY, f.seq)?;
                 }
                 other => {
                     // M1 未实装的控制消息：不致命，回 degrade 说明。
@@ -346,7 +447,37 @@ impl Server {
     }
 
     fn hello_ack(&self) -> HelloAck {
+        self.hello_ack_for((self.cfg.capture_probe)())
+    }
+
+    /// hello_ack 构造（单测直接传探测结果，绕开进程缓存）。能力位/degraded 联动：
+    /// probe 成功 → capture=true 且无 Capture degrade 条目；失败 → capture=false +
+    /// 动态 degrade（detail=探测原因，含 DPI 感知状态）。原静态 "M1 未迁移 WGC/DXGI
+    /// 捕获" 条目已按探测结果动态化。
+    fn hello_ack_for(&self, probe: CaptureProbe) -> HelloAck {
         let magnifier_ok = magnifier::initialize_supported();
+        if !probe.supported {
+            eprintln!(
+                "[sidecar] capture 探测失败 → capabilities.capture=false: {}",
+                probe.reason.as_deref().unwrap_or("未知原因")
+            );
+        }
+        let mut degraded = Vec::new();
+        if !probe.supported {
+            degraded.push(DegradeInfo {
+                feature: gs_protocol::messages::CapabilityId::Capture,
+                reason: ErrorCode::CapabilityUnavailable,
+                detail: probe
+                    .reason
+                    .clone()
+                    .unwrap_or_else(|| "WGC/DXGI capture probe failed (no detail)".to_string()),
+            });
+        }
+        degraded.push(DegradeInfo {
+            feature: gs_protocol::messages::CapabilityId::Tracking,
+            reason: ErrorCode::CapabilityUnavailable,
+            detail: "M1 未迁移模板跟踪(S-8)".into(),
+        });
         HelloAck {
             protocol_version: PROTOCOL_VERSION,
             app_version: self.cfg.app_version.clone(),
@@ -354,22 +485,11 @@ impl Server {
             capabilities: Capabilities {
                 mirror_zoom: true,
                 magnifier: magnifier_ok,
-                capture: false,
+                capture: probe.supported,
                 tracking: false,
             },
             windows_edition: self.cfg.windows_edition.clone(),
-            degraded: vec![
-                DegradeInfo {
-                    feature: gs_protocol::messages::CapabilityId::Capture,
-                    reason: ErrorCode::CapabilityUnavailable,
-                    detail: "M1 未迁移 WGC/DXGI 捕获".into(),
-                },
-                DegradeInfo {
-                    feature: gs_protocol::messages::CapabilityId::Tracking,
-                    reason: ErrorCode::CapabilityUnavailable,
-                    detail: "M1 未迁移模板跟踪(S-8)".into(),
-                },
-            ],
+            degraded,
         }
     }
 }
@@ -428,12 +548,7 @@ fn build_health(
 }
 
 /// 出站发送（自动分配头 seq，FLAG 透传；串行化由 Sink 互斥锁保证）。
-fn send_outbound(
-    tx: &Sink,
-    msg: &SidecarOutbound,
-    flags: u16,
-    seq: u32,
-) -> Result<(), ServeError> {
+fn send_outbound(tx: &Sink, msg: &SidecarOutbound, flags: u16, seq: u32) -> Result<(), ServeError> {
     let kind = msg.msg_kind();
     let bytes = encode_json_frame(kind, flags, seq, msg).map_err(ServeError::Frame)?;
     tx.lock()
@@ -441,4 +556,172 @@ fn send_outbound(
         .write_all(&bytes)
         .map_err(|e| ServeError::Frame(FrameError::Io(e)))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    use gs_protocol::messages::{Hello, MasterSet, SidecarInbound, ZoomEnabledSet};
+
+    fn probe_ok() -> CaptureProbe {
+        CaptureProbe {
+            supported: true,
+            reason: None,
+        }
+    }
+
+    fn probe_bad() -> CaptureProbe {
+        CaptureProbe {
+            supported: false,
+            reason: Some("模拟：无可捕获设备".to_string()),
+        }
+    }
+
+    /// 无窗口 fake launcher：只陪跑 quit 轮询（防单测弹真舞台窗口）。
+    fn idle_launcher(rt: &StageRuntime) {
+        while !rt.quit_requested() {
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn cfg_with(probe: fn() -> CaptureProbe) -> ServerConfig {
+        ServerConfig {
+            health_interval: Duration::from_millis(50),
+            driver_enabled: false,
+            capture_probe: probe,
+            stage_launcher: idle_launcher,
+            ..Default::default()
+        }
+    }
+
+    fn hello_msg() -> SidecarInbound {
+        SidecarInbound::Hello(Hello {
+            protocol_version: 1,
+            app_version: "test".into(),
+            pid: 0,
+            settings: serde_json::json!({}),
+        })
+    }
+
+    fn inbound_stream(msgs: &[SidecarInbound]) -> Cursor<Vec<u8>> {
+        let mut v = Vec::new();
+        for (i, m) in msgs.iter().enumerate() {
+            v.extend(encode_json_frame(m.msg_kind(), 0, (i + 1) as u32, m).expect("encode"));
+        }
+        Cursor::new(v)
+    }
+
+    fn drain_outbound(buf: &Arc<Mutex<Cursor<Vec<u8>>>>) -> Vec<SidecarOutbound> {
+        let bytes = buf
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_ref()
+            .clone();
+        let mut cur = Cursor::new(bytes);
+        let mut out = Vec::new();
+        while let Ok(f) = read_frame(&mut cur) {
+            if let Ok(m) = serde_json::from_slice::<SidecarOutbound>(&f.payload) {
+                out.push(m);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn hello_ack_probe_supported_flips_capture_and_drops_static_degrade() {
+        let srv = Server::stdio(cfg_with(probe_ok));
+        let ha = srv.hello_ack();
+        assert!(ha.capabilities.capture, "probe 成功 → capture=true");
+        assert_eq!(ha.degraded.len(), 1, "静态 Capture degrade 条目应消失");
+        assert_eq!(
+            ha.degraded[0].feature,
+            gs_protocol::messages::CapabilityId::Tracking
+        );
+    }
+
+    #[test]
+    fn hello_ack_probe_failed_carries_dynamic_reason() {
+        let srv = Server::stdio(cfg_with(probe_bad));
+        let ha = srv.hello_ack();
+        assert!(!ha.capabilities.capture);
+        assert_eq!(ha.degraded.len(), 2);
+        let d = &ha.degraded[0];
+        assert_eq!(d.feature, gs_protocol::messages::CapabilityId::Capture);
+        assert_eq!(d.reason, ErrorCode::CapabilityUnavailable);
+        assert_eq!(d.detail, "模拟：无可捕获设备");
+    }
+
+    #[test]
+    fn zoom_enabled_set_probe_fail_degrades_and_never_starts_stage() {
+        let srv = Server::stdio(cfg_with(probe_bad));
+        let stage = Arc::new(StageControl::with_launcher(idle_launcher));
+        let buf: Arc<Mutex<Cursor<Vec<u8>>>> = Arc::new(Mutex::new(Cursor::new(Vec::new())));
+        let tx: Sink = buf.clone();
+        let session = Arc::new(Mutex::new(Session::default()));
+        let mut rx = inbound_stream(&[
+            hello_msg(),
+            SidecarInbound::ZoomEnabledSet(ZoomEnabledSet { enabled: true }),
+        ]);
+        srv.message_loop(&mut rx, &tx, &session, &stage)
+            .expect("probe 失败不得影响消息循环存活");
+        assert!(!stage.is_enabled(), "probe 失败不得 enable 舞台");
+        assert_eq!(stage.generation(), 0, "probe 失败不得起线程");
+        let outs = drain_outbound(&buf);
+        match outs.last().expect("应有应答") {
+            SidecarOutbound::Degrade(d) => {
+                assert_eq!(d.feature, gs_protocol::messages::CapabilityId::Capture);
+                assert_eq!(d.detail, "模拟：无可捕获设备");
+            }
+            other => panic!("期望 Degrade，得到 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn zoom_enabled_set_roundtrip_idempotent() {
+        let srv = Server::stdio(cfg_with(probe_ok));
+        let stage = Arc::new(StageControl::with_launcher(idle_launcher));
+        let buf: Arc<Mutex<Cursor<Vec<u8>>>> = Arc::new(Mutex::new(Cursor::new(Vec::new())));
+        let tx: Sink = buf.clone();
+        let session = Arc::new(Mutex::new(Session::default()));
+        let mut rx = inbound_stream(&[
+            hello_msg(),
+            SidecarInbound::ZoomEnabledSet(ZoomEnabledSet { enabled: true }),
+            SidecarInbound::ZoomEnabledSet(ZoomEnabledSet { enabled: true }),
+            SidecarInbound::ZoomEnabledSet(ZoomEnabledSet { enabled: false }),
+            SidecarInbound::ZoomEnabledSet(ZoomEnabledSet { enabled: false }),
+            SidecarInbound::ZoomEnabledSet(ZoomEnabledSet { enabled: true }),
+        ]);
+        srv.message_loop(&mut rx, &tx, &session, &stage).unwrap();
+        assert_eq!(
+            stage.generation(),
+            2,
+            "true,true,false,false,true → 仅两次 enable 边沿建线程"
+        );
+        assert!(stage.is_enabled());
+        stage.shutdown();
+        assert!(!stage.is_enabled());
+    }
+
+    #[test]
+    fn master_set_off_stops_stage_but_still_degrades() {
+        let srv = Server::stdio(cfg_with(probe_ok));
+        let stage = Arc::new(StageControl::with_launcher(idle_launcher));
+        let buf: Arc<Mutex<Cursor<Vec<u8>>>> = Arc::new(Mutex::new(Cursor::new(Vec::new())));
+        let tx: Sink = buf.clone();
+        let session = Arc::new(Mutex::new(Session::default()));
+        let mut rx = inbound_stream(&[
+            hello_msg(),
+            SidecarInbound::ZoomEnabledSet(ZoomEnabledSet { enabled: true }),
+            SidecarInbound::MasterSet(MasterSet { enabled: false }),
+        ]);
+        srv.message_loop(&mut rx, &tx, &session, &stage).unwrap();
+        assert!(!stage.is_enabled(), "master.set off 必须一并停舞台");
+        let outs = drain_outbound(&buf);
+        assert!(
+            outs.iter().any(|m| matches!(m, SidecarOutbound::Degrade(d) if d.detail.contains("未实装 master.set"))),
+            "master.set 本身仍回 degrade（未实装语义保持）"
+        );
+    }
 }

@@ -1,0 +1,47 @@
+{
+  "host": {
+    "arch": "x86_64",
+    "computer": "吴力源的OPPOA5",
+    "cpus": 16,
+    "os": "windows",
+    "os_build": "Windows_NT",
+    "profile": "debug"
+  },
+  "name": "codec-frame-throughput",
+  "pass": true,
+  "samples": {
+    "avg_ms_per_frame": 9.590831666666666,
+    "bytes_per_pixel": 4,
+    "encode_avg_us": 1181.6833333333334,
+    "enqueue_avg_ms": 3.7083333333333335,
+    "errors": 0,
+    "frame_payload_bytes": 8294440,
+    "frames_measured": 120,
+    "frames_requested": 120,
+    "height": 1080,
+    "io_packets_per_frame": 170.00833333333333,
+    "io_packets_total": 20401,
+    "max_io_packet_bytes": 65536,
+    "max_ms_per_frame": 14.005500000000001,
+    "one_way_MBps": 794.8367092297339,
+    "p50_ms_per_frame": 9.5448,
+    "p95_ms_per_frame": 10.5245,
+    "profile": "debug",
+    "record_bytes": 40,
+    "spike_reference": {
+      "io_packet_bytes": 65536,
+      "one_way_MBps": 2103.4,
+      "source": "spikes/stage0/RESULTS.md 9.4 S-7"
+    },
+    "threshold_note": "20ms/帧 仅在 release 判定；debug 的 memcpy/边界检查会显著抬高",
+    "total_ms": 1194.2368999999999,
+    "width": 1920
+  },
+  "thresholds": {
+    "avg_ms_per_frame_max": 20.0,
+    "errors_max": 0,
+    "frames_min": 100,
+    "max_io_packet_bytes": 65536
+  },
+  "ts": "2026-12-29T08:47:47Z"
+}
