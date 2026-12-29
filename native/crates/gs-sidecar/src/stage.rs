@@ -756,6 +756,15 @@ fn try_start(
                 }
             });
             eprintln!("[sidecar] stage session started {w}x{h}");
+            // 两段打点分离（2026-12-29 E_FAIL 排查后决策）：start_session_ms=
+            // 管线自有延迟（边沿→会话建好，确定性，判 150ms 预算）；first_frame_ms=
+            // 含被摄窗口下次重绘的内容延迟（第三方大窗口实测 150–210ms，非本库可控）。
+            if let Some(t) = zoom_in_at {
+                eprintln!(
+                    "[sidecar] stage start_session_ms={:.1}",
+                    t.elapsed().as_secs_f64() * 1000.0
+                );
+            }
         }
         Err(e) => {
             *retry_at = Some(Instant::now() + RETRY_DELAY);

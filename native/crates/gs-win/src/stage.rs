@@ -969,6 +969,91 @@ mod tests {
     ///
     /// solo 命令（计时打印走测试 stdout；勿与全库并发跑，独占桌面更稳）：
     /// `cargo test --manifest-path native/Cargo.toml -p gs-win --lib -- --ignored stage_smoke --nocapture`
+    /// 会话重启回归（dev 侧 E_FAIL 刷屏排查，2026-12-29）：同管线连续
+    /// start_session→首帧→stop_session ×3，验证决策 3 单会话生命周期的
+    /// 可重入性。失败=库内 bug（池占位/Close 回滚路径）；通过=dev 刷屏为
+    /// 环境因素（前台窗口不可捕获等），舞台线程须退避而非硬重试。
+    /// solo 命令：`cargo test --manifest-path native/Cargo.toml -p gs-win --lib -- --ignored restart_smoke --nocapture`
+    #[test]
+    #[ignore = "真实 GPU/桌面冒烟：同上"]
+    fn restart_smoke_session_cycle() {
+        use crate::capture::{CaptureItem, CapturePipeline, SessionOptions};
+        let _ = crate::dpi::set_process_dpi_aware_pm_v2();
+        let hinstance = unsafe { GetModuleHandleW(None) }.unwrap().into();
+        let class_name = w!("GuideSenseSmokeTarget");
+        unsafe {
+            let wc = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(target_proc),
+                hInstance: hinstance,
+                lpszClassName: class_name,
+                ..Default::default()
+            };
+            let _ = RegisterClassExW(&wc); // 同进程重复注册返回 0，容忍
+        }
+        let target = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                class_name,
+                w!("GuideSense Restart Smoke"),
+                WS_POPUP,
+                60,
+                60,
+                480,
+                270,
+                None,
+                None,
+                Some(hinstance),
+                None,
+            )
+        }
+        .expect("create restart smoke target");
+        unsafe {
+            let _ = ShowWindow(target, SW_SHOWNOACTIVATE);
+            let _ = windows::Win32::Graphics::Gdi::UpdateWindow(target);
+        }
+        pump_for(300);
+        let item = CaptureItem::create_for_window(target).expect("create_for_window");
+        let mut pipe = CapturePipeline::open(
+            Some(item.size()),
+            2,
+            windows::Graphics::DirectX::DirectXPixelFormat::B8G8R8A8UIntNormalized,
+        )
+        .expect("pipeline open");
+        for round in 1..=3 {
+            let t0 = Instant::now();
+            let res = pipe.start_session(&item, &SessionOptions::default());
+            match res {
+                Ok((w, h)) => println!("restart round {round}: start ok {w}x{h}"),
+                Err(e) => panic!("restart round {round}: start_session 失败: {e:?}"),
+            }
+            // 首帧预算放宽到 500ms：本测试判可重入性，不重判预算（预算归 stage_e2e）。
+            let mut got = false;
+            while t0.elapsed() < std::time::Duration::from_millis(500) {
+                if pipe.poll_frame().unwrap().is_some() {
+                    got = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            assert!(got, "restart round {round}: 500ms 内无帧");
+            pipe.stop_session().expect("stop_session");
+            assert!(
+                pipe.poll_frame().unwrap().is_none(),
+                "restart round {round}: stop 后仍有帧（应 IDLE）"
+            );
+            println!(
+                "restart round {round}: 首帧+停止 ok（{:.1}ms）",
+                t0.elapsed().as_secs_f64() * 1000.0
+            );
+            std::thread::sleep(std::time::Duration::from_millis(80));
+        }
+        unsafe {
+            let _ = DestroyWindow(target);
+        }
+    }
+
     #[test]
     #[ignore = "真实 GPU/桌面捕获冒烟：需交互会话；判据与 solo 命令见函数文档"]
     fn stage_smoke_real_frames() {

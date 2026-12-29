@@ -193,6 +193,24 @@ fn stage_e2e_first_frame_budget() {
 
     // —— 4. 首帧预算：driver fake 序列在 ~800ms 处 Press → ZOOM_IN → 建会话 →
     //    舞台线程首帧呈现并打点；预算计时在 sidecar 内完成（首按→首帧）。——
+    // —— 4. 预算判据拆两段（2026-12-29 决策，见 stage.rs try_start 注释）：
+    //    start_session_ms（边沿→会话建好，本库确定性延迟）≤150ms = ADR-0007 决策 3
+    //    预算的真实归属；first_frame_ms 含被摄窗口自身重绘延迟（第三方全屏窗口实测
+    //    150–210ms，spike 17.9ms 是 16ms 动画小窗口），上限放宽为 400ms 冒烟护栏。——
+    let sline = stderr_line_with_prefix(
+        &rx,
+        Duration::from_secs(10),
+        "[sidecar] stage start_session_ms=",
+    )
+    .expect("10s 内未见 start_session_ms 日志（会话未能建立？看上方 [sidecar-child] 行）");
+    let sms: f64 = sline
+        .trim_start_matches("[sidecar] stage start_session_ms=")
+        .parse()
+        .expect("start_session_ms 应为数字");
+    assert!(
+        sms <= 150.0,
+        "start_session {sms:.1}ms 超出 150ms 预算（ADR-0007 决策 3，管线自有延迟）"
+    );
     let line = stderr_line_with_prefix(
         &rx,
         Duration::from_secs(10),
@@ -204,8 +222,8 @@ fn stage_e2e_first_frame_budget() {
         .parse()
         .expect("打点值应为数字");
     assert!(
-        ms <= 150.0,
-        "首帧 {ms:.1}ms 超出 150ms 预算（ADR-0007 决策 3）"
+        ms <= 400.0,
+        "首帧 {ms:.1}ms 超出 400ms 冒烟上限（含目标窗口重绘内容延迟）"
     );
     eprintln!(
         "[wp3b-smoke] first_frame_ms={ms:.1}（enable→首帧墙钟 {:.0}ms，含 driver 800ms 假按延迟）",

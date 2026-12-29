@@ -337,6 +337,9 @@ pub struct CapturePipeline {
     pool_format: DirectXPixelFormat,
     pool_w: i32,
     pool_h: i32,
+    /// 当前池对象是否已承载过一次 CreateCaptureSession（一会话一池约束的跟踪位：
+    /// 已绑定的池 Close 后再 CreateCaptureSession 返回 E_FAIL，见 start_session 注释）。
+    pool_used: bool,
     session: Option<ActiveSession>,
     /// start_session 建、stop_session 毁；舞台 render 直接以此纹理为采样源。
     capture_tex: Option<ID3D11Texture2D>,
@@ -346,7 +349,8 @@ pub struct CapturePipeline {
 impl CapturePipeline {
     /// 决策 3“开启时建设备/帧池，不建会话”。
     /// - `size_hint`：建池初始尺寸；None → 主显示器 GetSystemMetrics 兜底 (1920,1080)。
-    ///   实际会话尺寸在 start_session 里按 item 尺寸 Recreate（spike 直接用 item 尺寸建池，
+    ///   实际会话尺寸在 start_session 里**重建为 item 尺寸的新池**（一会话一池，
+    ///   见 start_session 注释；spike 直接用 item 尺寸建池，
     ///   但产品 open 发生在知道 item 之前——会话开启时机与 ZOOM_IN 目标窗口解耦）。
     /// - `buffers`：帧池缓冲数，spike 判据 1..=16（capture.rs:75），越界直接 Invalid。
     /// - `format`：WP3a 仅支持 B8G8R8A8UIntNormalized（舞台/track 全链按 packed BGRA 设计）。
@@ -392,6 +396,7 @@ impl CapturePipeline {
             pool,
             pool_buffers: buffers,
             pool_format: format,
+            pool_used: false,
             pool_w: size.0,
             pool_h: size.1,
             session: None,
@@ -430,10 +435,14 @@ impl CapturePipeline {
                     .to_string(),
             ));
         }
+        // 一会话一池（2026-12-29 真机回归 restart_smoke 实测：同一池对象在上会话
+        // Close 后再 CreateCaptureSession 恒返 E_FAIL 0x8000FFFF）。已绑定过或尺寸
+        // 不符 → 重建全新池；open 后的首个会话直接复用 open 建的池（大窗口建池
+        // ~50–150ms，e2e start_session_ms 实测教训——首启路径零额外成本）。
         let (w, h) = item.size();
         let (w, h) = (w as i32, h as i32);
-        if w != self.pool_w || h != self.pool_h {
-            self.pool.Recreate(
+        if self.pool_used || w != self.pool_w || h != self.pool_h {
+            self.pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
                 &self.gfx.rt_device.0,
                 self.pool_format,
                 self.pool_buffers as i32,
@@ -445,6 +454,7 @@ impl CapturePipeline {
             self.pool_w = w;
             self.pool_h = h;
         }
+        self.pool_used = true;
         let session = self.pool.CreateCaptureSession(item.raw())?;
         // 两项都软处理（spike 实测：wincap.rs:607 cursor `let _ =`；capture.rs:96 border
         // 失败仅记录）。失败不阻断主会话；真不支持的构建上黄框/光标按系统默认。
@@ -544,19 +554,20 @@ impl CapturePipeline {
         let _ = active.session.Close();
         self.capture_tex = None;
         self.frame_size = None;
-        if self.pool_w != POOL_PLACEHOLDER_W || self.pool_h != POOL_PLACEHOLDER_H {
-            self.pool.Recreate(
-                &self.gfx.rt_device.0,
-                self.pool_format,
-                self.pool_buffers as i32,
-                SizeInt32 {
-                    Width: POOL_PLACEHOLDER_W,
-                    Height: POOL_PLACEHOLDER_H,
-                },
-            )?;
-            self.pool_w = POOL_PLACEHOLDER_W;
-            self.pool_h = POOL_PLACEHOLDER_H;
-        }
+        // IDLE 态释放会话占用的帧缓冲：重建为占位尺寸的**新池对象**并标记未绑定
+        // （与 start_session 的"一会话一池"约束对称；旧池随赋值释放）。
+        self.pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+            &self.gfx.rt_device.0,
+            self.pool_format,
+            self.pool_buffers as i32,
+            SizeInt32 {
+                Width: POOL_PLACEHOLDER_W,
+                Height: POOL_PLACEHOLDER_H,
+            },
+        )?;
+        self.pool_w = POOL_PLACEHOLDER_W;
+        self.pool_h = POOL_PLACEHOLDER_H;
+        self.pool_used = false;
         Ok(())
     }
 
