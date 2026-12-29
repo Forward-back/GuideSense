@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 文档版本 | v0.8 |
-| 更新日期 | 2026-12-28 |
+| 更新日期 | 2026-12-29 |
 | 关联文档 | `docs/ROADMAP.md`、`docs/ARCHITECTURE.md`、`README.md`、`docs/M1-bootstrap.md`、`docs/decisions/ADR-0005-stage0-gnu-toolchain-fallback.md`、`docs/decisions/ADR-0006-mvp-engineering-alignment.md`、`docs/decisions/ADR-0007-m1-boundary-alignment.md` |
 
 ---
@@ -407,3 +407,54 @@
 ### 下一步
 
 按 P0 顺序开工：overlapped 改造 → 解除 ignore 跑绿 → 活体集成全绿 → 提交 push → `pnpm dev` 留证据；MSVC CDN 复测结果与本轮收口结论回写本节。
+
+---
+
+## 2026-12-29 M1 收口：overlapped 泵落地、TS 侧真根因修复与门禁全绿
+
+> 本节取代 2026-12-29「开工对齐」节的 P0 待办状态：**P0 第 1–5 项全部完成**；MSVC 复测仍不达标（继续 GNU，不阻塞）。
+
+### 已完成（native：§9.2.0 泵）
+
+- `native/crates/gs-win/src/pipe.rs`：服务端实例改 `FILE_FLAG_OVERLAPPED`；新增 `RawHandle`/`Ovl`（每操作独立 manual-reset event，`GetOverlappedResultEx` 等待）、`ov_read_exact`/`ov_write_all`（受理 `ERROR_IO_PENDING`）、`ServerConn`（`Arc` 句柄，Drop 唯一 CloseHandle）、`Pump`（`issue_read`/`finish_io`/`wait_any` 单 IO 线程）、`RingReader`（impl Read 读回传）与 `PumpWriter`（impl Write 只入队，跨线程安全）。对外 `PipeConn` 同步路径保留（客户端侧同步句柄，不受泵约束）。
+- `accept()` 顺带修正：`ConnectNamedPipe` IO_PENDING 完成后检查 `ovl.result()`，异常（如被取消）返回错误让调用方重建实例，不再带病握手；`CreateNamedPipeW` 失败/安全描述符释放路径不变。
+- `native/crates/gs-sidecar/src/server.rs`：`serve_conn` 重写为泵循环——心跳（`spawn_heartbeat`）与 driver 帧全部经 `PumpWriter` 入队进泵，任何其它线程不再直写管道句柄（旧版正是心跳与读循环在同一同步句柄上互卡的死点）；`run_pipe` accept 循环对 `Rejected`/普通错误保持韧性（拒绝不断环、错误 50ms 退避重建）。
+- `driver::step_at` 纯函数化（时间入参、无 I/O），泵内按 `health_interval` 驱动发帧。
+- 解除两条 `#[ignore]` 并转绿：
+  - `gs-win` `pipe::tests::concurrent_read_write_same_pipe`：改写为泵形态断言——读线程 ring 等数据期间，另一线程经 `PumpWriter` 入队 5 字节必须立即成功（旧同步版此处卡死）。
+  - `gs-sidecar` `tests/pipe_ipc.rs` `pipe_full_lifecycle`：全生命周期（GSIP 握手→hello/hello_ack→未握手 Fatal→config.update→render.sync→engage 发帧→shutdown），并按计划补断言：≥2 个 `seq>0` 且无 `reply_to` 的周期 health 帧真实到达（泵存活证明）、shutdown 后 health ack `reply_to=99`、`render_sync_seq=4`、发帧期间 scale 恒 >1.0。
+- 新增回归 `accept_survives_reject_and_serves_next`（`tests/pipe_ipc.rs`）：坏 token 被拒后服务端立即重建实例并服务下一个合法客户端——锁死本轮排查中「单实例被失败尝试吃掉」的坑。
+- 门禁：`cargo build --workspace` 无告警；`cargo test --workspace` 44/44 绿（gs-protocol 15 + pipe_ipc 2 + accept 回归 + gs-win 25 等）。
+
+### 已完成（TS 侧收口：集成红的真根因不是泵）
+
+- 排查结论：12-28 记录的 `pnpm test` 3 failed（"closed before ack"）与管道无关——服务端 trace 实证 GSIP 握手、hello_ack、view/health 帧全部正常到达 Electron 的 socket。真根因是 `src/main/src/sidecar/client.ts` 声明了 `ack` 事件但**从未 emit**（`onAck()` 只置 state），`supervisor.ts:119` 同样在等这个死事件。
+- 修复：`onAck(msg)` 在 `state="online"` 后 `emit("ack", msg)`；调用点 `msg as HelloAckMsg`（`parseControlIn` 对未知 kind 回退 `{kind:string}`，TS2345）。
+- `tests/integration/sidecar.test.ts` 两处契约级修正：
+  1. control 监听改挂到 `connect()` **之前**——`hello_ack` 的 control 事件与 ack 事件同批同步发出，await 返回后再挂必丢（原 "expected undefined to be defined"）。
+  2. capabilities 断言改为 M1 真值：`mirrorZoom=true`、`magnifier` 依运行时探测（`typeof boolean`）、`capture=false`、`tracking=false`、degraded 必含 `capture`——与 `server.rs` hello_ack 诚实上报（capture 未实现见 degraded 明细）对齐；原断言 `capture:true` 是从未成立的期望。
+- 门禁：`corepack pnpm typecheck` 0 错；`GS_RUN_INTEGRATION=1 pnpm test` **45/45 绿**（含 6 项活体 sidecar 集成，731ms）。
+
+### pnpm dev 首起取证（12:21–12:24）
+
+- 环境修正：`scripts/dev.mjs` 的 `start()` 现剔除子进程环境中的 `ELECTRON_RUN_AS_NODE`——pnpm 生命周期会注入该变量，electron.exe 继承后退化为纯 node，主进程首行 `app.requestSingleInstanceLock` 即崩（本轮首起实测）。dev 需 `GS_PNPM` 指向 corepack 的 `pnpm-native.exe`（`.cmd` 在 `spawnSync shell:false` 下 EINVAL，Node 安全策略所致）。
+- 构建链：cargo debug ✓ → `gen:protocol` 42 模块 ✓ → `tsc -b` ✓ → vite 5173/5174/5175 全部 ready（`localhost` 可达；`127.0.0.1` 直连探测不通为 vite 默认绑定 ::1 所致，非缺陷）。
+- 运行证据：electron 进程树 5 进程稳定存活 >90s；`gs-sidecar` pid 12652 无重启（若泵或心跳失效，watchdog `health-silence` 会触发重连换 pid——pid 稳定即连接存活证据）；退出后零孤儿（`taskkill /T` 树收干净）。
+- 视觉留证边界：Ctrl+Alt+Z 前后全屏截图像素 diff 0.00%——M1 mirrorZoom 覆盖层无真实捕获内容（`capture` capability 为 false，WGC/DXGI 抓帧属 M1.5），观感验收并入 owner 的 `spikes/stage0/RESULTS.md` §7 人工清单，与「透明覆盖层观感」runtime 观察项一并处理。
+- 热键注册无「注册失败/无处理器」告警。
+
+### MSVC CDN 复测（12:25，本轮对齐第 4 项）
+
+- DNS 仍解析到金山云 `k256.gslb.ksyuncdn.com`（119.188.45.8–10）。直连 curl `https://aka.ms/vs/17/release/vs_buildtools.exe` 15s 实测 **3.2 KB/s**（47,911 字节，HTTP 200，本轮未断连）；系统代理 `127.0.0.1:7890` 当前不可达（curl http=000）。
+- 判定：不达标（与 12-22/12-23 一致量级）→ 继续 GNU 工具链，不阻塞 M1 收口；安装动作仍留 owner 侧（UAC）。
+
+### 提交与推送
+
+- 本轮收口改动（7 文件：pipe.rs/server.rs/lib.rs/pipe_ipc.rs/client.ts/sidecar.test.ts/dev.mjs + 文档）提交于 `m1/skeleton`。
+- push 结果：见下一节/提交后回写。
+
+### 下一步
+
+1. `git push origin m1/skeleton`（本轮对齐第 3 项：agent 执行；若再遇代理故障记录现象）。
+2. P1 启动：spike 代码迁入 `native/`（ADR-0007 决策 4 映射表）；M1.5 WGC/DXGI 抓帧进 `capture` 能力位。
+3. owner：§7 人工目视验收；网络窗口期安装 MSVC 后删 `rust-toolchain.toml` 复测。

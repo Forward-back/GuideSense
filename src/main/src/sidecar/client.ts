@@ -153,17 +153,19 @@ export class SidecarClient extends EventEmitter<ClientEvents> {
 				this.destroy();
 				return;
 			}
-			if (msg.kind === "hello_ack" && this.state === "handshaking") this.onAck();
+			// parseControlIn 对未知 kind 回退 {kind:string}，此处 kind 命中即 HelloAckMsg。
+			if (msg.kind === "hello_ack" && this.state === "handshaking") this.onAck(msg as HelloAckMsg);
 			this.emit("control", msg);
 		}
 	}
 
-	private onAck(): void {
+	private onAck(msg: HelloAckMsg): void {
 		if (this.handshakeTimer) {
 			clearTimeout(this.handshakeTimer);
 			this.handshakeTimer = null;
 		}
 		this.state = "online";
+		this.emit("ack", msg);
 		this.watchdogTimer = setInterval(() => {
 			const silence = Date.now() - this.lastInboundAt;
 			if (silence > HEARTBEAT_INTERVAL_MS * HEARTBEAT_DEAD_AFTER_MISSES) this.fail("health-silence");

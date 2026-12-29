@@ -20,7 +20,11 @@ function run(cmd, cmdArgs, opts = {}) {
 }
 
 function start(name, cmd, cmdArgs, env = {}) {
-  const child = spawn(cmd, cmdArgs, { cwd: repoRoot, stdio: "inherit", shell: false, env: { ...process.env, ...env } });
+  const childEnv = { ...process.env, ...env };
+  // pnpm 生命周期注入 ELECTRON_RUN_AS_NODE=1：被 electron.exe 继承会退化为纯 node 进程，
+  // require("electron").app 变 undefined（主进程首行即崩）。GUI 子进程一律剔除。
+  delete childEnv.ELECTRON_RUN_AS_NODE;
+  const child = spawn(cmd, cmdArgs, { cwd: repoRoot, stdio: "inherit", shell: false, env: childEnv });
   child.on("exit", (code, signal) => {
     console.log(`[${name}] 退出 code=${code} signal=${signal}`);
     if (!closing) shutdown(code ?? 1);

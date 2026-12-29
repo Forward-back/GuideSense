@@ -50,7 +50,6 @@ fn wait_for(
     loop {
         assert!(start.elapsed() < budget, "等待目标帧超时");
         let f = read_frame(conn).expect("read frame");
-        eprintln!("[rca] rx kind=0x{:02X} flags={} seq={} len={}", f.kind, f.flags, f.seq, f.payload.len()); // TEMP
         if let Some(msg) = parse_outbound(&f) {
             if pred(&f, &msg) {
                 return f;
@@ -59,13 +58,10 @@ fn wait_for(
     }
 }
 
-// 当前 `serve_conn` 仍是同步 I/O：心跳/驱动线程与 `message_loop` 在同一个管道实例上做同步
-// ReadFile/WriteFile 会互卡（实测见 `native/crates/gs-win/src/pipe.rs` 的
-// `pipe::tests::concurrent_read_write_same_pipe`，约束见 `docs/ARCHITECTURE.md` §9.2.0）。
-// 表现是本用例不失败而是**挂起**（`serve_conn` 收尾 `join()` 等不到写线程返回），
-// 所以先 ignore 而不是删掉或放宽断言：overlapped 单 IO 线程泵落地后**必须去掉本 `#[ignore]`**，
-// 并在其中补上「至少 2 个 `seq > 0` 且无 `reply_to` 的 health 帧真正到达客户端」的断言。
-#[ignore = "同步 I/O 下心跳与读循环互卡会挂起；overlapped 泵落地后解除并加 seq>0 断言"]
+// 2026-12-29：§9.2.0 overlapped 单线程泵已落地（gs_win::pipe::Pump），本用例按
+// 计划解除 ignore，并补上「至少 2 个 seq>0 且无 reply_to 的周期 health 帧真正
+// 到达客户端」断言（旧同步 I/O 版这里会因心跳/读循环互卡而挂起——step7 的
+// while 循环正是当时的死点）。
 #[test]
 fn pipe_full_lifecycle() {
     let name = test_pipe_name();
@@ -89,11 +85,9 @@ fn pipe_full_lifecycle() {
 
     // —— 2. 正确 token ——
     let t_conn = Instant::now();
-    eprintln!("[rca] step2 connecting"); // TEMP
     let (mut conn, ack) = connect_pipe(&name, token, Duration::from_secs(5)).expect("connect");
     assert_eq!(ack.status, HandshakeStatus::Ok);
     assert_eq!(ack.server_pid, std::process::id());
-    eprintln!("[rca] step2 connected"); // TEMP
 
     // —— 3. hello 之前的裸消息必须被 NotHandshaked fatal 拒绝（新实例已 reset 会话）——
     // 注：hello 前的守卫在 serve_conn 新 Session 上生效，先发一条 config.update：
@@ -105,11 +99,9 @@ fn pipe_full_lifecycle() {
         100,
     ))
     .unwrap();
-    eprintln!("[rca] step3 prehello sent"); // TEMP
     let f = wait_for(&mut conn, Duration::from_secs(3), |_, m| {
         matches!(m, SidecarOutbound::Fatal(_))
     });
-    eprintln!("[rca] step3 fatal got kind=0x{:02X}", f.kind); // TEMP
     assert_eq!(f.kind, MsgKind::Fatal.code());
     assert_eq!(f.flags & gs_protocol::consts::FLAG_REPLY, gs_protocol::consts::FLAG_REPLY);
 
@@ -131,7 +123,6 @@ fn pipe_full_lifecycle() {
         SidecarOutbound::HelloAck(ha) => ha,
         other => panic!("期望 hello_ack，得到 {other:?}"),
     };
-    eprintln!("[rca] step4 hello_ack ok, caps={:?}", ha.capabilities); // TEMP
     assert_eq!(ha.protocol_version, gs_protocol::PROTOCOL_VERSION);
     assert!(ha.capabilities.mirror_zoom);
     assert!(!ha.capabilities.capture, "M1 capture 必须为 false");
@@ -180,9 +171,14 @@ fn pipe_full_lifecycle() {
     let mut view_frames = 0usize;
     let mut engaged_seen = false;
     let mut health_with_frames = 0usize;
+    let mut periodic_health = 0usize;
     let mut scale_below_1_during_frame = false;
     let deadline = Instant::now() + Duration::from_secs(6);
-    while (view_frames < 5 || !engaged_seen || health_with_frames < 1) && Instant::now() < deadline
+    while (view_frames < 5
+        || !engaged_seen
+        || health_with_frames < 1
+        || periodic_health < 2)
+        && Instant::now() < deadline
     {
         let f = read_frame(&mut conn).expect("read frame");
         match f.msg_kind() {
@@ -208,6 +204,9 @@ fn pipe_full_lifecycle() {
                     if h.frames_emitted > 0 {
                         health_with_frames += 1;
                     }
+                    if h.reply_to.is_none() && f.seq > 0 {
+                        periodic_health += 1;
+                    }
                 }
             }
             _ => {}
@@ -216,6 +215,10 @@ fn pipe_full_lifecycle() {
     assert!(view_frames >= 5, "engage 相位应有多帧，实得 {view_frames}");
     assert!(engaged_seen, "状态迁移必须广播 zoom.state");
     assert!(health_with_frames >= 1, "health 必须回报 frames_emitted>0");
+    assert!(
+        periodic_health >= 2,
+        "至少 2 个 seq>0 无 reply_to 的周期 health 应到达（泵存活证明），实得 {periodic_health}"
+    );
     assert!(!scale_below_1_during_frame, "发帧时 scale 必 >1.0");
     assert!(server.frames_emitted() >= view_frames as u64);
 

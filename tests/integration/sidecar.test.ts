@@ -52,6 +52,8 @@ describe.skipIf(process.env.GS_RUN_INTEGRATION !== "1")("gs-sidecar 集成", () 
 		let lastErr = "unknown";
 		while (Date.now() < deadline) {
 			const c = new SidecarClient();
+			// hello_ack 的 control 事件与 ack 事件同批同步发出，必须在 connect 之前挂监听。
+			c.on("control", (m) => controls.push(m));
 			const settled = await new Promise<"ack" | "fail" | "timeout">((resolveSettle) => {
 				const timer = setTimeout(() => resolveSettle("timeout"), 2000);
 				timer.unref?.();
@@ -76,7 +78,6 @@ describe.skipIf(process.env.GS_RUN_INTEGRATION !== "1")("gs-sidecar 集成", () 
 				});
 			});
 			if (settled === "ack") {
-				c.on("control", (m) => controls.push(m));
 				client = c;
 				return c;
 			}
@@ -95,13 +96,14 @@ describe.skipIf(process.env.GS_RUN_INTEGRATION !== "1")("gs-sidecar 集成", () 
 		expect(ack).toBeDefined();
 		expect(ack!.protocolVersion).toBe(1);
 		expect(typeof ack!.serverPid).toBe("number");
-		expect(ack!.capabilities).toMatchObject({
-			mirrorZoom: true,
-			magnifier: true,
-			capture: true,
-			tracking: false, // M2
-		});
+		// M1 语义：mirrorZoom 恒真；magnifier 依运行时探测；capture/tracking 未实现=false，
+		// 且必须出现在 degraded（诚实上报，前端据此降级提示）。
+		expect(ack!.capabilities.mirrorZoom).toBe(true);
+		expect(typeof ack!.capabilities.magnifier).toBe("boolean");
+		expect(ack!.capabilities.capture).toBe(false);
+		expect(ack!.capabilities.tracking).toBe(false);
 		expect(Array.isArray(ack!.degraded)).toBe(true);
+		expect(ack!.degraded.map((d) => d.feature)).toContain("capture");
 	});
 
 	it("config.update 有响应（health.replyTo 或 configVersion 前进）", { timeout: 15000 }, async () => {

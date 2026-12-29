@@ -1,5 +1,13 @@
 //! 命名管道传输（迁移自 spikes/stage0/src/ipc.rs 的 S-7 已验证代码，泛化 + 加 ACL）。
 //!
+//! 模式分工（§9.2.0，2026-12-29 overlapped 重写）：
+//! - **服务端**：管道实例以 `FILE_FLAG_OVERLAPPED` 创建；握手（accept）用事件阻塞
+//!   单线程完成，握手后句柄**只能**经 `ServerConn::into_pump()` 由单 IO 线程泵读/写。
+//!   其它线程一律通过 `RingReader`（impl Read）与 `PumpWriter`（impl Write，只入队）
+//!   间接 I/O，杜绝“同一实例并发同步读/写互卡”（pipe.rs 旧复现用例的根因）。
+//! - **客户端**（Electron TS 侧 / 集成测试）：`connect_pipe` 打开的是同步句柄，
+//!   维持 std Read/Write 旧行为，不受服务端 overlapped 化影响。
+//!
 //! 传输层握手（GSIP，§9.1 之外的 18B/11B 前导帧，spike 原格式）：
 //!   client→server `"GSIP" | u16 version | u64 token | u32 client_pid`（18B）
 //!   server→client `"GSIP" | u16 version | u8 status | u32 server_pid`（11B）
@@ -11,17 +19,21 @@
 //! 注：SDDL 没有“当前用户”别名（如 `ID` 是非法写法，转换会报 ERROR_INVALID_SECURITY_DESCR），
 //! 必须先取真实 SID 再拼接。
 
+use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, LocalFree, ERROR_HANDLE_EOF, ERROR_MORE_DATA,
-    ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
+    CloseHandle, GetLastError, LocalFree, WAIT_TIMEOUT, ERROR_HANDLE_EOF, ERROR_IO_PENDING,
+    ERROR_MORE_DATA, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
 };
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -31,14 +43,18 @@ use windows::Win32::Security::{
     TokenUser,
 };
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_CREATION_DISPOSITION, FILE_SHARE_MODE,
-    FILE_TYPE_PIPE, GetFileType, PIPE_ACCESS_DUPLEX, ReadFile,
+    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_CREATION_DISPOSITION, FILE_FLAG_OVERLAPPED,
+    FILE_SHARE_MODE, FILE_TYPE_PIPE, GetFileType, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
 };
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
     PIPE_WAIT,
 };
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+use windows::Win32::System::Threading::{
+    CreateEventW, GetCurrentProcess, OpenProcessToken, SetEvent, WaitForMultipleObjects,
+    WaitForSingleObject, INFINITE,
+};
 
 use gs_protocol::consts::{
     HANDSHAKE_ACK_SIZE, HANDSHAKE_REQ_SIZE, HANDSHAKE_VERSION, PIPE_BUF_SIZE,
@@ -271,9 +287,10 @@ impl PipeServer {
         self.token
     }
 
-    /// 阻塞等待一个客户端并完成 GSIP 握手。
+    /// 阻塞等待一个客户端并完成 GSIP 握手（overlapped 句柄上以事件阻塞，单线程无并发）。
     /// token 错误时回 TokenRejected 并返回 Err——调用方循环重试即可继续服务。
-    pub fn accept(&self) -> Result<PipeConn, PipeError> {
+    /// 返回的 ServerConn 只能经 `into_pump()` 做后续 I/O（§9.2.0）。
+    pub fn accept(&self) -> Result<ServerConn, PipeError> {
         let wname = wide(&self.name);
         // 一次性 SD：CreateNamedPipeW 内部复制，返回后立即 LocalFree（含失败路径）。
         let (sa, psd) = build_pipe_sd()?;
@@ -284,11 +301,13 @@ impl PipeServer {
         // PIPE_TYPE_BYTE 等常量本身即 NAMED_PIPE_MODE，直接位或。
         let pipe_mode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT;
         let handle = unsafe {
-            // unsafe 不变量：wname/sa_ptr 在本调用期间存活；返回句柄要么立即
-            // CloseHandle，要么交给 PipeConn（File）接管，二选一不重复。
+            // unsafe 不变量：wname/sa_ptr 在本调用期间存活；返回句柄从此由
+            // conn_handle（Arc<OwnedHandle>，Drop 唯一一次 CloseHandle）接管，含全部
+            // 错误路径。FILE_FLAG_OVERLAPPED 意味着本句柄后续 I/O 必须携带
+            // OVERLAPPED，同步 Read/Write 一律禁止（§9.2.0 泵约束）。
             CreateNamedPipeW(
                 PCWSTR(wname.as_ptr()),
-                PIPE_ACCESS_DUPLEX,
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
                 pipe_mode,
                 1, // 单实例：同一时刻仅一个控制平面连接
                 PIPE_BUF_SIZE,
@@ -304,15 +323,24 @@ impl PipeServer {
         if handle == INVALID_HANDLE_VALUE {
             return Err(last_err("CreateNamedPipeW"));
         }
+        let conn_handle = Arc::new(OwnedHandle(handle));
 
-        let connect = unsafe {
-            // unsafe 不变量：handle 为刚创建的有效管道实例句柄，阻塞模式无 overlapped。
-            ConnectNamedPipe(handle, None)
-        };
-        if let Err(e) = connect {
+        let mut ovl = Ovl::new()?;
+        match unsafe {
+            // unsafe 不变量：handle 为刚创建的有效管道实例句柄；ovl 的 OVERLAPPED
+            // 与 hEvent 在本次调用及其 wait/result 期间保持存活。
+            ConnectNamedPipe(handle, Some(&mut ovl.ov))
+        } {
+            Ok(()) => {}
             // 客户端可能已先完成连接：ERROR_PIPE_CONNECTED 视为成功（spike 同款处理）。
-            if e.code() != ERROR_PIPE_CONNECTED.to_hresult() {
-                let _ = unsafe { CloseHandle(handle) };
+            Err(e) if e.code() == ERROR_PIPE_CONNECTED.to_hresult() => {}
+            Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
+                ovl.wait();
+                // 连接完成但结果异常（如被取消）：不可继续握手，报错让调用方重建实例。
+                ovl.result(handle)
+                    .map_err(|gle| PipeError::Win32(format!("ConnectNamedPipe result {gle}")))?;
+            }
+            Err(e) => {
                 return Err(PipeError::Win32(format!(
                     "ConnectNamedPipe {}",
                     e.code().0 as u32
@@ -320,17 +348,13 @@ impl PipeServer {
             }
         }
 
-        // 以下句柄所有权归 conn（错误路径也经 conn drop 关闭）。
-        // SAFETY: handle 为新建有效管道句柄，唯一转移给 PipeConn。
-        let mut conn = unsafe { PipeConn::from_handle(handle) };
-
-        // 握手字节必须直达 OS（见 read_exact_raw 注释），conn 之后的帧流仍走 std Read。
-        let req_bytes = match read_exact_raw(conn.as_raw_handle(), HANDSHAKE_REQ_SIZE) {
+        // 握手字节直达 OS（不经 CRT 缓冲，旧教训见 read_exact_raw 注释）；
+        // overlapped 句柄用事件阻塞版，read_exact_raw 仅服务客户端同步句柄。
+        let req_bytes = match ov_read_exact(handle, HANDSHAKE_REQ_SIZE) {
             Ok(b) => b,
-            Err(msg) => return Err(PipeError::Win32(format!("req read: {msg}"))),
+            Err(e) => return Err(PipeError::Win32(format!("req read: {e}"))),
         };
-        let req = HandshakeReq::decode(&req_bytes);
-        let req = match req {
+        let req = match HandshakeReq::decode(&req_bytes) {
             Ok(r) => r,
             Err(e) => {
                 let ack = HandshakeAck {
@@ -338,11 +362,10 @@ impl PipeServer {
                     status: HandshakeStatus::Malformed,
                     server_pid: std::process::id(),
                 };
-                let _ = conn.write_all(&ack.encode());
+                let _ = ov_write_all(handle, &ack.encode());
                 return Err(PipeError::from(e));
             }
         };
-
         let status = if req.version != HANDSHAKE_VERSION {
             HandshakeStatus::VersionRejected
         } else if req.token != self.token {
@@ -355,14 +378,14 @@ impl PipeServer {
             status,
             server_pid: std::process::id(),
         };
-        if conn.write_all(&ack.encode()).is_err() {
+        if ov_write_all(handle, &ack.encode()).is_err() {
             return Err(PipeError::Closed);
         }
         if status != HandshakeStatus::Ok {
-            // 拒绝：断开并让调用方继续 accept 下一个客户端。
+            // 拒绝：conn_handle Drop 关句柄，调用方继续 accept 下一个客户端。
             return Err(PipeError::Rejected(status));
         }
-        Ok(conn)
+        Ok(ServerConn { handle: conn_handle })
     }
 }
 
@@ -424,6 +447,465 @@ pub fn stdin_is_pipe() -> bool {
     unsafe { GetFileType(h) == FILE_TYPE_PIPE }
 }
 
+// ---------------------------------------------------------------------------
+// §9.2.0 服务端 overlapped 单线程泵（2026-12-29）
+//
+// 服务端管道句柄是 FILE_FLAG_OVERLAPPED 的：同一句柄上绝不允许两个线程各挂
+// 同步 Read/Write（旧复现用例证明会互卡——挂起 read 占住句柄、写既不回 Ok 也
+// 不回 Err）。全部 I/O 由唯一 pump 线程以 OVERLAPPED 发起；其它线程只经
+// RingReader（读回传）与 PumpWriter（写入队）间接通信。客户端同步句柄不受
+// 影响（async 模式是 per-handle，服务端 overlapped + 客户端同步合法）。
+// ---------------------------------------------------------------------------
+
+/// pump 每次投递给 ReadFile 的缓冲大小。
+const PUMP_READ_CHUNK: usize = 64 * 1024;
+/// 读环形缓冲高水位：超过则 pump 暂停投递新读（TCP 式反压；帧远小于此，仅防御）。
+const RING_HIGH_WATER: usize = 4 * 1024 * 1024;
+/// 写队列深度上限（帧级突发防御；正常流量 = 心跳 1/250ms + 视图帧率，远低于此）。
+const PUMP_MAX_QUEUE: usize = 2048;
+
+/// 所有权包装的管道句柄（服务端 overlapped 实例句柄；Drop 唯一一次 CloseHandle）。
+/// 命名避开 std::os::windows::io::RawHandle（同模块已导入）。
+pub struct OwnedHandle(HANDLE);
+
+// SAFETY: 句柄为内核对象；跨线程使用严格限定在 pump 线程（同步）或
+// CancelIoEx（可任意线程），Send/Sync 只授予包装本身。
+unsafe impl Send for OwnedHandle {}
+unsafe impl Sync for OwnedHandle {}
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            // unsafe 不变量：本类型是句柄唯一所有者（Arc 引用计数保证只 drop 一次）。
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
+/// 一次性 OVERLAPPED + 自持 auto-reset 事件（每次重发 IO 前 reset 事件）。
+struct Ovl {
+    ev: HANDLE,
+    ov: OVERLAPPED,
+}
+
+impl Ovl {
+    fn new() -> Result<Self, PipeError> {
+        // unsafe 不变量：manual_reset=false（等待方各自 reset 复用）、initially_reset=true。
+        let ev = unsafe { CreateEventW(None, false, true, PCWSTR::null()) }
+            .map_err(|e| PipeError::Win32(format!("CreateEventW {}", e.code().0)))?;
+        Ok(Self {
+            ev,
+            ov: OVERLAPPED {
+                hEvent: ev,
+                ..Default::default()
+            },
+        })
+    }
+
+    fn reset(&mut self) {
+        self.ov = OVERLAPPED {
+            hEvent: self.ev,
+            ..Default::default()
+        };
+    }
+
+    fn wait(&self) {
+        // unsafe 不变量：ev 由本 Ovl 持有且存活；同步路径（accept 握手）INFINITE 可接受，
+        // pump 线程不得用本方法（用 WFMO，避免 stop 时卡死）。
+        unsafe {
+            WaitForSingleObject(self.ev, INFINITE);
+        }
+    }
+
+    /// 取完成结果（事件已置位、bWait=false 快速路径）；Err(u32)=Win32 错误码。
+    fn result(&mut self, h: HANDLE) -> Result<u32, u32> {
+        let mut got = 0u32;
+        // unsafe 不变量：ov 是与 h 上某次未完成/已完成 IO 一一对应的 OVERLAPPED。
+        match unsafe { GetOverlappedResult(h, &self.ov, &mut got, false) } {
+            Ok(()) => Ok(got),
+            Err(e) => Err(e.code().0 as u32),
+        }
+    }
+}
+
+/// 在 overlapped 句柄上阻塞读满 n 字节（accept 握手专用，单线程调用）。
+fn ov_read_exact(h: HANDLE, n: usize) -> Result<Vec<u8>, PipeError> {
+    let mut buf: Vec<u8> = Vec::with_capacity(n);
+    let mut ovl = Ovl::new()?;
+    while buf.len() < n {
+        ovl.reset();
+        let want = n - buf.len();
+        let mut got = 0u32;
+        // unsafe 不变量：ovl 存活至 result 取回；缓冲用裸指针切片绕开 Vec 借用
+        // （与 async 写路径同套路），写入范围 [buf.len(), n) 总在本函数管理内。
+        let issued = unsafe {
+            ReadFile(
+                h,
+                Some(std::slice::from_raw_parts_mut(
+                    buf.as_mut_ptr().add(buf.len()),
+                    want,
+                )),
+                Some(&mut got),
+                Some(&mut ovl.ov),
+            )
+        };
+        match issued {
+            Err(e) if e.code() != ERROR_IO_PENDING.to_hresult() => {
+                return Err(PipeError::Win32(format!("readfile {}", e.code().0)));
+            }
+            _ => {}
+        }
+        ovl.wait();
+        match ovl.result(h) {
+            Ok(0) | Err(_) => return Err(PipeError::Closed),
+            Ok(k) => unsafe {
+                // SAFETY: ReadFile 已把 [len, len+k) 初始化；len+k <= n == capacity。
+                buf.set_len(buf.len() + k as usize);
+            },
+        }
+    }
+    Ok(buf)
+}
+
+/// 在 overlapped 句柄上阻塞写完整段（accept 握手应答专用）。
+fn ov_write_all(h: HANDLE, bytes: &[u8]) -> Result<(), PipeError> {
+    let mut off = 0usize;
+    let mut ovl = Ovl::new()?;
+    while off < bytes.len() {
+        ovl.reset();
+        let mut got = 0u32;
+        // unsafe 不变量：bytes 由调用方保证存活至本函数返回。
+        let issued = unsafe {
+            WriteFile(
+                h,
+                Some(&bytes[off..]),
+                Some(&mut got),
+                Some(&mut ovl.ov),
+            )
+        };
+        match issued {
+            Err(e) if e.code() != ERROR_IO_PENDING.to_hresult() => {
+                return Err(PipeError::Win32(format!("writefile {}", e.code().0)));
+            }
+            _ => {}
+        }
+        ovl.wait();
+        match ovl.result(h) {
+            Ok(0) | Err(_) => return Err(PipeError::Closed),
+            Ok(k) => off += k as usize,
+        }
+    }
+    Ok(())
+}
+
+/// pump → RingReader 的读回传缓冲。
+struct RingState {
+    buf: VecDeque<u8>,
+    closed: bool,
+}
+
+struct Ring {
+    st: Mutex<RingState>,
+    cv: Condvar,
+}
+
+/// 泵读端的消费视图（供 message_loop 等按帧同步读取；非管道句柄，纯内存）。
+pub struct RingReader {
+    ring: Arc<Ring>,
+}
+
+impl Read for RingReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let mut st = self.ring.st.lock().unwrap_or_else(|e| e.into_inner());
+        // 阻塞直到有数据；缓冲关闭且排空后返回 Ok(0)=EOF（上层 read_frame 转 UnexpectedEof）。
+        while st.buf.is_empty() && !st.closed {
+            st = self.ring.cv.wait(st).unwrap_or_else(|e| e.into_inner());
+        }
+        if st.buf.is_empty() {
+            return Ok(0);
+        }
+        let n = buf.len().min(st.buf.len());
+        for (i, b) in st.buf.drain(..n).enumerate() {
+            buf[i] = b;
+        }
+        Ok(n)
+    }
+}
+
+/// 泵写端的入队视图（impl Write；write_all 即整段入队）。
+pub struct PumpWriter {
+    q: Arc<Mutex<VecDeque<Vec<u8>>>>,
+    wake: Arc<OwnedHandle>,
+    alive: Arc<AtomicBool>,
+}
+
+// SAFETY: 成员本身全部线程安全（Arc/Mutex/AtomicBool/RawHandle 已声明 unsafe Send+Sync）。
+unsafe impl Send for PumpWriter {}
+unsafe impl Sync for PumpWriter {}
+
+impl Write for PumpWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if !self.alive.load(Ordering::SeqCst) {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "pump closed"));
+        }
+        let mut q = self.q.lock().unwrap_or_else(|e| e.into_inner());
+        if q.len() >= PUMP_MAX_QUEUE {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "pump queue full"));
+        }
+        q.push_back(buf.to_vec());
+        drop(q);
+        // unsafe 不变量：wake.0 为 pump 与写者共同持有的有效 auto-reset 事件句柄。
+        let _ = unsafe { SetEvent(self.wake.0) };
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// 已完成 GSIP 握手的服务端连接：句柄唯一所有者，只能 into_pump 消费。
+pub struct ServerConn {
+    handle: Arc<OwnedHandle>,
+}
+
+impl ServerConn {
+    /// 启动单 IO 线程泵并交出读写视图（§9.2.0 句柄使用约束的唯一合规入口）。
+    pub fn into_pump(self) -> Pump {
+        Pump::start(self.handle)
+    }
+}
+
+/// 服务端连接的 overlapped 单线程泵（ARCHITECTURE §9.2.0）。
+pub struct Pump {
+    handle: Arc<OwnedHandle>,
+    ring: Arc<Ring>,
+    q: Arc<Mutex<VecDeque<Vec<u8>>>>,
+    wake: Arc<OwnedHandle>,
+    alive: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl Pump {
+    fn start(handle: Arc<OwnedHandle>) -> Self {
+        let ring = Arc::new(Ring {
+            st: Mutex::new(RingState {
+                buf: VecDeque::new(),
+                closed: false,
+            }),
+            cv: Condvar::new(),
+        });
+        let q: Arc<Mutex<VecDeque<Vec<u8>>>> = Arc::new(Mutex::new(VecDeque::new()));
+        // wake：写者入队后 SetEvent 的 auto-reset 事件；pump 阻塞在 WFMO 时被唤醒。
+        let wake = match unsafe { CreateEventW(None, false, false, PCWSTR::null()) } {
+            Ok(ev) => Arc::new(OwnedHandle(ev)),
+            Err(_) => Arc::new(OwnedHandle(HANDLE::default())),
+        };
+        let alive = Arc::new(AtomicBool::new(true));
+        let stop = Arc::new(AtomicBool::new(false));
+        let th = {
+            let (h, ring, q, wake, alive, stop) = (
+                handle.clone(),
+                ring.clone(),
+                q.clone(),
+                wake.clone(),
+                alive.clone(),
+                stop.clone(),
+            );
+            thread::spawn(move || pump_thread(h, ring, q, wake, alive, stop))
+        };
+        Self {
+            handle,
+            ring,
+            q,
+            wake,
+            alive,
+            stop,
+            join: Some(th),
+        }
+    }
+
+    /// 读回传视图（每个连接建一个即可；多读者会瓜分同一字节流）。
+    pub fn reader(&self) -> Box<RingReader> {
+        Box::new(RingReader {
+            ring: self.ring.clone(),
+        })
+    }
+
+    /// 写入视图（可 try_clone 式多持：直接新建共享同一队列/事件/存活性）。
+    pub fn writer(&self) -> PumpWriter {
+        PumpWriter {
+            q: self.q.clone(),
+            wake: self.wake.clone(),
+            alive: self.alive.clone(),
+        }
+    }
+
+    /// 停止泵线程并关闭连接（幂等；调用后所有 writer 报 BrokenPipe）。
+    pub fn shutdown(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // unsafe 不变量：wake.0 为有效事件句柄（CreateEventW 失败时为 INVALID，SetEvent 无害失败）。
+        let _ = unsafe { SetEvent(self.wake.0) };
+        // CancelIoEx 兜底唤醒卡在 IO 完成上的 pump（事件等待本身被 wake 打破）。
+        let _ = unsafe { CancelIoEx(self.handle.0, None) };
+        if let Some(j) = self.join.take() {
+            let _ = j.join();
+        }
+    }
+}
+
+impl Drop for Pump {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// pump 唯一 IO 线程：同一时刻至多一个未完成读 + 一个未完成写；全部经事件收割。
+fn pump_thread(
+    handle: Arc<OwnedHandle>,
+    ring: Arc<Ring>,
+    q: Arc<Mutex<VecDeque<Vec<u8>>>>,
+    wake: Arc<OwnedHandle>,
+    alive: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+) {
+    let h = handle.0;
+    // pump 出口公共段：置死、关环、唤醒读方。
+    fn dead_end(ring: &Ring, alive: &AtomicBool) {
+        alive.store(false, Ordering::SeqCst);
+        let mut st = ring.st.lock().unwrap_or_else(|e| e.into_inner());
+        st.closed = true;
+        drop(st);
+        ring.cv.notify_all();
+    }
+
+    let (mut ro, mut wo) = match (Ovl::new(), Ovl::new()) {
+        (Ok(a), Ok(b)) => (a, b),
+        _ => {
+            dead_end(&ring, &alive);
+            return;
+        }
+    };
+    // 读缓冲由 pump 线程长期持有：OVERLAPPED IO 的内存必须活到完成/取消收割
+    // 之后（§9.2.0），本函数返回时才随作用域回收。
+    let mut rbuf = vec![0u8; PUMP_READ_CHUNK];
+    let mut rpending = false;
+    let mut wpending = false;
+    let mut wcur: Vec<u8> = Vec::new();
+
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+        // 补投递：读（未挂起且环形缓冲低于高水位）与写（未挂起且队列非空）各至多一次。
+        if !rpending {
+            let cnt = {
+                let st = ring.st.lock().unwrap_or_else(|e| e.into_inner());
+                st.buf.len()
+            };
+            if cnt < RING_HIGH_WATER {
+                ro.reset();
+                let mut got = 0u32;
+                // unsafe 不变量：rbuf 在本函数作用域内存活且地址稳定（不 resize）；
+                // 同一时刻至多一个未完成读，ro.ov 与之唯一对应。
+                let issued = unsafe {
+                    ReadFile(h, Some(&mut rbuf), Some(&mut got), Some(&mut ro.ov))
+                };
+                match issued {
+                    Ok(()) => {
+                        // 罕见：同步即刻完成（管道缓冲区恰有数据且驱动即返）。
+                        if got > 0 {
+                            let mut st = ring.st.lock().unwrap_or_else(|e| e.into_inner());
+                            st.buf.extend(&rbuf[..got as usize]);
+                            drop(st);
+                            ring.cv.notify_all();
+                        }
+                    }
+                    Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => rpending = true,
+                    Err(_) => break,
+                }
+            }
+        }
+        if !wpending {
+            let next = q.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+            if let Some(bytes) = next {
+                wo.reset();
+                let mut got = 0u32;
+                let issued = unsafe {
+                    WriteFile(h, Some(&bytes), Some(&mut got), Some(&mut wo.ov))
+                };
+                match issued {
+                    Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
+                        wcur = bytes;
+                        wpending = true;
+                    }
+                    Ok(()) => {}
+                    Err(_) => break,
+                }
+            }
+        }
+        // 等待：wake / 读完成 / 写完成 任一；无挂起 IO 时用 10ms 轮询兜底。
+        let mut hs: Vec<HANDLE> = vec![wake.0];
+        let ri = if rpending {
+            hs.push(ro.ev);
+            Some(hs.len() - 1)
+        } else {
+            None
+        };
+        let wi = if wpending {
+            hs.push(wo.ev);
+            Some(hs.len() - 1)
+        } else {
+            None
+        };
+        let timeout = if ri.is_some() || wi.is_some() { INFINITE } else { 10 };
+        // unsafe 不变量：hs 内事件句柄全部由 ro/wo/wake 持有且存活；WFMO 只读等待。
+        let ev = unsafe { WaitForMultipleObjects(&hs, false, timeout) };
+        if ev == WAIT_TIMEOUT {
+            continue;
+        }
+        let k = ev.0 as usize; // WAIT_OBJECT_0 == 0
+        if ri == Some(k) {
+            rpending = false;
+            match ro.result(h) {
+                Ok(got) if got > 0 => {
+                    let mut st = ring.st.lock().unwrap_or_else(|e| e.into_inner());
+                    st.buf.extend(&rbuf[..got as usize]);
+                    drop(st);
+                    ring.cv.notify_all();
+                }
+                // 0 字节 / 错误 = 对端断开或 IO 被取消（取消只在退出路径发生）
+                _ => break,
+            }
+        } else if wi == Some(k) {
+            wpending = false;
+            if wo.result(h).is_err() {
+                break;
+            }
+            wcur.clear();
+        }
+    }
+
+    // 退出：取消并收割全部挂起 IO（OVERLAPPED/缓冲必须在完成或取消后才可回收），再关连接。
+    if rpending || wpending {
+        // unsafe 不变量：句柄仍有效；CancelIoEx 会完成挂起 IO（事件置位、结果 ERROR_OPERATION_ABORTED）。
+        let _ = unsafe { CancelIoEx(h, None) };
+        if rpending {
+            ro.wait();
+            let _ = ro.result(h);
+        }
+        if wpending {
+            wo.wait();
+            let _ = wo.result(h);
+        }
+    }
+    // rbuf/ro/wo 在 kernel 完成或取消全部 IO 后才可回收——上面的收割保证了这一点，
+    // 本函数返回时它们随作用域安全释放。
+    dead_end(&ring, &alive);
+    q.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -443,78 +925,55 @@ mod tests {
         assert_eq!(w, vec![b'a' as u16, b'b' as u16, 0]);
     }
 
-    /// S-M1 复现/回归用例（sidecar 集成 hang 的根因判定）：
-    /// 同一管道实例上，一个线程挂着同步 read（永无数据），另一个线程稍后同步 write
-    /// ——对端必须能在 2s 内收到数据。若本用例超时失败，即证明「并发同步 I/O 于
-    /// 同一实例」互卡，gs-sidecar 必须改成 spike S-7 的 overlapped 单线程泵
-    /// （读挂起 + 写内联）或等价方案；若通过，则 hang 在别处（句柄拆分方式）。
-    ///
-    /// **实测状态（2026-12-28）**：在同步 I/O 版本上本用例为**红**（写线程卡在 `WriteFile`，
-    /// 既不返回 Ok 也不返回 Err，服务端事件通道为空），即互卡假设成立、根因确认。
-    /// 因为它是待修行为的规格而不是当前实现的断言，先 `#[ignore]` 以保持
-    /// `cargo test --workspace` 可作为门禁使用；复现随时可跑：
-    /// `cargo test -p gs-win --lib -- --ignored concurrent_read_write_same_pipe`。
-    /// **overlapped 泵落地后必须去掉本 `#[ignore]` 并要求转绿**（见 `docs/ARCHITECTURE.md` §9.2.0）。
-    #[ignore = "同步 I/O 版本上必红（互卡已实测确认）；overlapped 泵落地后解除并转绿"]
+    /// §9.2.0 回归用例（原 S-M1 互卡复现，overlapped 泵落地后改为「泵工作正常」断言）：
+    /// 服务端单管道实例上，读线程永久阻塞（ring 等数据）期间，另一线程经 PumpWriter
+    /// 写 5 字节——客户端必须 2s 内收到。旧同步 I/O 版此断言实测为红（写卡在
+    /// WriteFile 无返回）；现在读线程只阻塞在内存 ring 上，pump 独占句柄发 IO。
     #[test]
     fn concurrent_read_write_same_pipe() {
         let name = format!(r"\\.\pipe\gs-rwtest-{}", std::process::id());
         let srv = PipeServer::new(name.clone(), 0xABCD);
-        let (rstx, rsrx) = std::sync::mpsc::channel::<(&'static str, String)>();
-
-        let server = {
-            let rstx = rstx.clone();
-            std::thread::spawn(move || {
-                let conn = match srv.accept() {
-                    Ok(c) => c,
-                    Err(e) => {
-                        let _ = rstx.send(("accept", format!("{e}")));
-                        return;
-                    }
-                };
-                // 读端挂起：客户端此后不再发任何字节 → 该 read 永不满足。
-                let mut reader = conn.try_clone().unwrap();
-                let rt = std::thread::spawn(move || {
-                    let mut buf = [0u8; 8];
-                    let _ = reader.read(&mut buf);
-                });
-                // 150ms 后另一线程写 5 字节（模拟心跳线程）。
-                let wx = rstx.clone();
-                let wt = std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(150));
-                    let mut w = conn.try_clone().unwrap();
-                    match w.write_all(b"hello") {
-                        Ok(()) => {
-                            let _ = wx.send(("write-done", String::new()));
-                        }
-                        Err(e) => {
-                            let _ = wx.send(("write-err", e.to_string()));
-                        }
-                    }
-                });
-                let _ = (rt, wt);
-            })
-        };
+        // accept 后台跑（管道实例在 accept 内才创建，先 connect 会超时）。
+        let (ctx, crx) = std::sync::mpsc::channel::<Result<ServerConn, PipeError>>();
+        std::thread::spawn(move || {
+            let _ = ctx.send(srv.accept());
+        });
         let (mut client, ack) = connect_pipe(&name, 0xABCD, Duration::from_secs(2))
             .expect("connect ok");
         assert_eq!(ack.status, HandshakeStatus::Ok);
 
-        let got = std::sync::mpsc::channel::<()>();
-        let (gtxs, gtrx) = (got.0.clone(), got.1);
+        let conn = crx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("accept pending")
+            .expect("accept ok");
+        let mut pump = conn.into_pump();
+
+        // 读端挂起：客户端此后不再发任何字节 → 该 read 一直阻塞在 ring 上。
+        let mut reader = pump.reader();
+        let rt = std::thread::spawn(move || {
+            let mut buf = [0u8; 8];
+            let _ = reader.read(&mut buf);
+        });
+        // 150ms 后另一线程经 PumpWriter 写 5 字节（模拟心跳线程）。
+        let wx = pump.writer();
+        let wt = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            let mut w = wx;
+            w.write_all(b"hello")
+        });
+        wt.join().unwrap().expect("PumpWriter 入队应成功");
+
+        let (gtx, grx) = std::sync::mpsc::channel::<bool>();
         std::thread::spawn(move || {
             let mut buf = [0u8; 5];
-            if client.read_exact(&mut buf).is_ok() && &buf == b"hello" {
-                let _ = gtxs.send(());
-            }
+            let ok = client.read_exact(&mut buf).is_ok() && &buf == b"hello";
+            let _ = gtx.send(ok);
         });
-        let _ = server; // 复现用例只观察对端是否收到字节，不 join 服务端线程（它 detached 后仍在写）
-
-        match gtrx.recv_timeout(Duration::from_secs(2)) {
-            Ok(()) => {} // 无互卡：模型成立
-            Err(_) => panic!(
-                "并发同步读/写互卡复现：挂起 read 的实例上 write 未达对端（服务器侧观察: {:?}）",
-                rsrx.try_iter().collect::<Vec<_>>()
-            ),
-        }
+        assert!(
+            grx.recv_timeout(Duration::from_secs(2)).unwrap_or(false),
+            "客户端 2s 内未收到泵写入的数据（互卡回归点，旧版此处必红）"
+        );
+        pump.shutdown();
+        rt.join().unwrap();
     }
 }

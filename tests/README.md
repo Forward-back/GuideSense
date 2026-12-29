@@ -20,18 +20,16 @@
 
 ## 当前状态
 
-**M1 骨架已在（分支 `m1/skeleton`，2026-12-28）**：`vitest 5.1.2` + `vitest.config.ts`，`tests/unit/i18n.test.ts`（文案键完整性）、`tests/integration/sidecar.test.ts`（活体 sidecar 握手/命令/退出，默认跳过）；控制面单测另置于 `src/main/test/`（`frames`、`settings`、`annotationHistory`）。Rust 侧单测与产品代码同 crate：`gs-protocol` 15、`gs-win` 25（含管道互卡复现）、`gs-sidecar` lib 2 + `native/crates/gs-sidecar/tests/pipe_ipc.rs`。当前门：`pnpm typecheck` / `pnpm test` / `cargo build` / `cargo test --workspace` 全绿；**`GS_RUN_INTEGRATION=1 pnpm test` 未绿**（3 failed，管道同步 I/O 互卡所致，见下）。
+**M1 已收口（分支 `m1/skeleton`，2026-12-29）**：`vitest 5.1.2` + `vitest.config.ts`，`tests/unit/i18n.test.ts`（文案键完整性）、`tests/integration/sidecar.test.ts`（活体 sidecar 握手/命令/退出，默认跳过）；控制面单测另置于 `src/main/test/`（`frames`、`settings`、`annotationHistory`）。Rust 侧单测与产品代码同 crate：`gs-protocol` 15、`gs-win` 25（含泵互卡回归）、`gs-sidecar` lib 2 + `native/crates/gs-sidecar/tests/pipe_ipc.rs`（`pipe_full_lifecycle` 全生命周期 + `accept_survives_reject_and_serves_next` 拒绝-重建回归）。当前门：`pnpm typecheck` / `cargo build --workspace` / `cargo test --workspace`（44/44）全绿；`GS_RUN_INTEGRATION=1 pnpm test` **45/45 全绿**。
 
-## 两条刻意挂起的用例（overlapped 泵落地的回归门）
+## 互卡回归门（overlapped 泵已落地，2026-12-29）
 
-命名管道同一实例上，挂起的同步 `ReadFile` 会把并发同步 `WriteFile` 卡死（实测：写线程既不返回 Ok 也不返回 Err；`DuplicateHandle` 的第二个句柄同样无效 —— 约束见 `docs/ARCHITECTURE.md` §9.2.0）。当前 `serve_conn` 仍是同步多线程版本，所以：
+命名管道同一实例上，挂起的同步 `ReadFile` 会把并发同步 `WriteFile` 卡死（实测：写线程既不返回 Ok 也不返回 Err；`DuplicateHandle` 的第二个句柄同样无效 —— 约束与落地状态见 `docs/ARCHITECTURE.md` §9.2.0）。当时的两条 `#[ignore]` 用例已按计划解除并转绿，永久留在门禁里：
 
-- `native/crates/gs-win/src/pipe.rs` → `pipe::tests::concurrent_read_write_same_pipe`：`#[ignore]`，跑它是复现根因（**红是预期**）。
-  `cargo test --manifest-path native/Cargo.toml -p gs-win --lib -- --ignored`
-- `native/crates/gs-sidecar/tests/pipe_ipc.rs` → `pipe_full_lifecycle`：`#[ignore]`，不 ignore 时它不失败而是**挂起**（心跳抢 `tx` 锁后卡进 `WriteFile`，`serve_conn` 的 `join()` 永不返回）。
-  `cargo test --manifest-path native/Cargo.toml -p gs-sidecar --test pipe_ipc -- --ignored --nocapture`
-
-二者用 `#[ignore]` 而非删除或放宽断言，是为了让 `cargo test --workspace` 立即可当门禁。**overlapped 泵落地后必须去掉这两个 `#[ignore]` 并让它们转绿**，且 `pipe_full_lifecycle` 需补「≥2 个 `seq > 0` 且无 `reply_to` 的 health 帧到达客户端」+ shutdown ack + 线程/进程回收断言；同一提交里 TS 侧 `$env:GS_RUN_INTEGRATION = "1"; pnpm test` 必须一起转绿。
+- `native/crates/gs-win/src/pipe.rs` → `pipe::tests::concurrent_read_write_same_pipe`：泵形态断言——读线程 ring 等待期间 `PumpWriter` 入队必须立即成功。
+  单独跑：`cargo test --manifest-path native/Cargo.toml -p gs-win --lib concurrent_read_write`
+- `native/crates/gs-sidecar/tests/pipe_ipc.rs` → `pipe_full_lifecycle`：握手→hello/hello_ack→未握手 Fatal→config.update→render.sync→engage 发帧→shutdown 全周期；含「≥2 个 `seq > 0` 且无 `reply_to` 的周期 health 帧到达客户端」的泵存活断言与 shutdown ack、render.sync 计数断言。
+  单独跑：`cargo test --manifest-path native/Cargo.toml -p gs-sidecar --test pipe_ipc -- --nocapture`
 
 活体集成门：`$env:GS_RUN_INTEGRATION = "1"; pnpm test`（拉起 `native/target/debug/gs-sidecar.exe`；exe 不存在时用例自行跳过，先跑 `pnpm build:sidecar`）。
 

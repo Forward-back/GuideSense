@@ -27,7 +27,10 @@ pub use dpi::{
 };
 pub use magnifier::{MagnifierOutcome, initialize_supported, probe, set_zoom_factor};
 pub use overlay::{OverlayError, OverlayWindow};
-pub use pipe::{PipeConn, PipeError, PipeServer, connect_pipe, stdin_is_pipe};
+pub use pipe::{
+    connect_pipe, PipeConn, PipeError, PipeServer, Pump, PumpWriter, RingReader, ServerConn,
+    stdin_is_pipe,
+};
 pub use spring::{SETTLE_EPS, SETTLE_VEL_EPS, Spring, TICK_DT, Vec2, ZOOM_HZ, ZOOM_ZETA, settle_ms};
 pub use state::{
     MachineEvent, TransitionError, ZoomMachine, ZOOM_IDLE_TARGET, ZOOM_MIN, ZOOM_WHEEL_MAX,

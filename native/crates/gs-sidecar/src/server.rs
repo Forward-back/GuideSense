@@ -1,5 +1,9 @@
 //! gs-sidecar 消息循环（§9.3 类别处理 + §9.5 生命周期/崩溃语义）。
 //!
+//! I/O 模型（§9.2.0）：管道句柄为 overlapped，握完后由 gs_win::pipe::Pump 单
+//! 线程独占读写；本模块的读走 RingReader（内存 ring），写走 PumpWriter（入队，
+//! 三路写者仍以 Arc<Mutex> 串行化——锁保护队列与帧原子性，不再触碰句柄）。
+//!
 //! 单连接模型：同一时刻仅一个已握手客户端（管道单实例）。每个连接：
 //! hello → hello_ack；config.update 存快照并经 health 应答；
 //! annotation.render.sync 存最新快照并计数；health 心跳（默认 1s）；
@@ -21,7 +25,7 @@ use gs_protocol::messages::{
 use gs_protocol::FrameError;
 
 use gs_win::magnifier;
-use gs_win::pipe::{PipeConn, PipeError, PipeServer};
+use gs_win::pipe::{PipeError, PipeServer, ServerConn};
 
 use crate::driver::{self, SharedViewState, Sink};
 
@@ -175,13 +179,13 @@ impl Server {
         let _ = self.message_loop(&mut rx, &tx, &session);
     }
 
-    /// 服务一个已握手连接（读循环 + 心跳 + 驱动线程）。
-    pub fn serve_conn(&self, conn: PipeConn) -> Result<(), ServeError> {
-        // 读端与写端拆分：写经 Arc<Mutex> 串行化（消息循环/心跳/驱动三路写同一管道）。
-        let mut rx = conn
-            .try_clone()
-            .map_err(|e| ServeError::Pipe(PipeError::Win32(e.to_string())))?;
-        let tx: Sink = Arc::new(Mutex::new(conn));
+    /// 服务一个已握手连接（泵 + 读循环 + 心跳 + 驱动线程）。
+    pub fn serve_conn(&self, conn: ServerConn) -> Result<(), ServeError> {
+        // §9.2.0：句柄 I/O 全归 pump 线程；rx/tx 是内存视图，并发同步读/写互卡
+        // 在此模型下不可能发生（pipe.rs 回归用例已转绿）。
+        let mut pump = conn.into_pump();
+        let mut rx = pump.reader();
+        let tx: Sink = Arc::new(Mutex::new(pump.writer()));
         let session = Arc::new(Mutex::new(Session::default()));
         // 每连接停止标志：消息循环退出后置位，驱动/心跳线程在下一个检查点收尾。
         let conn_stop = Arc::new(AtomicBool::new(false));
@@ -199,7 +203,7 @@ impl Server {
 
         let result = self.message_loop(&mut rx, &tx, &session);
 
-        // 收尾顺序：置停止标志 → join（确保无残留写者）→ Sink/rx 离开作用域关句柄。
+        // 收尾顺序：置停止标志 → join 旁路线程（确保无残留写者）→ 停泵关句柄。
         conn_stop.store(true, Ordering::Relaxed);
         if let Some(h) = heartbeat {
             let _ = h.join();
@@ -207,6 +211,7 @@ impl Server {
         if let Some(h) = driver {
             let _ = h.join();
         }
+        pump.shutdown();
         result
     }
 
@@ -221,6 +226,8 @@ impl Server {
         let view_state = self.view_state.clone();
         let interval = self.cfg.health_interval;
         thread::spawn(move || {
+            // 周期心跳也占帧序号（从 1 起，与驱动帧同样的 seq>0 约定；应答路径另用 seq=0）。
+            let mut seq: u32 = 1;
             loop {
                 // 心跳间隔内分段 sleep：连接结束时快速退出。
                 let mut waited = Duration::ZERO;
@@ -235,9 +242,10 @@ impl Server {
                     break;
                 }
                 let h = build_health(&session, &view_state, started, &frames, None);
-                if send_outbound(&tx, &SidecarOutbound::Health(h), 0, 0).is_err() {
+                if send_outbound(&tx, &SidecarOutbound::Health(h), 0, seq).is_err() {
                     break; // 管道已断
                 }
+                seq = seq.wrapping_add(1).max(1);
             }
         })
     }
@@ -286,14 +294,14 @@ impl Server {
                     code: ErrorCode::NotHandshaked,
                     message: "message before hello".into(),
                 });
-                let r = send_outbound(tx, &fatal, FLAG_REPLY, f.seq);
+                let _ = send_outbound(tx, &fatal, FLAG_REPLY, f.seq);
                 continue;
             }
             match inbound {
                 SidecarInbound::Hello(msg) => {
                     session.lock().unwrap_or_else(|e| e.into_inner()).hello = Some(msg);
                     let ack = self.hello_ack();
-                    let r = send_outbound(tx, &SidecarOutbound::HelloAck(ack), FLAG_REPLY, f.seq);
+                    let _ = send_outbound(tx, &SidecarOutbound::HelloAck(ack), FLAG_REPLY, f.seq);
                 }
                 SidecarInbound::ConfigUpdate(msg) => {
                     {
