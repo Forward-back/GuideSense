@@ -503,3 +503,40 @@
 3. ADR 待补（本波产生、需制度化）：泵 wake「manual-reset + 先复位后清队」协议与「shutdown 在途有界送达」语义进 ARCHITECTURE §9.2.0；perf gate 口径（绝对阈值锚定历史环境，红走对照实验复判）进 ADR/RESULTS 说明。
 4. M2 候选登记（WP4 报告 §5）：泵队列字节水位限流、帧头 CRC/`read_frame` 复用缓冲、`MsgKind` 类型收敛、心跳 +1.2% 周期偏差（UI 对齐注意）、machine_factor 归一化 perf gate。
 5. owner：透镜 6 项目视、§7 人工清单、MSVC 窗口期复测。
+
+---
+
+## 2026-12-29 OCR 修复批次：两轮评审 38 条发现收口
+
+> 评审对象：P0 泵 + P1 迁移波全量 diff（open-code-review 两轮：首包 14 条已并入 `3171dea`；复跑 24 条为本批处置，lead 亲自执行）。修复落点覆盖 gs-protocol / gs-win / gs-sidecar / TS 测试契约，共 20 文件 +812/−236（含 `cargo fmt --all` 整理，子代理提交原非 fmt-clean）。
+
+### 关键修复（按模块）
+
+- **gs-sidecar/stage.rs（重头）**：舞台线程改**世代闸门**——`gen: AtomicU64` 每次 enable 边沿 `fetch_add`，旧线程循环头 `is_current(gen)` 即止，杜绝快速 on/off 的线程竞态；done 通知从共享 `Mutex<Option<Sender>>` 改**每代私有 channel**（`wait_done(g, 1500ms)`，被取代代直接视为完成，修掉「新一代覆盖 done_tx 致旧代 join 悬等」的丢信号窗）。布局桥（`HWND`/`DXGI_FORMAT` 结构体跨 crate 泄漏）删除，gs-win 侧新增窄 FFI（`CaptureItem::create_for_raw_hwnd(usize)`/`probe_raw`），gs-sidecar **零 windows 依赖**边界收口；`StageLauncher` 签名带世代 `fn(&StageRuntime, u64)`。幂等 off 边沿补状态清零（ready/session_active/source_lost/reason），防 `zoom.state` 残留。
+- **舞台几何（y-flip 变体实锤）**：帧矩形 = WGC 帧（=窗口矩形，物理像素，原点 `GetWindowRect` 左上）→ 新增 `frame_source_rect`（view.rs）与 `frame_geom` 原子槽；此前 uv 按「帧=全屏」换算，舞台内容整体偏了「窗口在屏幕上的位置」一个向量。origin 取不到时回退 (0,0)=旧语义。
+- **gs-win/stage.rs 冒烟**：朝向核验块三连修——BGRA 纹理不可作 RT（E_INVALIDARG）改 R8G8B8A8+DEFAULT+初值灌入；backbuffer 不可 Map(READ) 改 CopyResource→STAGING 副本读；采样断言字节序换算修正（BGRA：红=byte2、绿=byte1）。**结论：无 flip，旧 flip 未复发**（帧顶红/帧底绿实测通过，`ORIENTATION_CHECK ok`）。
+- **track.rs**：重捕入 Recovering 时 alpha 复位取 **0.0（非 1.0）**——streak 期不得可见（`emit` 判据 alpha≥0.5），300ms 稳定后才拉满；同时清 `fade_start` 防上轮淡出中途泄漏旧计时。回归测试（recover_delay≈300ms±40）钉死。
+- **capture.rs**：`from_luma` 精确长度约束（多余行截断而非编进金字塔，@200）；lens.rs `host_fail` 计数贯通（stats 字段+两处清零点）。
+- **server.rs / pipe_ipc.rs / TS**：`capture_probe` 进程级 OnceLock 缓存（每连接零 probe，probe 含 CreateForWindow 不应高频）；能力位契约不变式测试（capture 位 ↔ degrade 条目互斥）在 sidecar 断言与 `tests/integration/sidecar.test.ts:99` 双侧对齐；`let (mut bad, ack)` 消 warning。
+- **测试新增**：`raw_hwnd_zero_is_rejected`、`generation_gate_semantics`（代次可见性/wait_done 语义）、`frame_geom_roundtrip_and_clear`、`idempotent_disable_resets_status`、strip 布局桥替换用例。
+
+### 验证（本批收口实测）
+
+- `cargo check -p gs-win -p gs-sidecar --all-targets`：0 error 0 warning；`cargo fmt --all` 全绿。
+- gs-win `--lib` **73/73**（含 strip 几何、track 恢复时序回归钉）；gs-sidecar `--lib` **17/17**、`--test pipe_ipc` **2/2**、`--test pump_stress` **4/4**、doc/integration 全绿；`check-protocol` 协议一致性通过。
+- 真机（release，--ignored）：gs-win `stage_smoke`（含朝向核验）**PASS**（首帧 51.5ms，WDA 品红判据过）；gs-sidecar `stage_e2e_first_frame_budget` **PASS**（`first_frame_ms=146.7`，1920×1040 前台窗口）。
+- TS：`vitest run` **42 passed + 3 skipped**（integration 需 `GS_RUN_INTEGRATION=1`，历史口径不变）、`tsc -b` 0 错。
+- **perf gate 本批复跑受阻于测量环境**（与 §P1 迁移波 WP2 归因同型）：release `perf_gate_step_budget_release_only` 连测 479–497µs>400 预算；`git stash` 回 HEAD 同码仍 487µs → **排除本批代码因素**，为 16:58 那次 355µs 后的环境态漂移（本机长时编译负载/电源状态）。待空闲窗口按「对照实验流程」复判（§P1 迁移波 WP2 节已制度化）；**不放宽阈值**。
+
+### 决策与教训（本批新增）
+
+- **跨 crate FFI 边界用窄 `usize` 原始句柄**（gs-sidecar 不引入 windows crate），类型语义留在拥有方（gs-win）；布局桥断言测试随之退役为 raw 边界拒绝用例。
+- **世代闸门 + 每代私有 done channel** 是「快速开关边沿」类线程管理的定式：状态复位责任归新一代（begin_generation 清零），旧线程只许写自己代的可见性判断——写进 stage.rs 头注释。
+- D3D11 组合规则实测注记：B8G8R8A8 不可作 RT；DYNAMIC+RT 组合 E_INVALIDARG；backbuffer 必须经 STAGING 副本才可 Map(READ)。
+- 冒烟断言按**backbuffer 字节序（BGRA）**换算书写，勿按纹理格式直觉（本批曾把绿通道 [0,255,0] 误读成蓝）。
+
+### 下一步（更新）
+
+1. ~~复跑 OCR 全量 diff 的首包~~ 已两轮收口；**perf gate 空闲复判**仍挂（见上，环境漂移型）。
+2. owner：本批后 `pnpm dev` 肉眼复验（§8.2 锚点：无开启/首按闪现、舞台画面**位置正确**——几何原点修复的肉眼判据）。
+3. 其余沿用上节 2–5。

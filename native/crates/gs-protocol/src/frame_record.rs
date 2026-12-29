@@ -77,13 +77,15 @@ impl ViewFrameRecord {
             return None;
         }
         let u32_at = |off: usize| u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]]);
-        let f32_at = |off: usize| {
-            f32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
-        };
+        let f32_at = |off: usize| f32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]]);
         Some(Self {
             frame_seq: u32_at(OFF_FRAME_SEQ),
             display_id: u32_at(OFF_DISPLAY_ID),
-            timestamp_ms: u64::from_le_bytes(b[OFF_TIMESTAMP_MS..OFF_TIMESTAMP_MS + 8].try_into().unwrap()),
+            timestamp_ms: u64::from_le_bytes(
+                b[OFF_TIMESTAMP_MS..OFF_TIMESTAMP_MS + 8]
+                    .try_into()
+                    .unwrap(),
+            ),
             scale: f32_at(OFF_SCALE),
             tx: f32_at(OFF_TX),
             ty: f32_at(OFF_TY),

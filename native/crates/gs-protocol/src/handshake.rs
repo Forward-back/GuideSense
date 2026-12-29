@@ -148,7 +148,8 @@ impl HandshakeAck {
         if version != HANDSHAKE_VERSION {
             return Err(TransportError::BadVersion);
         }
-        let status = HandshakeStatus::from_code(buf[6]).ok_or(TransportError::UnknownStatus(buf[6]))?;
+        let status =
+            HandshakeStatus::from_code(buf[6]).ok_or(TransportError::UnknownStatus(buf[6]))?;
         let mut p = [0u8; 4];
         p.copy_from_slice(&buf[7..11]);
         Ok(Self {
@@ -165,13 +166,26 @@ mod tests {
 
     #[test]
     fn handshake_sizes_match_spike() {
-        assert_eq!(HandshakeReq { version: 1, token: 7, client_pid: 9 }.encode().len(), 18);
+        assert_eq!(
+            HandshakeReq {
+                version: 1,
+                token: 7,
+                client_pid: 9
+            }
+            .encode()
+            .len(),
+            18
+        );
         assert_eq!(HandshakeAck::ok(1).encode().len(), 11);
     }
 
     #[test]
     fn req_roundtrip() {
-        let r = HandshakeReq { version: HANDSHAKE_VERSION, token: 0xDEAD_BEEF_CAFE_F00D, client_pid: 4242 };
+        let r = HandshakeReq {
+            version: HANDSHAKE_VERSION,
+            token: 0xDEAD_BEEF_CAFE_F00D,
+            client_pid: 4242,
+        };
         assert_eq!(HandshakeReq::decode(&r.encode()).unwrap(), r);
     }
 
@@ -186,13 +200,27 @@ mod tests {
 
     #[test]
     fn bad_magic_and_truncation_rejected() {
-        let mut buf = HandshakeReq { version: 1, token: 0, client_pid: 0 }.encode();
+        let mut buf = HandshakeReq {
+            version: 1,
+            token: 0,
+            client_pid: 0,
+        }
+        .encode();
         buf[0] = b'X';
-        assert_eq!(HandshakeReq::decode(&buf).unwrap_err(), TransportError::BadMagic);
-        assert_eq!(HandshakeReq::decode(&buf[..17]).unwrap_err(), TransportError::Truncated);
+        assert_eq!(
+            HandshakeReq::decode(&buf).unwrap_err(),
+            TransportError::BadMagic
+        );
+        assert_eq!(
+            HandshakeReq::decode(&buf[..17]).unwrap_err(),
+            TransportError::Truncated
+        );
         // 未知状态码
         let mut ack = HandshakeAck::ok(1).encode();
         ack[6] = 9;
-        assert_eq!(HandshakeAck::decode(&ack).unwrap_err(), TransportError::UnknownStatus(9));
+        assert_eq!(
+            HandshakeAck::decode(&ack).unwrap_err(),
+            TransportError::UnknownStatus(9)
+        );
     }
 }

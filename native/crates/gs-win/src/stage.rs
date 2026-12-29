@@ -46,8 +46,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetSystemMetrics,
     LoadCursorW, PeekMessageW, RegisterClassExW, SetWindowDisplayAffinity, ShowWindow,
     TranslateMessage, CS_HREDRAW, CS_VREDRAW, IDC_ARROW, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN,
-    SW_HIDE, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WM_ERASEBKGND, WM_QUIT,
-    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SW_HIDE, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WM_ERASEBKGND, WM_QUIT, WNDCLASSEXW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::capture::hr_string;
@@ -122,10 +122,13 @@ pub fn compile_shader(src: &str, entry: PCSTR, target: PCSTR) -> StageResult<Vec
     })
 }
 
-/// 全屏三角 VS（port spike wincap.rs:283-292，顶点/位置/y-flip 逐字保留；新增 b0 cbuffer
-/// 做源矩形采样：uv = uv_rect.xy + uv_spike * uv_rect.zw，uv_rect=(x,y,w,h) 归一化）。
-/// spike 原式 `o.uv = float2(p.x, 1.0 - p.y)` 的 y-flip 按决策 4 原样迁移——spike 实测
-/// 未做视觉朝向核验（RESULTS.md §5 注），冒烟测试只验像素变化；朝向核验记给 M1.5 联调。
+/// 全屏三角 VS（port spike wincap.rs:283-292；新增 b0 cbuffer 做源矩形采样：
+/// uv = uv_rect.xy + uv_spike * uv_rect.zw，uv_rect=(x,y,w,h) 归一化）。
+/// **P1 修复：移除 spike 的 `1.0 - p.y` y-flip（决策 4 偏离，OCR 三方矛盾定谳）**——
+/// 证据链：① WGC staging 纹理行序 = 屏幕自上而下（本 crate copy 路径与 GDI BitBlt 目标
+/// 同构）；② uv_rect() 是 top-left 原点归一化（source.top/fh）；③ 带 flip 时
+/// uv_rect.y=top 采样到的却是帧底部行（id0: uv.y=1-flip… 逐点核验见 strip_tests）。
+/// spike RESULTS 本就没做朝向核验（§5 注），不是 PASS 证据。
 const VS_SRC: &str = r#"
 cbuffer ViewParams : register(b0) {
     float4 uv_rect;
@@ -134,7 +137,7 @@ struct VSOut { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 VSOut main(uint id : SV_VertexID) {
     float2 p = float2((id << 1) & 2, id & 2);
     VSOut o;
-    o.uv = uv_rect.xy + float2(p.x, 1.0 - p.y) * uv_rect.zw;
+    o.uv = uv_rect.xy + p * uv_rect.zw;
     o.pos = float4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
     return o;
 }
@@ -148,6 +151,72 @@ float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
     return tex0.Sample(samp0, uv);
 }
 "#;
+
+#[cfg(test)]
+mod strip_tests {
+    use super::*;
+    use crate::spring::Vec2;
+    use crate::view::{cursor_source_rect, frame_source_rect, MonitorGeom};
+
+    /// VS 条带映射镜像（float2 p = ((id<<1)&2, id&2)，uv = uv_rect.xy + p*uv_rect.zw，
+    /// 无 flip；与 VS_SRC 文本逐字对应，改 shader 必须同步过这里）。
+    fn strip_uv(id: u32) -> (f32, f32) {
+        let px = ((id << 1) & 2) as f32 * 0.5;
+        let py = (id & 2) as f32 * 0.5;
+        (px, py)
+    }
+
+    /// 顶点 → clip y（o.pos = (p.x*2-1, 1-p.y*2)）——与 VS_SRC 同源。
+    fn clip_y(id: u32) -> f32 {
+        1.0 - (id & 2) as f32
+    }
+
+    /// P1 朝向契约钉：uv.y==0 的顶点必须同时是 clip y==+1（视口顶部）的顶点。
+    /// spike 的 `1.0-p.y` flip 会让本断言失败（uv 底部 ↔ 屏幕顶部 = 上下颠倒）。
+    #[test]
+    fn strip_uv_maps_frame_top_to_screen_top() {
+        for id in 0..4u32 {
+            let (_u, v) = strip_uv(id);
+            if v == 0.0 {
+                assert!(clip_y(id) > 0.0, "id{id}: uv.y=0（帧顶行）必须在屏幕顶部");
+            } else {
+                assert!(clip_y(id) < 0.0, "id{id}: uv.y=1（帧底行）必须在屏幕底部");
+            }
+        }
+        // uv_rect() 是 top-left 原点归一化：裁剪框在帧上半部 ⇔ uv.y 起点小，
+        // 与 strip 无 flip 的合成语义一致（三者互洽，OCR 矛盾定谳）。
+        let geom = MonitorGeom {
+            x: 0,
+            y: 0,
+            width: 1000,
+            height: 1000,
+        };
+        let src = cursor_source_rect(Vec2 { x: 500.0, y: 200.0 }, 2.0, 1000, 1000, &geom);
+        let uv = uv_rect(&src, 1000, 1000);
+        // 上偏锚点被裁到帧顶（top=200-250<0 → clamp 0）：uv.y 起点必须落在帧顶半区内
+        // （含 0——被 clamp 正是无 flip 合成语义的合法结果）。
+        assert!(
+            (0.0..0.35).contains(&uv[1]),
+            "上偏裁剪 uv.y 起点应小: {uv:?}"
+        );
+    }
+
+    /// frame_source_rect：屏幕原点窗口（主显）退化为旧语义；偏移窗口做平移。
+    #[test]
+    fn frame_source_rect_translates_origin() {
+        let c = Vec2 { x: 300.0, y: 300.0 };
+        let a = frame_source_rect(c, 2.0, 800, 600, (0, 0));
+        let b = frame_source_rect(Vec2 { x: 900.0, y: 600.0 }, 2.0, 800, 600, (600, 300));
+        assert_eq!(a, b, "屏幕坐标平移不影响纹理内锚定结果");
+        let mon = MonitorGeom {
+            x: 0,
+            y: 0,
+            width: 800,
+            height: 600,
+        };
+        assert!(b.inside(&mon), "窗口相对源矩形必须无黑边");
+    }
+}
 
 /// 舞台窗口几何（像素，屏幕坐标）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -283,6 +352,11 @@ impl StageWindow {
     /// 照抄 spike wincap.rs:467-482）、CreateSwapChainForHwnd（BGRA8/BufferCount1/STRETCH/
     /// DISCARD，desc 字段照抄 wincap.rs:497-511）、并尽力设置 WDA_EXCLUDEFROMCAPTURE 防自捕获
     /// （spike wincap.rs:489-492 软处理，结果由 [`Self::capture_excluded`] 暴露）。
+    ///
+    /// P1（OCR）：窗口创建即隐藏（不再构造期 ShowWindow）——旧实现 CreateWindowExW 后
+    /// 立即 ShowWindow，若调用方在 create 与 set_visible(false) 之间失败，顶层窗口会
+    /// 闪现一瞬；可见性从此只由 `set_visible` 决定（IDLE 不可见契约）。返回前窗口资源
+    /// 由 HwndGuard 兜底，中途 Err 不再泄漏窗口句柄。
     pub fn create(
         device: &ID3D11Device,
         placement: StagePlacement,
@@ -342,10 +416,11 @@ impl StageWindow {
                 Some(hinstance),
                 None,
             )?;
-            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            // 创建即隐藏（WS_POPUP 默认不可见），不上屏——见方法 doc。
             // 防自捕获（ADR-0007 决策 4，spike PASS 记录 RESULTS.md §5
             // VIEWER_WDA_EXCLUDEFROMCAPTURE=ok）。个别虚拟化会话可能拒绝：不致命，置 flag。
             let capture_excluded = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok();
+            let guard = HwndGuard(hwnd);
 
             let factory1: IDXGIFactory1 = CreateDXGIFactory1()?;
             let factory2: IDXGIFactory2 = factory1.cast()?;
@@ -373,6 +448,8 @@ impl StageWindow {
             let rtv = rtv.ok_or_else(|| {
                 StageError::Win(Error::from_hresult(windows::Win32::Foundation::E_FAIL))
             })?;
+            // 全部构建成功：窗口移交给 StageWindow::drop（那里统一 DestroyWindow）。
+            std::mem::forget(guard);
             Ok(StageWindow {
                 hwnd,
                 swapchain,
@@ -384,8 +461,14 @@ impl StageWindow {
         }
     }
 
+    /// 可见性只由这里决定（IDLE=隐藏 / ZOOM=显示；决策 3）。
     pub fn hwnd(&self) -> HWND {
         self.hwnd
+    }
+
+    /// 裸指针形式的 HWND（P1 OCR：零 windows 依赖调用方存储/PostMessage 用，免布局桥）。
+    pub fn hwnd_raw(&self) -> *mut core::ffi::c_void {
+        self.hwnd.0
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -438,6 +521,18 @@ struct SrvSlot {
     view: ID3D11ShaderResourceView,
     src_w: u32,
     src_h: u32,
+}
+
+/// 窗口句柄 RAII（P1 OCR）：create 中途 Err 时兜底 DestroyWindow，防句柄泄漏；
+/// 成功路径 mem::forget，销毁职责交 StageWindow::drop。
+struct HwndGuard(HWND);
+
+impl Drop for HwndGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyWindow(self.0);
+        }
+    }
 }
 
 /// 舞台呈现器：shader/sampler/cbuffer + 窗口 + 调度器。render() 不含“新帧”判定——
@@ -543,6 +638,12 @@ impl Stage {
 
     pub fn scheduler(&self) -> &PresentScheduler {
         &self.scheduler
+    }
+
+    /// 释放对采样纹理的 SRV 引用（P1 OCR）：会话销毁后管线侧已释放采集纹理，
+    /// SRV 若继续持有会让整张帧纹理滞留显存——IDLE 显存预算要求立即归零。
+    pub fn release_frame(&mut self) {
+        self.srv = None;
     }
 
     /// 新帧到达（poll_frame Ok(Some)）后调用；呈现时机仍受最小节奏约束。
@@ -657,9 +758,9 @@ impl Stage {
 mod tests {
     use super::*;
     // 仅测试代码用到的 windows 类型（库路径上未用，故不入模块顶部 import）。
+    use crate::view::SourceRect;
     use windows::Win32::Foundation::{COLORREF, RECT};
     use windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE;
-    use crate::view::SourceRect;
 
     fn sr(l: f32, t: f32, r: f32, b: f32) -> SourceRect {
         SourceRect {
@@ -1036,6 +1137,8 @@ mod tests {
             stage.window().capture_excluded(),
             "WDA_EXCLUDEFROMCAPTURE 被系统拒绝——防自捕获失效，记录为 degraded"
         );
+        // P1：create 不再自动上屏（构造期 ShowWindow 已移除）——冒烟显式点亮。
+        stage.window().set_visible(true);
         let mut presented = 0usize;
         for _ in 0..40 {
             pump_once(0);
@@ -1149,6 +1252,101 @@ mod tests {
             "监视器捕获里舞台中心出现品红 {magenta_seen}/{mon_frames} 帧——WDA_EXCLUDEFROMCAPTURE 防自捕获失效"
         );
         println!("WDA_PIXEL_CHECK ok（{mon_frames} 帧监视器采样均无舞台品红）");
+        // --- 4c) 朝向核验（P1 OCR，y-flip 移除的回归钉）：WDA_EXCLUDEFROMCAPTURE 不拦
+        // DWM 合成自身的像素写入（只拦他方截图 API），故可直接 Map 自绘的舞台后缓冲。
+        // 二色纹理 + identity uv：上半帧=红、下半帧=绿；旧 `1.0-p.y` flip 若复发，
+        // 画面上下互换，本断言即红。
+        {
+            use windows::Win32::Graphics::Direct3D11::{
+                D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_MAPPED_SUBRESOURCE,
+                D3D11_MAP_READ, D3D11_USAGE_DEFAULT,
+            };
+            let (tw, th) = (64u32, 64u32);
+            let mut td = D3D11_TEXTURE2D_DESC::default();
+            td.Width = tw;
+            td.Height = th;
+            td.MipLevels = 1;
+            td.ArraySize = 1;
+            // R8G8B8A8（非 BGRA）：D3D11 不允许 B8G8R8A8 作 RT；且该格式必须
+            // DEFAULT usage + UpdateSubresource 灌数据（DYNAMIC+RT 组合被拒 E_INVALIDARG）。
+            td.Format = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
+            td.SampleDesc.Count = 1;
+            td.Usage = D3D11_USAGE_DEFAULT;
+            td.CPUAccessFlags = 0;
+            td.BindFlags = (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32;
+            let dev = pipeline.device();
+            // SAFETY（整块）: windows 0.101 的 D3D COM 方法均为 unsafe fn；裸指针读写
+            // 限 Map 返回的合法映射区（行序 y<th、列序 x<tw，RowPitch≥Width×4）。
+            let (top_px, bot_px) = unsafe {
+                // 上半帧红（RGBA 255,0,0）、下半帧绿——PS 直通采样，与舞台 backbuffer
+                // 的 BGRA 字节序在采样断言处换算。
+                let mut px = vec![0u8; (tw * th * 4) as usize];
+                for (i, c) in px.chunks_mut(4).enumerate() {
+                    let y = i as u32 / tw;
+                    c.copy_from_slice(if y < th / 2 {
+                        &[255, 0, 0, 255]
+                    } else {
+                        &[0, 255, 0, 255]
+                    });
+                }
+                let sd = windows::Win32::Graphics::Direct3D11::D3D11_SUBRESOURCE_DATA {
+                    pSysMem: px.as_ptr() as *const _,
+                    SysMemPitch: tw * 4,
+                    SysMemSlicePitch: 0,
+                };
+                let mut tex: Option<ID3D11Texture2D> = None;
+                dev.device
+                    .CreateTexture2D(&td, Some(&sd), Some(&mut tex))
+                    .expect("朝向用纹理创建");
+                let tex = tex.unwrap();
+                let full0 = SourceRect {
+                    left: 0.0,
+                    top: 0.0,
+                    right: tw as f32,
+                    bottom: th as f32,
+                };
+                stage.draw(&tex, &full0).expect("朝向帧绘制");
+                dev.context.Flush();
+                let rtex: ID3D11Texture2D =
+                    stage.window.swapchain.GetBuffer(0).expect("后缓冲获取");
+                let (bw, bh) = (stage.window.width, stage.window.height);
+                // backbuffer 不可直接 Map(READ)：拷 STAGING 副本再读。
+                // 维度与格式必须跟随 backbuffer 本体（GetDesc），只改 Usage/Bind/CPU flags。
+                let mut sdesc = D3D11_TEXTURE2D_DESC::default();
+                rtex.GetDesc(&mut sdesc);
+                sdesc.Usage = windows::Win32::Graphics::Direct3D11::D3D11_USAGE_STAGING;
+                sdesc.BindFlags = 0;
+                sdesc.CPUAccessFlags =
+                    windows::Win32::Graphics::Direct3D11::D3D11_CPU_ACCESS_READ.0 as u32;
+                let mut staging: Option<ID3D11Texture2D> = None;
+                dev.device
+                    .CreateTexture2D(&sdesc, None, Some(&mut staging))
+                    .expect("staging 副本创建");
+                let staging = staging.unwrap();
+                dev.context.CopyResource(&staging, &rtex);
+                let mut m2 = D3D11_MAPPED_SUBRESOURCE::default();
+                dev.context
+                    .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut m2))
+                    .expect("后缓冲映射");
+                let cxp = bw / 2;
+                let sample = |ix: u32, iy: u32| -> [u8; 3] {
+                    let p = m2.pData as *const u8;
+                    let o = iy as usize * m2.RowPitch as usize + ix as usize * 4;
+                    [*p.add(o), *p.add(o + 1), *p.add(o + 2)]
+                };
+                let top_px = sample(cxp, 4);
+                let bot_px = sample(cxp, bh.saturating_sub(5));
+                dev.context.Unmap(&staging, 0);
+                (top_px, bot_px)
+            };
+            assert!(
+                // backbuffer BGRA 字节序：红=byte2、绿=byte1。帧顶应红、帧底应绿；
+                // 若 flip 复发则互换（帧顶变绿）。
+                top_px[2] > 200 && top_px[1] < 60 && bot_px[1] > 200 && bot_px[2] < 60,
+                "朝向核验失败：帧顶采样应红 {top_px:?}、帧底应绿 {bot_px:?}——上下互换即 flip 复发"
+            );
+            println!("ORIENTATION_CHECK ok（帧顶→屏顶，无 flip）");
+        }
         mon.stop_session().expect("mon stop");
         drop(mon);
 

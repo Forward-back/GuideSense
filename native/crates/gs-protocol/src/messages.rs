@@ -561,23 +561,105 @@ mod tests {
     #[test]
     fn inbound_tag_matches_wire_name() {
         let cases = [
-            (SidecarInbound::Hello(Hello { protocol_version: 1, app_version: "x".into(), pid: 1, settings: serde_json::json!({}) }), MsgKind::Hello),
-            (SidecarInbound::ConfigUpdate(ConfigUpdate { version: 1, config: serde_json::json!({"a":1}) }), MsgKind::ConfigUpdate),
-            (SidecarInbound::MasterSet(MasterSet { enabled: true }), MsgKind::MasterSet),
-            (SidecarInbound::MagnifierSet(MagnifierSet { enabled: true, zoom: 1.75, width: 280.0, height: 210.0 }), MsgKind::MagnifierSet),
-            (SidecarInbound::FxSet(FxSet { highlight_ring: true, spotlight: false, ripple: true }), MsgKind::FxSet),
-            (SidecarInbound::ZoomEnabledSet(ZoomEnabledSet { enabled: false }), MsgKind::ZoomEnabledSet),
+            (
+                SidecarInbound::Hello(Hello {
+                    protocol_version: 1,
+                    app_version: "x".into(),
+                    pid: 1,
+                    settings: serde_json::json!({}),
+                }),
+                MsgKind::Hello,
+            ),
+            (
+                SidecarInbound::ConfigUpdate(ConfigUpdate {
+                    version: 1,
+                    config: serde_json::json!({"a":1}),
+                }),
+                MsgKind::ConfigUpdate,
+            ),
+            (
+                SidecarInbound::MasterSet(MasterSet { enabled: true }),
+                MsgKind::MasterSet,
+            ),
+            (
+                SidecarInbound::MagnifierSet(MagnifierSet {
+                    enabled: true,
+                    zoom: 1.75,
+                    width: 280.0,
+                    height: 210.0,
+                }),
+                MsgKind::MagnifierSet,
+            ),
+            (
+                SidecarInbound::FxSet(FxSet {
+                    highlight_ring: true,
+                    spotlight: false,
+                    ripple: true,
+                }),
+                MsgKind::FxSet,
+            ),
+            (
+                SidecarInbound::ZoomEnabledSet(ZoomEnabledSet { enabled: false }),
+                MsgKind::ZoomEnabledSet,
+            ),
             (SidecarInbound::ZoomReset(ZoomReset {}), MsgKind::ZoomReset),
-            (SidecarInbound::FxStyleParams(FxStyleParams { params: serde_json::json!({}), error: None }), MsgKind::FxStyleParams),
-            (SidecarInbound::AnnotationAddAnchor(AnnotationAddAnchor { annotation_id: "a".into(), anchor_point: Point2d { x: 1.0, y: 2.0 }, display_id: 0 }), MsgKind::AnnotationAddAnchor),
-            (SidecarInbound::AnnotationReleaseAnchor(AnnotationReleaseAnchor { annotation_id: "a".into() }), MsgKind::AnnotationReleaseAnchor),
-            (SidecarInbound::AnnotationRestoreAnchor(AnnotationRestoreAnchor { annotation_id: "a".into() }), MsgKind::AnnotationRestoreAnchor),
-            (SidecarInbound::AnnotationClear(AnnotationClear {}), MsgKind::AnnotationClear),
-            (SidecarInbound::SessionEnd(SessionEnd {}), MsgKind::SessionEnd),
-            (SidecarInbound::AnnotationRenderSync(AnnotationRenderSync { seq: 3, annotations: vec![] }), MsgKind::AnnotationRenderSync),
-            (SidecarInbound::InputTextFocusSet(InputTextFocusSet { focused: true }), MsgKind::InputTextFocusSet),
-            (SidecarInbound::WindowsRegister(WindowsRegister { windows: vec![], demo_display_id: None }), MsgKind::WindowsRegister),
-            (SidecarInbound::Shutdown(Shutdown { reason: None }), MsgKind::Shutdown),
+            (
+                SidecarInbound::FxStyleParams(FxStyleParams {
+                    params: serde_json::json!({}),
+                    error: None,
+                }),
+                MsgKind::FxStyleParams,
+            ),
+            (
+                SidecarInbound::AnnotationAddAnchor(AnnotationAddAnchor {
+                    annotation_id: "a".into(),
+                    anchor_point: Point2d { x: 1.0, y: 2.0 },
+                    display_id: 0,
+                }),
+                MsgKind::AnnotationAddAnchor,
+            ),
+            (
+                SidecarInbound::AnnotationReleaseAnchor(AnnotationReleaseAnchor {
+                    annotation_id: "a".into(),
+                }),
+                MsgKind::AnnotationReleaseAnchor,
+            ),
+            (
+                SidecarInbound::AnnotationRestoreAnchor(AnnotationRestoreAnchor {
+                    annotation_id: "a".into(),
+                }),
+                MsgKind::AnnotationRestoreAnchor,
+            ),
+            (
+                SidecarInbound::AnnotationClear(AnnotationClear {}),
+                MsgKind::AnnotationClear,
+            ),
+            (
+                SidecarInbound::SessionEnd(SessionEnd {}),
+                MsgKind::SessionEnd,
+            ),
+            (
+                SidecarInbound::AnnotationRenderSync(AnnotationRenderSync {
+                    seq: 3,
+                    annotations: vec![],
+                }),
+                MsgKind::AnnotationRenderSync,
+            ),
+            (
+                SidecarInbound::InputTextFocusSet(InputTextFocusSet { focused: true }),
+                MsgKind::InputTextFocusSet,
+            ),
+            (
+                SidecarInbound::WindowsRegister(WindowsRegister {
+                    windows: vec![],
+                    demo_display_id: None,
+                }),
+                MsgKind::WindowsRegister,
+            ),
+            (
+                SidecarInbound::Shutdown(Shutdown { reason: None }),
+                MsgKind::Shutdown,
+            ),
         ];
         for (msg, kind) in cases {
             assert_eq!(msg.msg_kind(), kind);

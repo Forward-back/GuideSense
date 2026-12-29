@@ -47,6 +47,32 @@ impl SourceRect {
     }
 }
 
+/// 舞台窗口纹理坐标换算的源矩形（§8.2 语义缺陷修复，P1 OCR sidecar @558）。
+///
+/// `cursor_screen` 是屏幕物理坐标（user32 GetCursorPos 语义）；窗口纹理原点 ≠ (0,0)，
+/// 必须先平移成纹理相对坐标（cursor − origin），再按**纹理自身尺寸**做光标锚定裁剪——
+/// 原实现把屏幕坐标当主显相对坐标喂进 `cursor_source_rect`，multi-monitor 偏移与
+/// 窗口小于视口时锚点错位。返回矩形恒落在 [0,frame_w]×[0,frame_h] 内（无黑边不变）。
+pub fn frame_source_rect(
+    cursor_screen: Vec2,
+    scale: f32,
+    frame_w: u32,
+    frame_h: u32,
+    origin: (i32, i32),
+) -> SourceRect {
+    let local = Vec2 {
+        x: cursor_screen.x - origin.0 as f32,
+        y: cursor_screen.y - origin.1 as f32,
+    };
+    let mon = MonitorGeom {
+        x: 0,
+        y: 0,
+        width: frame_w,
+        height: frame_h,
+    };
+    cursor_source_rect(local, scale, frame_w, frame_h, &mon)
+}
+
 /// 钳制标量；当区间退化（min >= max）时返回 min（S-6 clamp_x 的 lo>=hi 分支）。
 pub fn clamp_f(v: f32, min: f32, max: f32) -> f32 {
     if min >= max {
@@ -150,16 +176,25 @@ mod tests {
             assert!(r.inside(&mon()), "{name}: 越界产生黑边 {r:?}");
             let center = viewport_to_monitor(Vec2::new(0.5, 0.5), &r);
             let back = monitor_to_viewport(center, &r);
-            assert!((back.x - 0.5).abs() < 1e-5 && (back.y - 0.5).abs() < 1e-5, "{name}");
+            assert!(
+                (back.x - 0.5).abs() < 1e-5 && (back.y - 0.5).abs() < 1e-5,
+                "{name}"
+            );
         }
     }
 
     #[test]
     fn clamps_at_all_four_edges() {
         let r = cursor_source_rect(Vec2::new(0.0, 0.0), 2.0, 1920, 1080, &mon());
-        assert!((r.left, r.top) == (0.0, 0.0) && r.inside(&mon()), "左上 {r:?}");
+        assert!(
+            (r.left, r.top) == (0.0, 0.0) && r.inside(&mon()),
+            "左上 {r:?}"
+        );
         let r = cursor_source_rect(Vec2::new(1920.0, 1080.0), 2.0, 1920, 1080, &mon());
-        assert!((r.right, r.bottom) == (1920.0, 1080.0) && r.inside(&mon()), "右下 {r:?}");
+        assert!(
+            (r.right, r.bottom) == (1920.0, 1080.0) && r.inside(&mon()),
+            "右下 {r:?}"
+        );
         let r = cursor_source_rect(Vec2::new(-500.0, 3000.0), 1.5, 1920, 1080, &mon());
         assert!(r.inside(&mon()), "越界光标 {r:?}");
     }
@@ -171,7 +206,10 @@ mod tests {
         let r = cursor_source_rect(cursor, 1.5, 1920, 1080, &mon());
         // 光标位于源区域内部（未被钳制移动）
         let n = monitor_to_viewport(cursor, &r);
-        assert!((n.x - 0.5).abs() < 1e-4 && (n.y - 0.5).abs() < 1e-4, "锚点漂移 {n:?}");
+        assert!(
+            (n.x - 0.5).abs() < 1e-4 && (n.y - 0.5).abs() < 1e-4,
+            "锚点漂移 {n:?}"
+        );
     }
 
     #[test]

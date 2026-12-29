@@ -29,20 +29,22 @@ pub mod track;
 pub mod view;
 
 pub use dpi::{
-    BASE_DPI, get_window_dpi, logical_to_physical, physical_to_logical, scale_from_dpi,
-    set_process_dpi_aware_pm_v2,
+    get_window_dpi, logical_to_physical, physical_to_logical, scale_from_dpi,
+    set_process_dpi_aware_pm_v2, BASE_DPI,
 };
-pub use magnifier::{MagnifierOutcome, initialize_supported, probe, set_zoom_factor};
+pub use magnifier::{initialize_supported, probe, set_zoom_factor, MagnifierOutcome};
 pub use overlay::{OverlayError, OverlayWindow};
 pub use pipe::{
-    connect_pipe, PipeConn, PipeError, PipeServer, Pump, PumpWriter, RingReader, ServerConn,
-    stdin_is_pipe,
+    connect_pipe, stdin_is_pipe, PipeConn, PipeError, PipeServer, Pump, PumpWriter, RingReader,
+    ServerConn,
 };
-pub use spring::{SETTLE_EPS, SETTLE_VEL_EPS, Spring, TICK_DT, Vec2, ZOOM_HZ, ZOOM_ZETA, settle_ms};
+pub use spring::{
+    settle_ms, Spring, Vec2, SETTLE_EPS, SETTLE_VEL_EPS, TICK_DT, ZOOM_HZ, ZOOM_ZETA,
+};
 pub use state::{
-    MachineEvent, TransitionError, ZoomMachine, ZOOM_IDLE_TARGET, ZOOM_MIN, ZOOM_WHEEL_MAX,
-    ZOOM_WHEEL_MIN, ZOOM_WHEEL_STEP, can_transition,
+    can_transition, MachineEvent, TransitionError, ZoomMachine, ZOOM_IDLE_TARGET, ZOOM_MIN,
+    ZOOM_WHEEL_MAX, ZOOM_WHEEL_MIN, ZOOM_WHEEL_STEP,
 };
 pub use view::{
-    MonitorGeom, SourceRect, clamp_f, cursor_source_rect, monitor_to_viewport, viewport_to_monitor,
+    clamp_f, cursor_source_rect, monitor_to_viewport, viewport_to_monitor, MonitorGeom, SourceRect,
 };

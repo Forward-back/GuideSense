@@ -120,7 +120,11 @@ pub fn parse_offset(value: &str) -> Option<(i32, i32)> {
 }
 
 /// 放大源尺寸 = 宿主尺寸 / 倍率（四舍五入，下限 1；spike `update_lens` 原样保留）。
+/// zoom 非有限或 ≤0 时回退 1:1（OCR @124：`round() as i32` 对 NaN/inf 是饱和垃圾值）。
 pub fn source_size(host_w: i32, host_h: i32, zoom: f32) -> (i32, i32) {
+    if !zoom.is_finite() || zoom <= 0.0 {
+        return (host_w.max(1), host_h.max(1));
+    }
     let sw = (host_w as f32 / zoom).round() as i32;
     let sh = (host_h as f32 / zoom).round() as i32;
     (sw.max(1), sh.max(1))
@@ -176,8 +180,8 @@ pub fn plan_frame(
 ) -> FramePlan {
     let (x, y) = match mode {
         LensMode::Center => {
-            let mut x = cursor.0 - host_w / 2;
-            let mut y = cursor.1 - host_h / 2;
+            let mut x = cursor.0.saturating_sub(host_w / 2);
+            let mut y = cursor.1.saturating_sub(host_h / 2);
             if let Some(b) = bounds {
                 x = x.max(b[0]).min(b[2] - host_w);
                 y = y.max(b[1]).min(b[3] - host_h);
@@ -185,14 +189,16 @@ pub fn plan_frame(
             (x, y)
         }
         LensMode::Offset(ox, oy) => {
-            let mut x = cursor.0 + ox;
-            let mut y = cursor.1 + oy;
+            // @188（OCR）：ox/oy 来自用户配置（parse_offset 可解析任意 i32），
+            // 加减必须饱和，Debug 构建不再 panic、Release 不再回绕。
+            let mut x = cursor.0.saturating_add(ox);
+            let mut y = cursor.1.saturating_add(oy);
             if let Some(b) = bounds {
-                if x + host_w > b[2] {
-                    x = cursor.0 - ox - host_w;
+                if x.saturating_add(host_w) > b[2] {
+                    x = cursor.0.saturating_sub(ox).saturating_sub(host_w);
                 }
-                if y + host_h > b[3] {
-                    y = cursor.1 - oy - host_h;
+                if y.saturating_add(host_h) > b[3] {
+                    y = cursor.1.saturating_sub(oy).saturating_sub(host_h);
                 }
                 x = x.max(b[0]).min(b[2] - host_w);
                 y = y.max(b[1]).min(b[3] - host_h);
@@ -361,6 +367,9 @@ pub struct LensStats {
     pub source_ok: u64,
     /// `MagSetWindowSource` 失败次数。
     pub source_fail: u64,
+    /// `SetWindowPos` 失败次数（OCR @664：不再并入 source_fail——source_ok/fail 严格
+    /// 对应 MagSetWindowSource，位置失败单独可见，遥测不再混淆两条 API）。
+    pub host_fail: u64,
     /// `MagSetWindowTransform` 是否成功。
     pub transform_ok: bool,
     /// `MagSetWindowFilterList`（排除自身）是否成功——false 意味着会出现镜中镜反馈。
@@ -524,6 +533,7 @@ impl Lens {
             updates: 0,
             source_ok: 0,
             source_fail: 0,
+            host_fail: 0,
             transform_ok: false,
             filter_ok: false,
             cursor_show_ok: false,
@@ -662,10 +672,13 @@ impl Lens {
         // unsafe 不变量：lens 为存活的 WC_MAGNIFIER 子窗；rect 为屏幕坐标源矩形，
         // 越界部分由系统留黑——plan_frame 的夹取逻辑负责避免（spike MAG_SET_SOURCE 全 ok）。
         let src_ok = unsafe { MagSetWindowSource(self.lens, rect) }.as_bool();
-        if src_ok && pos_ok {
+        if src_ok {
             self.stats.source_ok += 1;
         } else {
             self.stats.source_fail += 1;
+        }
+        if !pos_ok {
+            self.stats.host_fail += 1;
         }
     }
 
@@ -853,6 +866,15 @@ pub fn monitor_bounds(cursor: (i32, i32)) -> Option<(Bounds, Bounds)> {
     }
 }
 
+/// 上次 `take_quit_request` 以来是否泵到过 WM_QUIT（OCR @865：原实现 Peek 后直接
+/// Dispatch 吞掉退出信号，只返回条数——「假成功」，调用方无从得知）。
+static QUIT_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 取出并清除 WM_QUIT 记录（pump_messages 置位）。
+pub fn take_quit_request() -> bool {
+    QUIT_SEEN.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
 /// 非阻塞泵本线程消息队列（Translate + Dispatch 到清空，返回处理条数）。
 /// 透镜宿主窗口的点击穿透依赖持续泵消息；上层主循环每帧调用一次即可，
 /// 不要为此在库内起定时器（spike 实测 `WM_TIMER` 16ms 只有约 40Hz）。
@@ -866,6 +888,9 @@ pub fn pump_messages() -> u32 {
             break;
         }
         n += 1;
+        if msg.message == windows::Win32::UI::WindowsAndMessaging::WM_QUIT {
+            QUIT_SEEN.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
         // SAFETY: msg 刚由 PeekMessageW 填充且未处理。
         unsafe {
             let _ = TranslateMessage(&msg);
@@ -897,6 +922,7 @@ mod tests {
                 updates: 0,
                 source_ok: 0,
                 source_fail: 0,
+                host_fail: 0,
                 transform_ok: false,
                 filter_ok: false,
                 cursor_show_ok: false,

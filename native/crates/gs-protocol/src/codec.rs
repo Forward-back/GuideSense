@@ -9,7 +9,9 @@
 
 use std::io::{Read, Write};
 
-use crate::consts::{FLAG_LATEST_ONLY, FLAG_REPLY, HEADER_SIZE, MAGIC, MAX_PAYLOAD, PROTOCOL_VERSION};
+use crate::consts::{
+    FLAG_LATEST_ONLY, FLAG_REPLY, HEADER_SIZE, MAGIC, MAX_PAYLOAD, PROTOCOL_VERSION,
+};
 use crate::kind::MsgKind;
 
 /// 一帧解码后的持有形态：type 字节 + 原始载荷字节。
@@ -26,7 +28,12 @@ pub struct Frame {
 
 impl Frame {
     pub fn new(kind: MsgKind, flags: u16, seq: u32, payload: Vec<u8>) -> Self {
-        Self { kind: kind.code(), flags, seq, payload }
+        Self {
+            kind: kind.code(),
+            flags,
+            seq,
+            payload,
+        }
     }
 
     /// 类型化的帧头消息种类；未分配编码返回 None（§9.3：未识别消息按 flags 决定丢弃/记录）。
@@ -63,7 +70,10 @@ impl std::fmt::Display for FrameError {
             FrameError::Io(e) => write!(f, "io error: {e}"),
             FrameError::BadMagic => write!(f, "bad frame magic (expected 'GS')"),
             FrameError::BadVersion(v) => {
-                write!(f, "unsupported frame version {v}, expected {PROTOCOL_VERSION}")
+                write!(
+                    f,
+                    "unsupported frame version {v}, expected {PROTOCOL_VERSION}"
+                )
             }
             FrameError::PayloadTooLarge(n) => {
                 write!(f, "payload length {n} exceeds MAX_PAYLOAD {MAX_PAYLOAD}")
@@ -161,7 +171,12 @@ pub fn read_frame(r: &mut dyn Read) -> Result<Frame, FrameError> {
     // 到这里 len ≤ 8MiB，分配是安全的（oversize 已在上一行挡掉）。
     let mut payload = vec![0u8; len as usize];
     read_exact_or_eof(r, &mut payload)?;
-    Ok(Frame { kind, flags, seq, payload })
+    Ok(Frame {
+        kind,
+        flags,
+        seq,
+        payload,
+    })
 }
 
 /// read_exact 但把“截断”翻译成 [FrameError::UnexpectedEof]（管道 EOF 的常规形态）。
@@ -228,7 +243,10 @@ mod tests {
     fn bad_magic_bad_version_eof() {
         let mut buf = vec![0u8; HEADER_SIZE];
         buf[0..2].copy_from_slice(b"XX");
-        assert!(matches!(read_frame(&mut std::io::Cursor::new(&buf)), Err(FrameError::BadMagic)));
+        assert!(matches!(
+            read_frame(&mut std::io::Cursor::new(&buf)),
+            Err(FrameError::BadMagic)
+        ));
         buf[0..2].copy_from_slice(&MAGIC);
         buf[2] = 9;
         assert!(matches!(
@@ -247,7 +265,12 @@ mod tests {
         let f = Frame::new(MsgKind::ViewFrame, FLAG_LATEST_ONLY, 1, vec![]);
         assert!(f.is_latest_only() && !f.is_reply());
         assert_eq!(f.msg_kind(), Some(MsgKind::ViewFrame));
-        let g = Frame { kind: 0xFE, flags: 0, seq: 0, payload: vec![] };
+        let g = Frame {
+            kind: 0xFE,
+            flags: 0,
+            seq: 0,
+            payload: vec![],
+        };
         assert_eq!(g.msg_kind(), None); // 未识别 type 不炸，交由路由忽略
     }
 }

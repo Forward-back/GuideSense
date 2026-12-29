@@ -29,7 +29,10 @@ pub enum MagnifierOutcome {
 type FnMagBool = unsafe extern "system" fn() -> isize;
 
 fn wide(s: &str) -> Vec<u16> {
-    OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    OsStr::new(s)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
 }
 
 /// 仅探测（加载 DLL + 找入口点），不初始化、不触碰显示。可在无显示器环境调用。
@@ -38,11 +41,8 @@ pub fn probe() -> MagnifierOutcome {
     // HMODULE 仅用于查入口点，所有路径统一 FreeLibrary，不跨调用持有。
     unsafe {
         let dll = wide("Magnification.dll");
-        let Ok(hmod) = LoadLibraryExW(
-            PCWSTR(dll.as_ptr()),
-            None,
-            LOAD_LIBRARY_SEARCH_SYSTEM32,
-        ) else {
+        let Ok(hmod) = LoadLibraryExW(PCWSTR(dll.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+        else {
             return MagnifierOutcome::Unsupported("Magnification.dll 不可加载".into());
         };
         let init = GetProcAddress(hmod, PCSTR(b"Mag_Initialize\0".as_ptr()));

@@ -12,17 +12,22 @@
 //! - 源丢失（前台切换/最小化/`poll_frame` Err）→ 停会话回隐藏，`status.source_lost`
 //!   供 driver 转成 view.frame flags 位与 Degrade 事件消息（不弹窗），恢复前台后按
 //!   新前台窗口重建会话（决策 2 Plan B 语义）。
+//! - 会话建立时登记纹理几何（窗口物理尺寸 + 屏幕原点，GetWindowRect），源矩形按
+//!   **纹理坐标平移后**裁剪（gs_win::view::frame_source_rect，§8.2 语义缺陷修复；
+//!   原实现把屏幕坐标直接当主显相对坐标用，multi-monitor/非全屏窗口下锚点错位）。
 //!
 //! 线程模型沿用 gs-win::stage 头注释：舞台窗口消息泵与捕获轮询共用**同一专用线程**串行
 //! 执行。panic 兜底在 `StageControl::set_enabled` 的 spawn 包装里（catch_unwind 包住
 //! 整个线程体，失败→status 降级+eprintln，库/服务代码零 panic 外溢）。
+//! 世代闸门（P1 OCR）：每次 enable 分配单调代；滞留/panic 的旧代线程不得再写共享
+//! status——teardown 收尾与完成信号均按代过滤，防覆写新代。
 //!
-//! 依赖说明：sidecar 不依赖 `windows` crate，且 gs-win 不 re-export windows 类型。
-//! 本模块用布局桥接（`transmute_copy` + 调用点类型推断）传递 HWND / DirectXPixelFormat，
-//! 并用窄 `extern "system"` 声明代替整个 Win32 绑定（见单测 layout_bridge 断言）。
+//! 依赖说明（P1 修订）：sidecar 不依赖 `windows` crate，gs-win 也不 re-export windows
+//! 类型。HWND 经公开元组构造 `HWND(ptr)` / 读取 `.0` 传递——原 transmute_copy 布局桥
+//! 全部移除（OCR @61，布局假设不该存在）；像素格式走 `open_bgra_pipeline` 便捷入口。
+//! 拿不到的 Win32 函数仍以窄 `extern "system"` 声明（见下方 user32 块）。
 
 use std::ffi::c_void;
-use std::mem::size_of;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
@@ -37,46 +42,46 @@ use gs_win::capture::{
 };
 use gs_win::spring::Vec2;
 use gs_win::stage::{Stage, StagePlacement};
-use gs_win::view::{cursor_source_rect, MonitorGeom};
+use gs_win::view::frame_source_rect;
 
 // ---------------------------------------------------------------------------
-// 窄 Win32 FFI（仅 user32 三函数；sidecar 无 windows 依赖的替代）
+// 窄 Win32 FFI（user32 四函数；sidecar 无 windows 依赖的替代）
 // ---------------------------------------------------------------------------
 
 const WM_QUIT: u32 = 0x0012;
-const SM_CXSCREEN: i32 = 0;
-const SM_CYSCREEN: i32 = 1;
-/// windows 0.101 `DirectXPixelFormat::B8G8R8A8UIntNormalized` == DXGI_FORMAT_B8G8R8A8_UNORM。
-/// 单测断言 `CapturePipeline::open` 的 format 参数为 4 字节（DirectXPixelFormat(pub i32)）。
-const DXGI_B8G8R8A8_UNORM: i32 = 87;
 
 #[link(name = "user32")]
 extern "system" {
     fn GetForegroundWindow() -> *mut c_void;
     fn PostMessageW(hwnd: *mut c_void, msg: u32, wparam: *mut c_void, lparam: *mut c_void) -> i32;
-    fn GetSystemMetrics(index: i32) -> i32;
+    fn GetWindowRect(hwnd: *mut c_void, rect: *mut WinRect) -> i32;
 }
 
-/// 裸指针 → windows `HWND`（`HWND(pub *mut c_void)`，layout 单测锁定）。
-fn hwnd_from_ptr<T>(ptr: *mut c_void) -> T {
-    debug_assert_eq!(size_of::<T>(), size_of::<*mut c_void>());
-    // SAFETY: 单测断言 T（HWND）与裸指针同宽同对齐；语义即指针值的透明重解释。
-    unsafe { std::mem::transmute_copy(&ptr) }
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+struct WinRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
 }
 
-/// windows `HWND` → 裸指针（`hwnd_from_ptr` 的逆）。
-fn ptr_from_hwnd<T>(hwnd: &T) -> *mut c_void {
-    debug_assert_eq!(size_of::<T>(), size_of::<*mut c_void>());
-    // SAFETY: 同上，透明重解释。
-    unsafe { std::mem::transmute_copy(hwnd) }
+/// 窗口矩形左上角（物理像素，屏幕坐标；§8.2 坐标换算用）。失败回 (0,0)——单主显
+/// 原点即全屏相对，退化为旧语义，无更坏结果。
+fn window_rect_origin(hwnd: *mut c_void) -> (i32, i32) {
+    let mut r = WinRect::default();
+    // SAFETY: WinRect 与 Win32 RECT 逐字段同布局（i32×4，repr(C)）；hwnd 为存活窗口裸句柄。
+    let ok = unsafe { GetWindowRect(hwnd, &mut r) };
+    if ok == 0 {
+        (0, 0)
+    } else {
+        (r.left, r.top)
+    }
 }
 
-/// 构造 `DirectXPixelFormat(87)`（=B8G8R8A8UIntNormalized，`pub struct DirectXPixelFormat(pub i32)`）。
-fn pixel_format_bgra<T>() -> T {
-    debug_assert_eq!(size_of::<T>(), size_of::<i32>());
-    // SAFETY: 单测断言 T 为 4 字节整型包装；newtype(#[repr(C)] 单字段) 与 i32 布局一致。
-    unsafe { std::mem::transmute_copy(&DXGI_B8G8R8A8_UNORM) }
-}
+// HWND 传递终态（P1 OCR）：跨边界一律 usize/裸指针，gs-win 侧新增 raw 构造入口
+// （create_for_raw_hwnd / probe_raw / open_bgra_pipeline / hwnd_raw）——transmute 布局桥
+// 全灭，且 sidecar 保持零 windows 依赖、gs-win 保持零 windows 类型 re-export。
 
 fn foreground_ptr() -> *mut c_void {
     // SAFETY: GetForegroundWindow 无参数、返回 HWND 或 NULL。
@@ -90,17 +95,6 @@ fn post_quit(hwnd: i64) {
         unsafe {
             PostMessageW(hwnd as *mut c_void, WM_QUIT, null_mut(), null_mut());
         }
-    }
-}
-
-fn primary_monitor_geom() -> MonitorGeom {
-    // SAFETY: GetSystemMetrics 读整数指标，无内存副作用。
-    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
-    MonitorGeom {
-        x: 0,
-        y: 0,
-        width: if w > 0 { w as u32 } else { 1920 },
-        height: if h > 0 { h as u32 } else { 1080 },
     }
 }
 
@@ -142,7 +136,7 @@ pub fn probe_capture() -> CaptureProbe {
     }
     let fg = foreground_ptr();
     if !fg.is_null() {
-        let p = CapturePipeline::probe(hwnd_from_ptr(fg));
+        let p = CapturePipeline::probe_raw(fg as usize);
         if p.supported {
             return CaptureProbe {
                 supported: true,
@@ -224,7 +218,9 @@ pub struct StageStatus {
     pub reason: Option<String>,
 }
 
-pub type StageLauncher = fn(&StageRuntime);
+/// 世代闸门：`gen` 为本次 enable 分配的单调代；被新代取代（set_enabled 重开）后，
+/// 滞留/苏醒的旧代线程不得再写任何共享状态（含 teardown 收尾段）。
+pub type StageLauncher = fn(&StageRuntime, u64);
 
 /// 舞台线程与外部的共享端。所有锁中毒后继续（服务代码零 panic 外溢）。
 pub struct StageRuntime {
@@ -233,10 +229,16 @@ pub struct StageRuntime {
     hwnd: AtomicI64,
     /// 当前会话的源窗口 HWND（i64；0=无会话）。前台变化检测锚点。
     session_src: AtomicI64,
-    done_tx: Mutex<Option<Sender<()>>>,
-    done_rx: Mutex<Option<Receiver<()>>>,
+    /// 单调代数（begin_generation 递增；is_current 判定用）。
+    gen: AtomicU64,
+    done_rx: Mutex<Option<(u64, Receiver<()>)>>,
     request: Mutex<SessionRequest>,
     status: Mutex<StageStatus>,
+    /// 会话纹理几何（§8.2 坐标换算）：宽/高/屏幕原点 x/原点 y，i64 打包；全 0=无会话。
+    frame_w: AtomicI64,
+    frame_h: AtomicI64,
+    frame_ox: AtomicI64,
+    frame_oy: AtomicI64,
 }
 
 impl StageRuntime {
@@ -245,10 +247,14 @@ impl StageRuntime {
             quit: AtomicBool::new(false),
             hwnd: AtomicI64::new(0),
             session_src: AtomicI64::new(0),
-            done_tx: Mutex::new(None),
+            gen: AtomicU64::new(0),
             done_rx: Mutex::new(None),
             request: Mutex::new(SessionRequest::default()),
             status: Mutex::new(StageStatus::default()),
+            frame_w: AtomicI64::new(0),
+            frame_h: AtomicI64::new(0),
+            frame_ox: AtomicI64::new(0),
+            frame_oy: AtomicI64::new(0),
         }
     }
 
@@ -276,14 +282,16 @@ impl StageRuntime {
         s.clone()
     }
 
-    fn begin_generation(&self) {
+    fn begin_generation(&self) -> (u64, Sender<()>) {
+        let g = self.gen.fetch_add(1, Ordering::SeqCst) + 1;
         let (tx, rx) = channel();
         self.quit.store(false, Ordering::Relaxed);
         self.hwnd.store(0, Ordering::Relaxed);
         self.session_src.store(0, Ordering::Relaxed);
-        *self.done_tx.lock().unwrap_or_else(PoisonError::into_inner) = Some(tx);
-        *self.done_rx.lock().unwrap_or_else(PoisonError::into_inner) = Some(rx);
+        self.clear_frame_geom();
+        *self.done_rx.lock().unwrap_or_else(PoisonError::into_inner) = Some((g, rx));
         *self.status.lock().unwrap_or_else(PoisonError::into_inner) = StageStatus::default();
+        (g, tx)
     }
 
     /// 请求线程退出：置 quit + 向舞台窗口投 WM_QUIT（若已建窗）。幂等。
@@ -297,24 +305,51 @@ impl StageRuntime {
         post_quit(self.hwnd.load(Ordering::Relaxed));
     }
 
-    fn wait_done(&self, timeout: Duration) -> bool {
+    /// 等待指定代线程的完成信号。返回 true=可安全 join。被新代覆盖或通道不存在
+    /// 视为已完成（新代的 begin_generation 重置过一切，旧代收敛与此无关）；
+    /// false=超时（调用侧 detach 保流程）。
+    fn wait_done(&self, g: u64, timeout: Duration) -> bool {
         let mut slot = self.done_rx.lock().unwrap_or_else(PoisonError::into_inner);
+        if slot.as_ref().is_some_and(|(wg, _)| *wg != g) {
+            return true;
+        }
         match slot.take() {
-            Some(rx) => rx.recv_timeout(timeout).is_ok(),
-            None => true, // 无通道=线程从未起或已收过，视为已退出
+            Some((_, rx)) => rx.recv_timeout(timeout).is_ok(),
+            None => true,
         }
     }
 
-    /// 线程结束钩子（StageControl 的 spawn 包装调用；幂等）。
-    fn signal_done(&self) {
-        if let Some(tx) = self
-            .done_tx
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
-            let _ = tx.send(());
+    pub fn is_current(&self, gen: u64) -> bool {
+        self.gen.load(Ordering::SeqCst) == gen
+    }
+
+    /// 当前会话纹理几何；None=无会话（全 0）。
+    pub fn frame_geom(&self) -> Option<(u32, u32, i32, i32)> {
+        let w = self.frame_w.load(Ordering::Relaxed);
+        let h = self.frame_h.load(Ordering::Relaxed);
+        if w <= 0 || h <= 0 {
+            return None;
         }
+        Some((
+            w as u32,
+            h as u32,
+            self.frame_ox.load(Ordering::Relaxed) as i32,
+            self.frame_oy.load(Ordering::Relaxed) as i32,
+        ))
+    }
+
+    pub fn set_frame_geom(&self, w: u32, h: u32, origin: (i32, i32)) {
+        self.frame_w.store(w as i64, Ordering::Relaxed);
+        self.frame_h.store(h as i64, Ordering::Relaxed);
+        self.frame_ox.store(origin.0 as i64, Ordering::Relaxed);
+        self.frame_oy.store(origin.1 as i64, Ordering::Relaxed);
+    }
+
+    pub fn clear_frame_geom(&self) {
+        self.frame_w.store(0, Ordering::Relaxed);
+        self.frame_h.store(0, Ordering::Relaxed);
+        self.frame_ox.store(0, Ordering::Relaxed);
+        self.frame_oy.store(0, Ordering::Relaxed);
     }
 
     fn set_hwnd(&self, hwnd: i64) {
@@ -374,25 +409,35 @@ impl StageControl {
                     r.enabled = false;
                     r.session_wanted = false;
                 });
+                // @369：纯状态面同样清上代残留——否则 enable 从未起线程时
+                // status_snapshot 持续报旧 ready/source_lost/reason。
+                self.rt.edit_status(|s| {
+                    s.ready = false;
+                    s.session_active = false;
+                    s.source_lost = false;
+                    s.reason = None;
+                });
             }
             return false;
         }
         if on {
-            self.rt.begin_generation();
+            let (g, tx) = self.rt.begin_generation();
             self.rt.edit_request(|r| r.enabled = true);
             let rt = self.rt.clone();
             let launcher = self.launcher;
             slot.thread = Some(std::thread::spawn(move || {
                 // 库/服务代码零 panic 路径：整个捕获/舞台线程体被 catch_unwind 兜底。
-                let caught = catch_unwind(AssertUnwindSafe(|| launcher(&rt)));
-                if caught.is_err() {
+                let caught = catch_unwind(AssertUnwindSafe(|| launcher(&rt, g)));
+                // 世代闸门：新代已开时旧代 panic 不再污染其 status。
+                if caught.is_err() && rt.is_current(g) {
                     eprintln!("[sidecar] stage 线程 panic，已捕获并降级（不弹窗）");
                     rt.edit_status(|s| {
                         s.source_lost = true;
                         s.reason = Some("stage 线程 panic（已兜底）".to_string());
                     });
                 }
-                rt.signal_done();
+                // done 信号走本代私有 channel（begin_generation 起新对），新代覆盖无害。
+                let _ = tx.send(());
             }));
             slot.running = true;
             slot.generation.fetch_add(1, Ordering::Relaxed);
@@ -400,9 +445,10 @@ impl StageControl {
         } else {
             slot.running = false;
             let handle = slot.thread.take();
+            let g = self.rt.gen.load(Ordering::SeqCst);
             self.rt.shutdown_signal();
             drop(slot);
-            if !self.rt.wait_done(JOIN_TIMEOUT) {
+            if !self.rt.wait_done(g, JOIN_TIMEOUT) {
                 eprintln!(
                     "[sidecar] stage 线程未在 {}ms 内退出（WM_QUIT 已投递），detach 继续收尾",
                     JOIN_TIMEOUT.as_millis()
@@ -486,7 +532,8 @@ pub const FLAG_STAGE_SOURCE_LOST: u32 = 1 << 0;
 /// 舞台线程默认 launcher：2ms 轮询 [pump_events → 状态迁移 → 帧泵/呈现]。
 /// 无会话时不 poll 不 render（决策 3：IDLE 零帧率）；首帧走 render_forced 绕开
 /// 100ms 呈现节奏（spike 冒烟同款判据路径）。
-pub fn run_stage_loop(rt: &StageRuntime) {
+/// 世代 `gen` 由 `StageControl::set_enabled` 分配；被新代取代后本线程任何共享写都闭嘴。
+pub fn run_stage_loop(rt: &StageRuntime, gen: u64) {
     let mut pipeline: Option<CapturePipeline> = None;
     let mut stage: Option<Stage> = None;
     let mut retry_at: Option<Instant> = None;
@@ -494,7 +541,9 @@ pub fn run_stage_loop(rt: &StageRuntime) {
     let mut pending_first: Option<(Option<Instant>, Instant)> = None;
 
     loop {
-        if rt.quit_requested() {
+        // 世代闸门：被新代取代（enable 重开撞旧代退出窗口）或 quit → 立刻退出，
+        // 绝不触碰新代状态。
+        if rt.quit_requested() || !rt.is_current(gen) {
             break;
         }
         if let Some(st) = stage.as_ref() {
@@ -536,7 +585,10 @@ pub fn run_stage_loop(rt: &StageRuntime) {
                 // ZOOM_OUT→IDLE：毁会话、隐藏舞台、保留设备/帧池（决策 3）。
                 let _ = pipe.stop_session();
                 stg.window().set_visible(false);
+                // OCR：释放 SRV，防采样帧纹理滞留显存（IDLE 显存预算要求立即归零）。
+                stg.release_frame();
                 rt.set_session_src(0);
+                rt.clear_frame_geom();
                 pending_first = None;
                 rt.edit_status(|s| s.session_active = false);
                 eprintln!("[sidecar] stage session stopped (IDLE, 零帧率)");
@@ -555,9 +607,13 @@ pub fn run_stage_loop(rt: &StageRuntime) {
                 } else {
                     match pipe.poll_frame() {
                         Ok(Some(_info)) => {
-                            let mon = primary_monitor_geom();
-                            let (vw, vh) = stg.window().size();
-                            let src = cursor_source_rect(req.cursor, req.scale, vw, vh, &mon);
+                            // §8.2：光标屏幕坐标平移到纹理坐标后裁剪（会话建立时已登记
+                            // 窗口物理尺寸+原点）；无登记时退化旧语义（单主显无更坏结果）。
+                            let (fw, fh, ox, oy) = rt.frame_geom().unwrap_or_else(|| {
+                                let (w, h) = stg.window().size();
+                                (w, h, 0, 0)
+                            });
+                            let src = frame_source_rect(req.cursor, req.scale, fw, fh, (ox, oy));
                             let forced = pending_first.is_some();
                             if let Some(tex) = pipe.frame_texture() {
                                 if forced {
@@ -616,18 +672,24 @@ pub fn run_stage_loop(rt: &StageRuntime) {
     }
     drop(stage);
     drop(pipeline);
-    rt.set_session_src(0);
-    rt.set_hwnd(0);
-    rt.edit_status(|s| {
-        s.session_active = false;
-        s.ready = false;
-    });
-    eprintln!("[sidecar] stage 线程收尾完成（stop_session→窗口销毁→设备释放）");
+    // 世代闸门：新代已开时旧代不得覆写新代状态/几何（begin_generation 已重置一切）。
+    if rt.is_current(gen) {
+        rt.set_session_src(0);
+        rt.set_hwnd(0);
+        rt.clear_frame_geom();
+        rt.edit_status(|s| {
+            s.session_active = false;
+            s.ready = false;
+        });
+        eprintln!("[sidecar] stage 线程收尾完成（stop_session→窗口销毁→设备释放）");
+    } else {
+        eprintln!("[sidecar] stage 旧代线程收尾（gen {gen} 已被取代，未触碰共享状态）");
+    }
 }
 
 /// 决策 3“开启=建设备/帧池，不建会话”+ 隐藏舞台窗口（IDLE 不可见）。
 fn open_parts(rt: &StageRuntime) -> Result<(CapturePipeline, Stage), String> {
-    let pipe = CapturePipeline::open(None, FRAME_POOL_BUFFERS, pixel_format_bgra())
+    let pipe = gs_win::capture::open_bgra_pipeline(None, FRAME_POOL_BUFFERS)
         .map_err(|e| format!("CapturePipeline::open: {e:?}"))?;
     let dev = pipe.device();
     let stg = Stage::create(
@@ -638,14 +700,17 @@ fn open_parts(rt: &StageRuntime) -> Result<(CapturePipeline, Stage), String> {
         None,
     )
     .map_err(|e| format!("Stage::create: {e:?}"))?;
+    // create 已改创建即隐藏（gs-win P1）；此处显式隐藏 = 语义等价幂等，保留为契约提醒。
     stg.window().set_visible(false);
-    rt.set_hwnd(ptr_from_hwnd(&stg.window().hwnd()) as i64);
+    rt.set_hwnd(stg.window().hwnd_raw() as i64);
     rt.edit_status(|s| {
         s.ready = true;
-        if s.reason
-            .as_deref()
-            .map_or(false, |r| r.starts_with("stage 建设备"))
-        {
+        // @643：建设备失败 reason 前缀实为 "CapturePipeline::open"/"Stage::create"
+        // ——原实现清 "stage 建设备" 前缀永不匹配（死代码），改正后重试成功可自愈。
+        let stale = s.reason.as_deref().is_some_and(|r| {
+            r.starts_with("CapturePipeline::open") || r.starts_with("Stage::create")
+        });
+        if stale {
             s.reason = None;
         }
     });
@@ -670,12 +735,14 @@ fn try_start(
         return;
     }
     let opts = SessionOptions::default();
-    let started = CaptureItem::create_for_window(hwnd_from_ptr(fg))
+    let started = CaptureItem::create_for_raw_hwnd(fg as usize)
         .and_then(|item| pipe.start_session(&item, &opts));
     match started {
         Ok((w, h)) => {
             *retry_at = None;
             rt.set_session_src(fg as i64);
+            // §8.2：登记纹理几何（WGC 帧尺寸=窗口矩形尺寸；原点=GetWindowRect 左上）。
+            rt.set_frame_geom(w, h, window_rect_origin(fg));
             stg.window().set_visible(true);
             *pending_first = Some((zoom_in_at, Instant::now()));
             rt.edit_status(|s| {
@@ -710,7 +777,9 @@ fn source_lost(
 ) {
     let _ = pipe.stop_session();
     stg.window().set_visible(false);
+    stg.release_frame(); // OCR：同 IDLE——立即放掉帧纹理 SRV
     rt.set_session_src(0);
+    rt.clear_frame_geom();
     *pending_first = None;
     rt.edit_status(|s| {
         s.session_active = false;
@@ -728,41 +797,27 @@ fn source_lost(
 mod tests {
     use super::*;
 
-    /// 布局桥接前提：HWND=单裸指针(8B)、DirectXPixelFormat=i32(4B)、HMONITOR=8B。
-    /// 借 gs-win 公开函数签名推断 windows 类型，避免命名它们。
+    /// P1 后布局桥全灭（transmute 清零，跨边界走 raw usize API）。钉 raw 入口的
+    /// 无效值契约：0 必须在触碰 COM 之前被拒（无需 GPU/COM 即可跑）。
     #[test]
-    fn layout_bridge_matches_windows_types() {
-        fn hwnd_arg_size<T>(
-            _f: fn(T) -> Result<CaptureItem, gs_win::capture::CaptureError>,
-        ) -> usize {
-            size_of::<T>()
-        }
-        assert_eq!(
-            hwnd_arg_size(CaptureItem::create_for_window),
-            size_of::<*mut c_void>(),
-            "HWND 必须与裸指针同布局"
-        );
-        fn fmt_arg_size<T>(
-            _f: fn(
-                Option<(u32, u32)>,
-                u32,
-                T,
-            ) -> Result<CapturePipeline, gs_win::capture::CaptureError>,
-        ) -> usize {
-            size_of::<T>()
-        }
-        assert_eq!(fmt_arg_size(CapturePipeline::open), size_of::<i32>());
+    fn raw_hwnd_zero_is_rejected() {
+        assert!(matches!(
+            CaptureItem::create_for_raw_hwnd(0),
+            Err(gs_win::capture::CaptureError::Invalid(_))
+        ));
+        let p = CapturePipeline::probe_raw(0);
+        assert!(!p.supported, "probe_raw(0) 不得判可用");
     }
 
     /// 无 GPU/无会话副作用的 launcher 替身：轮询 quit、计数启动次数。
-    fn counting_quit_launcher(rt: &StageRuntime) {
+    fn counting_quit_launcher(rt: &StageRuntime, _g: u64) {
         LAUNCH_COUNT.fetch_add(1, Ordering::SeqCst);
         while !rt.quit_requested() {
             std::thread::sleep(Duration::from_millis(2));
         }
     }
 
-    fn hang_launcher(_rt: &StageRuntime) {
+    fn hang_launcher(_rt: &StageRuntime, _g: u64) {
         std::thread::sleep(Duration::from_secs(3600));
     }
 
@@ -770,7 +825,7 @@ mod tests {
 
     /// set_enabled_is_idempotent 专属计数 launcher（独立静态计数，避免并行测试串扰）。
     static IDEM_LAUNCHES: AtomicU64 = AtomicU64::new(0);
-    fn idem_launcher(rt: &StageRuntime) {
+    fn idem_launcher(rt: &StageRuntime, _g: u64) {
         IDEM_LAUNCHES.fetch_add(1, Ordering::SeqCst);
         while !rt.quit_requested() {
             std::thread::sleep(Duration::from_millis(2));
@@ -874,5 +929,49 @@ mod tests {
         let t0 = Instant::now();
         drop(ctl); // Drop→set_enabled(false)→WM_QUIT→join
         assert!(t0.elapsed() < JOIN_TIMEOUT, "正常线程应在 join 预算内退出");
+    }
+
+    /// 世代闸门：begin_generation 后旧代立即失效；wait_done 按代判定。
+    #[test]
+    fn generation_gate_semantics() {
+        let rt = StageRuntime::new();
+        let (g1, _tx1) = rt.begin_generation();
+        let (g2, _tx2) = rt.begin_generation();
+        assert_eq!((g1, g2), (1, 2));
+        assert!(!rt.is_current(g1));
+        assert!(rt.is_current(g2));
+        // g1 已被取代：收尾不再等它的信号（true=可安全 join）。
+        assert!(rt.wait_done(g1, Duration::from_millis(20)));
+        // g2 无人发信号：超时 false（调用侧走 detach 路径）。
+        assert!(!rt.wait_done(g2, Duration::from_millis(20)));
+    }
+
+    /// 纹理几何登记（§8.2 坐标换算的数据面）。
+    #[test]
+    fn frame_geom_roundtrip_and_clear() {
+        let rt = StageRuntime::new();
+        assert_eq!(rt.frame_geom(), None);
+        rt.set_frame_geom(1280, 720, (-640, 120));
+        assert_eq!(rt.frame_geom(), Some((1280, 720, -640, 120)));
+        rt.clear_frame_geom();
+        assert_eq!(rt.frame_geom(), None);
+    }
+
+    /// @369：enable 从未起线程的纯状态面，set_enabled(false) 必须清残留 status。
+    #[test]
+    fn idempotent_disable_resets_status() {
+        let ctl = StageControl::with_launcher(counting_quit_launcher);
+        // 手工污染 status 面（模拟上代残留），不经过 enable。
+        ctl.rt.edit_status(|s| {
+            s.ready = true;
+            s.source_lost = true;
+            s.reason = Some("上代残留".to_string());
+        });
+        assert!(!ctl.set_enabled(false), "running 已 false = 非边沿");
+        let st = ctl.status_snapshot();
+        assert!(
+            !st.ready && !st.source_lost && st.reason.is_none(),
+            "残留应被清: {st:?}"
+        );
     }
 }

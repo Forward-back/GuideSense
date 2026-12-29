@@ -28,7 +28,9 @@ use gs_win::magnifier;
 use gs_win::pipe::{PipeError, PipeServer, ServerConn};
 
 use crate::driver::{self, SharedViewState, Sink};
-use crate::stage::{self, StageControl, StageRuntime};
+#[cfg(test)]
+use crate::stage::StageRuntime;
+use crate::stage::{self, StageControl};
 use gs_win::capture::CaptureProbe;
 
 /// 服务端可配参数（测试会缩短心跳间隔）。
@@ -43,7 +45,7 @@ pub struct ServerConfig {
     /// 单测注入 fake 直接看 hello_ack/zoom.enabled.set 联动）。
     pub capture_probe: fn() -> CaptureProbe,
     /// 舞台线程入口（默认 stage::run_stage_loop；单测注入无窗 fake 防真窗口弹出）。
-    pub stage_launcher: fn(&StageRuntime),
+    pub stage_launcher: stage::StageLauncher,
 }
 
 impl Default for ServerConfig {
@@ -580,7 +582,7 @@ mod tests {
     }
 
     /// 无窗口 fake launcher：只陪跑 quit 轮询（防单测弹真舞台窗口）。
-    fn idle_launcher(rt: &StageRuntime) {
+    fn idle_launcher(rt: &StageRuntime, _g: u64) {
         while !rt.quit_requested() {
             thread::sleep(Duration::from_millis(2));
         }

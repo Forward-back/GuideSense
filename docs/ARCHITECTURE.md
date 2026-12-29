@@ -366,6 +366,13 @@ stateDiagram-v2
 - **画质**：舞台输出按物理像素对齐；捕获纹理重采样采用高质量滤器（双三次/锐化抗锯齿），使 1.25–2.5x 文字边缘清晰、无锯齿/闪烁/台阶感。
 - **无自动模式**：MVP 不实现点击/停留/双击等自动跟随启发式、无自动空闲回落；倍率只由“按住/松开 + 按住期间滚轮”控制。
 
+**M1.5 实现修正记录（2026-12-29，OCR 修复批次）**：
+
+- **舞台几何契约**：Plan B 下 WGC 帧 = 被捕获**窗口矩形**（物理像素，原点 = `GetWindowRect` 左上），**不是整块显示器画面**；uv 重映射按 `frame_source_rect(光标, 倍率, 帧宽高, 窗口原点)` 计算（gs-win/view.rs），帧尺寸/原点经 `StageRuntime::frame_geom` 原子槽从 try_start 注入。历史实现按全屏换算，画面整体偏移一个窗口原点向量。
+- **线程生命周期**：舞台线程以**世代闸门**约束（`StageRuntime::gen`，旧代线程见代不匹配即自止；done 用每代私有 channel，禁共享 Sender 覆盖），快速 enable/disable 边沿无竞态；幂等 off 也复位 `StageStatus` 残留。
+- **跨 crate 边界**：gs-sidecar 不依赖 windows crate；舞台/捕获入口收 `usize` 原始 HWND（`CaptureItem::create_for_raw_hwnd`/`probe_raw`），`HWND` 布局语义只存在于 gs-win。
+- **朝向核验**（防 y-flip 复发）：`stage_smoke`（release `#[ignore]`）绘二色纹理（帧顶红/帧底绿）identity-uv 上屏，CopyResource→STAGING 读回 backbuffer 断言帧顶采样红——**实测无 flip**（2026-12-29 通过）；合成语义为「帧顶→屏顶」。
+
 ### 8.3 光标特效
 
 - **默认开启状态（MVP）**：只有**光标高亮环**默认开启；聚光（其余区域压暗）与点击波纹默认关闭，可在设置/工具条单独开启。三者均由 sidecar 光标特效层以 60fps 目标渲染，与舞台共享同一套坐标与光标位置来源；输入事件（点击）到波纹可见的延迟目标 ≤50ms（见第 13 节）。

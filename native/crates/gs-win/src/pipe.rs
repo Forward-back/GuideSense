@@ -32,29 +32,30 @@ use std::time::{Duration, Instant};
 
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, LocalFree, WAIT_TIMEOUT, ERROR_HANDLE_EOF, ERROR_IO_PENDING,
-    ERROR_MORE_DATA, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
+    CloseHandle, GetLastError, LocalFree, ERROR_HANDLE_EOF, ERROR_IO_PENDING, ERROR_MORE_DATA,
+    ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
 };
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
 };
 use windows::Win32::Security::{
-    GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
-    TokenUser,
+    GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+    TOKEN_USER,
 };
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_CREATION_DISPOSITION, FILE_FLAG_OVERLAPPED,
-    FILE_SHARE_MODE, FILE_TYPE_PIPE, GetFileType, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
+    CreateFileW, GetFileType, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL,
+    FILE_CREATION_DISPOSITION, FILE_FLAG_OVERLAPPED, FILE_SHARE_MODE, FILE_TYPE_PIPE,
+    PIPE_ACCESS_DUPLEX,
 };
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
     PIPE_WAIT,
 };
-use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, OpenProcessToken, ResetEvent, SetEvent,
     WaitForMultipleObjects, WaitForSingleObject, INFINITE,
 };
+use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 use gs_protocol::consts::{
     HANDSHAKE_ACK_SIZE, HANDSHAKE_REQ_SIZE, HANDSHAKE_VERSION, PIPE_BUF_SIZE,
@@ -154,7 +155,10 @@ impl std::fmt::Display for PipeError {
 impl std::error::Error for PipeError {}
 
 fn wide(s: &str) -> Vec<u16> {
-    OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    OsStr::new(s)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
 }
 
 fn last_err(what: &str) -> PipeError {
@@ -271,10 +275,13 @@ impl PipeServer {
 
     /// 从环境变量约定读取管道名与 token（与 S-7 spike 一致：GS_IPC_PIPE / GS_IPC_TOKEN）。
     pub fn from_env() -> Result<Self, PipeError> {
-        let name = std::env::var(gs_protocol::consts::ENV_PIPE)
-            .map_err(|_| PipeError::Win32(format!("env {} missing", gs_protocol::consts::ENV_PIPE)))?;
+        let name = std::env::var(gs_protocol::consts::ENV_PIPE).map_err(|_| {
+            PipeError::Win32(format!("env {} missing", gs_protocol::consts::ENV_PIPE))
+        })?;
         let token = std::env::var(gs_protocol::consts::ENV_TOKEN)
-            .map_err(|_| PipeError::Win32(format!("env {} missing", gs_protocol::consts::ENV_TOKEN)))?
+            .map_err(|_| {
+                PipeError::Win32(format!("env {} missing", gs_protocol::consts::ENV_TOKEN))
+            })?
             .parse::<u64>()
             .map_err(|_| PipeError::Win32("GS_IPC_TOKEN not u64".into()))?;
         Ok(Self::new(name, token))
@@ -294,9 +301,7 @@ impl PipeServer {
         let wname = wide(&self.name);
         // 一次性 SD：CreateNamedPipeW 内部复制，返回后立即 LocalFree（含失败路径）。
         let (sa, psd) = build_pipe_sd()?;
-        let sa_ptr = sa
-            .as_ref()
-            .map(|a| a as *const SECURITY_ATTRIBUTES);
+        let sa_ptr = sa.as_ref().map(|a| a as *const SECURITY_ATTRIBUTES);
 
         // PIPE_TYPE_BYTE 等常量本身即 NAMED_PIPE_MODE，直接位或。
         let pipe_mode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT;
@@ -385,7 +390,9 @@ impl PipeServer {
             // 拒绝：conn_handle Drop 关句柄，调用方继续 accept 下一个客户端。
             return Err(PipeError::Rejected(status));
         }
-        Ok(ServerConn { handle: conn_handle })
+        Ok(ServerConn {
+            handle: conn_handle,
+        })
     }
 }
 
@@ -575,14 +582,8 @@ fn ov_write_all(h: HANDLE, bytes: &[u8]) -> Result<(), PipeError> {
         ovl.reset();
         let mut got = 0u32;
         // unsafe 不变量：bytes 由调用方保证存活至本函数返回。
-        let issued = unsafe {
-            WriteFile(
-                h,
-                Some(&bytes[off..]),
-                Some(&mut got),
-                Some(&mut ovl.ov),
-            )
-        };
+        let issued =
+            unsafe { WriteFile(h, Some(&bytes[off..]), Some(&mut got), Some(&mut ovl.ov)) };
         match issued {
             Err(e) if e.code() != ERROR_IO_PENDING.to_hresult() => {
                 return Err(PipeError::Win32(format!("writefile {}", e.code().0)));
@@ -816,9 +817,8 @@ fn pump_thread(
                 let mut got = 0u32;
                 // unsafe 不变量：rbuf 在本函数作用域内存活且地址稳定（不 resize）；
                 // 同一时刻至多一个未完成读，ro.ov 与之唯一对应。
-                let issued = unsafe {
-                    ReadFile(h, Some(&mut rbuf), Some(&mut got), Some(&mut ro.ov))
-                };
+                let issued =
+                    unsafe { ReadFile(h, Some(&mut rbuf), Some(&mut got), Some(&mut ro.ov)) };
                 match issued {
                     Ok(()) => {
                         // 罕见：同步即刻完成（管道缓冲区恰有数据且驱动即返）。
@@ -836,12 +836,15 @@ fn pump_thread(
         }
         // 排空写队列：写槽同一时刻至多一条；同步即刻完成的快路径必须继续取下一条，
         // 否则队列滞留（旧实现每轮只 pop 一条，连发批次在管道缓冲有余量时停摆）。
-        // 本段出口不变式：wpending，或队列已空——INFINITE 等待下队列不可能有休眠条目。
+        // 本段出口不变式：wpending，或队列已空，或头部残段已回队（下方 partial 路径）
+        // 且 stop 已置——INFINITE 等待下队列不可能有休眠条目。
         while !wpending {
-            let next = q
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .pop_front();
+            if stop.load(Ordering::SeqCst) {
+                // @840：stop 竞窗下不得无界自旋（OCR @840）——每轮重查，配合 WFMO 段的
+                // stop 检查与 shutdown 的 CancelIoEx 保证泵线程必然收敛。
+                break 'pump;
+            }
+            let next = q.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
             let Some(bytes) = next else { break };
             wo.reset();
             let mut got = 0u32;
@@ -854,9 +857,17 @@ fn pump_thread(
                     break;
                 }
                 Ok(()) => {
-                    if q.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+                    // PIPE_TYPE_BYTE 下 WriteFile 允许同步返回且 got < len（缓冲区余量
+                    // 不足但未零）：OCR @849——原实现当全量写完，残字节静默丢失。
+                    // 余量回队头，本轮排空结束，交给下一轮（含 10ms 兜底）重驱，不自旋。
+                    let n = got as usize;
+                    if n < bytes.len() {
+                        q.lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push_front(bytes[n..].to_vec());
                         break;
                     }
+                    // @856 冗余 is_empty 短路删除：下一条由 pop_front→None 自然出口。
                 }
                 Err(_) => break 'pump,
             }
@@ -875,7 +886,11 @@ fn pump_thread(
         } else {
             None
         };
-        let timeout = if ri.is_some() || wi.is_some() { INFINITE } else { 10 };
+        let timeout = if ri.is_some() || wi.is_some() {
+            INFINITE
+        } else {
+            10
+        };
         // unsafe 不变量：hs 内事件句柄全部由 ro/wo/wake 持有且存活；WFMO 只读等待。
         let ev = unsafe { WaitForMultipleObjects(&hs, false, timeout) };
         if ev == WAIT_TIMEOUT {
@@ -954,8 +969,8 @@ mod tests {
         std::thread::spawn(move || {
             let _ = ctx.send(srv.accept());
         });
-        let (mut client, ack) = connect_pipe(&name, 0xABCD, Duration::from_secs(2))
-            .expect("connect ok");
+        let (mut client, ack) =
+            connect_pipe(&name, 0xABCD, Duration::from_secs(2)).expect("connect ok");
         assert_eq!(ack.status, HandshakeStatus::Ok);
 
         let conn = crx
@@ -1005,8 +1020,8 @@ mod tests {
         std::thread::spawn(move || {
             let _ = ctx.send(srv.accept());
         });
-        let (mut client, ack) = connect_pipe(&name, 0xBEEF, Duration::from_secs(2))
-            .expect("connect ok");
+        let (mut client, ack) =
+            connect_pipe(&name, 0xBEEF, Duration::from_secs(2)).expect("connect ok");
         assert_eq!(ack.status, HandshakeStatus::Ok);
         let conn = crx
             .recv_timeout(Duration::from_secs(2))

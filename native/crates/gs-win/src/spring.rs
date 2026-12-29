@@ -152,7 +152,9 @@ mod tests {
     fn critical_step_matches_exponential_decay_shape() {
         let s = Spring { x: 2.0, v: 0.0 };
         let a = s.step(1.0, ZOOM_HZ, ZOOM_ZETA, 0.01);
-        let b = s.step(1.0, ZOOM_HZ, ZOOM_ZETA, 0.005).step(1.0, ZOOM_HZ, ZOOM_ZETA, 0.005);
+        let b = s
+            .step(1.0, ZOOM_HZ, ZOOM_ZETA, 0.005)
+            .step(1.0, ZOOM_HZ, ZOOM_ZETA, 0.005);
         assert!((a.x - b.x).abs() < 1e-3);
         assert!((a.v - b.v).abs() < 1e-2);
     }

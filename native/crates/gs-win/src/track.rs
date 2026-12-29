@@ -197,10 +197,13 @@ impl FramePyramid {
         if w == 0 || h == 0 {
             return Err(TrackError::ZeroDimensions);
         }
+        // @200 改 `<` 为拒绝多余行 + 精确前缀截断（OCR @198）：len>w*h 时原实现把多余
+        // 行也编进金字塔（l0 长度 ≠ w×h，行跨距错位）；len==w×h 为唯一合法满幅输入，
+        // 多余部分直接忽略并继续按 w×h 构建。
         if luma.len() < w * h {
             return Err(TrackError::BufferTooSmall);
         }
-        let l0: Vec<f32> = luma.iter().map(|&v| v as f32).collect();
+        let l0: Vec<f32> = luma[..w * h].iter().map(|&v| v as f32).collect();
         let level0 = Level::from_luma(w, h, l0);
         let mut levels: [Option<Level>; N_LEVELS] = [None, None, None, None];
         levels[0] = Some(level0);
@@ -1123,6 +1126,12 @@ impl Tracker {
                         self.vel = Vec2::new(0.0, 0.0);
                         self.success_since = Some(t);
                         self.phase = Phase::Recovering;
+                        // OCR @1017：重捕获成功进入 Recovering 时淡入淡出态必须复位——
+                        // 取 alpha=0（非 1）：Recovering 的 300ms streak 期间不得可见
+                        // （emit 判据 alpha≥0.5），streak 完成转 Tracking 处才拉满；
+                        // 同时清 fade_start，防上一轮淡出中途的旧 alpha/计时泄漏。
+                        self.alpha = 0.0;
+                        self.fade_start = None;
                         self.frames_matched += 1;
                         if m.score < self.min_matched_score {
                             self.min_matched_score = m.score;

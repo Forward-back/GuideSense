@@ -143,8 +143,7 @@ impl ZoomMachine {
                 }
                 match self.state {
                     ViewState::ZoomIn | ViewState::Hold => {
-                        if self.state == ViewState::ZoomIn
-                            && self.request(ViewState::Hold).is_err()
+                        if self.state == ViewState::ZoomIn && self.request(ViewState::Hold).is_err()
                         {
                             return false;
                         }
@@ -176,7 +175,9 @@ impl ZoomMachine {
         self.cam.x = self.cam_step(self.cam.x, self.cam_target.x, self.cursor_vx(), dt);
         // ↑ M1 相机即光标居中，无额外插值历史；保留接口形状供 M3 接管
         if self.state == ViewState::ZoomOut
-            && self.zoom.settled(self.target_zoom, SETTLE_EPS, SETTLE_VEL_EPS)
+            && self
+                .zoom
+                .settled(self.target_zoom, SETTLE_EPS, SETTLE_VEL_EPS)
         {
             self.state = ViewState::Idle;
             self.cam = Vec2::default();

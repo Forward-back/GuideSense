@@ -23,8 +23,9 @@ const EXTRA_NOTE: &str = "// 来源：native/crates/gs-protocol（gs-protocol --
 fn main() -> Result<(), Box<dyn Error>> {
     let out = match std::env::args().nth(1) {
         Some(dir) => PathBuf::from(dir),
-        None => Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../src/shared/src/protocol/generated"),
+        None => {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../src/shared/src/protocol/generated")
+        }
     };
     std::fs::create_dir_all(&out)?;
 
@@ -90,12 +91,20 @@ fn main() -> Result<(), Box<dyn Error>> {
     for f in &files {
         let rel = f.strip_prefix(&out)?;
         let stem = rel.with_extension("");
-        let posix = stem.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+        let posix = stem
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
         idx.push_str(&format!("export * from \"./{posix}.js\";\n"));
     }
     std::fs::write(out.join("index.ts"), idx)?;
 
-    println!("gen-ts: {} 个类型模块 + index.ts -> {}", files.len(), out.display());
+    println!(
+        "gen-ts: {} 个类型模块 + index.ts -> {}",
+        files.len(),
+        out.display()
+    );
     for f in &files {
         println!("  {}", f.file_name().unwrap().to_string_lossy());
     }

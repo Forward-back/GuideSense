@@ -83,7 +83,7 @@ fn pipe_full_lifecycle() {
     let srv_thread = thread::spawn(move || srv.run_pipe());
 
     // —— 1. 错误 token：握手 ack=TokenRejected，服务端必须存活并继续 accept ——
-    let (mut bad, ack) =
+    let (bad, ack) =
         connect_pipe(&name, token ^ 0xFFFF_FFFF, Duration::from_secs(5)).expect("bad conn");
     assert_eq!(ack.status, HandshakeStatus::TokenRejected);
     drop(bad);

@@ -102,6 +102,19 @@ impl From<Error> for CaptureError {
 
 pub type CaptureResult<T> = Result<T, CaptureError>;
 
+/// 固定 B8G8R8A8 格式的 `open` 便捷入口（OCR @61：sidecar 侧此前靠 transmute 布局桥构造
+/// DirectXPixelFormat；桥收进本 crate 后，布局假设在 windows 类型可命名处直接消灭）。
+pub fn open_bgra_pipeline(
+    size_hint: Option<(u32, u32)>,
+    buffers: u32,
+) -> CaptureResult<CapturePipeline> {
+    CapturePipeline::open(
+        size_hint,
+        buffers,
+        DirectXPixelFormat::B8G8R8A8UIntNormalized,
+    )
+}
+
 /// “暂无帧”HRESULT：windows 0.101 的 TryGetNextFrame 在帧池当下无帧时不是报超时——
 /// 实测（stage_smoke 冒烟）返回 `Err(S_OK 0x00000000)`（out 参数为 null 的生成绑定行为），
 /// 文档语义上 E_TIMEOUT/DXGI_ERROR_WAIT_TIMEOUT 也可能出现，一并容忍；
@@ -114,7 +127,10 @@ pub fn is_no_frame_error(code: HRESULT) -> bool {
 /// 仅用于不带 D3D11_CREATE_DEVICE_SINGLETHREADED 创建的对象（free-threaded，跨线程
 /// marshal 本身安全）；产品用法里所有实际调用都被舞台专用线程串行化（见 stage.rs
 /// 线程模型注释），移植自 spike util::SendSync。
-pub struct SendSync<T>(pub T);
+///
+/// 收窄 pub(crate)（OCR @117）：Send+Sync 的 launder 前提是「包装不引入跨线程共享态」，
+/// 而设备上下文并非无状态——不把逃生口暴露给下游 crate；内部使用点已逐一审计。
+pub(crate) struct SendSync<T>(pub(crate) T);
 unsafe impl<T> Send for SendSync<T> {}
 unsafe impl<T> Sync for SendSync<T> {}
 impl<T> std::ops::Deref for SendSync<T> {
@@ -148,7 +164,7 @@ pub struct GraphicsDevice {
     pub device: ID3D11Device,
     pub context: ID3D11DeviceContext,
     /// WinRT IDirect3DDevice 未标 Send（内部是 free-threaded DXGI 设备的包装），用 SendSync。
-    pub rt_device: SendSync<IDirect3DDevice>,
+    pub(crate) rt_device: SendSync<IDirect3DDevice>,
 }
 
 impl GraphicsDevice {
@@ -247,6 +263,15 @@ impl CaptureItem {
         }
     }
 
+    /// 裸 HWND（usize）构造入口（P1 OCR @61）：供零 windows 依赖的调用方（sidecar）
+    /// 使用，替代其 transmute 布局桥。0 视为非法（无前台由调用方先行判断）。
+    pub fn create_for_raw_hwnd(hwnd: usize) -> CaptureResult<Self> {
+        if hwnd == 0 {
+            return Err(CaptureError::Invalid("create_for_raw_hwnd(0)".to_string()));
+        }
+        Self::create_for_window(HWND(hwnd as *mut core::ffi::c_void))
+    }
+
     /// 帧尺寸（像素）。WGC 保证 == 采集项客户区物理像素。
     pub fn size(&self) -> (u32, u32) {
         (self.width, self.height)
@@ -297,8 +322,10 @@ pub struct CaptureProbe {
 }
 
 struct ActiveSession {
-    _item: CaptureItem, // 会话存续期间持有（spike 同款：item 先于 pool 释放会拖死会话）
+    // 析构序不变式（OCR @300）：Rust 按声明序 drop 字段——session 必须在前（先毁会话），
+    // CaptureItem 在后。原声明序 _item 在前 = 反向；spike 教训「item 先毁会拖死会话」。
     session: GraphicsCaptureSession,
+    _item: CaptureItem, // 会话存续期间持有（spike 同款约束）
 }
 
 /// 设备+帧池常驻的捕获管线。同一时刻至多一个会话（决策 3 的 ZOOM_IN/IDLE 二态）。
@@ -555,6 +582,18 @@ impl CapturePipeline {
                 },
             },
         }
+    }
+
+    /// 裸 HWND（usize）探测入口（P1 OCR @61：零 windows 依赖调用方专用，同
+    /// [`CaptureItem::create_for_raw_hwnd`] 动机）。0 = 无前台，直接判不可用。
+    pub fn probe_raw(hwnd: usize) -> CaptureProbe {
+        if hwnd == 0 {
+            return CaptureProbe {
+                supported: false,
+                reason: Some("probe_raw(0)：无窗口".to_string()),
+            };
+        }
+        Self::probe(HWND(hwnd as *mut core::ffi::c_void))
     }
 
     /// 把当前采集纹理读回为紧凑 packed BGRA（track/量测用；舞台呈现不需要——直接绑 SRV）。

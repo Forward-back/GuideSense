@@ -112,7 +112,10 @@ mod tests {
             let p = Vec2::new(1919.5, 1079.25);
             let l = phys_point_to_logical(p, dpi);
             let b = logical_point_to_phys(l, dpi);
-            assert!((b.x - p.x).abs() < 1e-3 && (b.y - p.y).abs() < 1e-3, "dpi={dpi}");
+            assert!(
+                (b.x - p.x).abs() < 1e-3 && (b.y - p.y).abs() < 1e-3,
+                "dpi={dpi}"
+            );
         }
     }
 
