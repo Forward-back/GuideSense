@@ -1,0 +1,263 @@
+Review complete: 18 finding(s) across 19 selected item(s).
+
+─── src/main/src/sidecar/supervisor.ts:201-203 ───
+[maintainability · low] This `else if (msg.kind === "input.passthrough")` branch has an empty body,
+and there is no fallback `else`/unknown branch after it (`fatal` is the last clause of the chain),
+so the comment's rationale ("免得落到下面的 unknown 分支被当成协议漂移") does not describe actual behavior — silent
+no-op is already the default for any unhandled kind. As written it is dead code whose comment is
+misleading. Either drop the branch, or add a real `else { console.warn(...) }` for unknown kinds and
+keep the comment aligned with it.
+
+
+
+─── src/main/src/hotkeys.ts:75-76 ───
+[maintainability · low] When the action id is known but the handler is missing, this branch returns
+`false` silently, while `registerHotkeys` (line 28) warns (`无处理器`). Since `HotkeyHandlers` requires
+all keys, a missing handler means a wiring bug in `buildHotkeyHandlers` — silence makes it look like
+the shortcut simply doesn't work (and the two chains `globalShortcut` / sidecar are wired
+independently, so only one could be broken). Suggest logging once (reuse `warnedActions`) so drift
+is visible.
+
+  	const handler = handlers[action as HotkeyAction];
+- 	if (typeof handler !== "function") return false;
++ 	if (typeof handler !== "function") {
++ 		if (!warnedActions.has(action)) {
++ 			warnedActions.add(action);
++ 			console.warn(`[hotkeys] sidecar 报了动作但无处理器: ${action}（核对 buildHotkeyHandlers）`);
++ 		}
++ 		return false;
++ 	}
+
+
+─── src/main/src/hotkeys.ts:67-67 ───
+[maintainability · low] `"escape"` is a magic literal that must stay byte-identical to the action id
+emitted by `keyhook.rs::key_decision` (`action: "escape"`), but unlike the rest of the action table
+it is not covered by `DEFAULT_HOTKEYS` or the `hotkey-actions.test.ts` drift check. If Rust ever
+renames it, the exclusion silently stops matching and the Escape branch falls into the "unknown
+action" path. Suggest hoisting it into a shared constant (e.g. `ESCAPE_ACTION = "escape"` in
+`@guidesense/shared`) and using it here.
+
+- 	if (!pressed || action === "escape") return false;
++ 	if (!pressed || action === ESCAPE_ACTION) return false;
+
+
+─── src/main/src/index.ts:115-117 ───
+[maintainability · low] This listener is attached *after* `appState.sidecar.start()`, whereas the
+existing `status` / `degrade` listeners (lines 97–104) are all attached before `start()`. Today no
+event can arrive synchronously, so there is no actual gap, but it deviates from the established
+ordering (and this repo has already been bitten by startup-ordering races, see the `state.get`
+comment above). Suggest moving the `inputShortcut` subscription next to the other listeners, before
+`start()`.
+
+
+
+─── src/main/src/sidecar/status.ts:44-46 ───
+[documentation · low] The JSDoc for `pressed` is self-contradictory: it says "`pressed` = 按下沿" and
+then immediately says "语义动作只在按下沿触发", while supervisor.ts forwards **both** edges (`sc.pressed ===
+true` is just the down/up flag). A consumer reading this doc could believe releases are never
+emitted and skip the `pressed` guard, causing a shortcut to fire twice per press (once on down, once
+on up). Reword so `pressed` is clearly documented as "true = key down, false = key up", with the
+down-edge-only dispatch rule attributed to the consumer.
+
+  	 * `action` 是控制平面动作 id（与 shared `DEFAULT_HOTKEYS` 键名一致，漂移由
+- 	 * `tests/unit/hotkey-actions.test.ts` 钉住）；`pressed` = 按下沿（Rust 按下/抬起都报，
+- 	 * 语义动作只在按下沿触发）。
++ 	 * `tests/unit/hotkey-actions.test.ts` 钉住）；`pressed` = 按键沿标志（true=按下，false=抬起；
++ 	 * Rust 按下/抬起都上报，只在按下沿触发语义动作由消费侧 `dispatchHotkeyAction` 决定）。
+
+
+─── src/main/src/sidecar/supervisor.ts:193-193 ───
+[test · low] New wire branch is untested: nothing in `src/main/test/` (or `tests/`) exercises
+`input.shortcut` parsing or the `inputShortcut` emission, even though `src/main/test/` already
+covers comparable sidecar-facing logic (degrade/outbox/frames). The fragile parts here are exactly
+the ones a test should pin: (a) non-string `action` ⇒ no emit, (b) `pressed` defaults to `false`
+when missing/not-boolean, (c) release edges are forwarded unchanged (a single inverted `=== true`
+would silently swallow every shortcut). Consider a small unit test driving a fake `control` message
+through the handler.
+
+
+
+─── src/main/src/sidecar/types.ts:25-25 ───
+[maintainability · low] `Capabilities` now carries a new required `inputHooks` bit, but the other
+hand-written mirrors of the same bitmap were not updated and are now drifted: `CapabilitiesDto` in
+`src/preload/src/channels.ts` and the inline `capabilities: {...}` in
+`src/renderer/overlay/src/guide.d.ts` and `src/renderer/toolbar/src/guide.d.ts` still list only the
+four old bits. If the main process ever needs to gate UI on
+`capture/sidecar.capabilities.inputHooks`, those mirrors will block it at the type level, and the
+drift is exactly what the file header warns about. Please keep the mirrors in sync (or consolidate
+them on the generated `Capabilities` type).
+
+
+
+─── native/crates/gs-sidecar/src/server.rs:585-587 ───
+[maintainability · low] On the hook-install failure path this arm emits two reply frames for the
+same request seq: this `Degrade` with `FLAG_REPLY` + `f.seq`, and then the `Health` below also with
+`FLAG_REPLY` + `f.seq`. Every other arm of this loop replies with exactly one frame per request.
+Since the following `Health` already carries the conclusion (`inputHooks == false`), consider
+dropping this extra reply or sending the degrade with flags `0` so only one frame claims the reply
+seq.
+
+-                             send_outbound(tx, &d, FLAG_REPLY, f.seq)?;
++                             send_outbound(tx, &d, 0, f.seq)?;
+                          }
+                      } else {
+
+
+─── src/main/src/sidecar/types.ts:133-133 ───
+[maintainability · medium] `Health.inputHooks` is now a non-optional `bool` in `messages.rs` (always
+serialized, camelCase `inputHooks`), so declaring it optional here weakens the contract: a missing
+field from a drifted sidecar becomes `undefined` (falsy) instead of a compile-time/parse-time
+mismatch, and the current comment says the `master.set` reply decision relies on this value. Suggest
+making it required to match the wire truth source (`Capabilities.inputHooks` above is already
+required).
+
+- 	inputHooks?: boolean;
++ 	inputHooks: boolean;
+
+
+─── src/main/src/hotkeys.ts:62-66 ───
+[test · medium] `dispatchHotkeyAction`'s runtime branches have no test coverage:
+`tests/unit/hotkey-actions.test.ts` only text-parses `keyhook.rs`/`hotkeys.ts` for the action-table
+drift gate and never imports this function. The behaviours documented in the JSDoc — release edge
+ignored, `escape` skipped, unknown action warned exactly once, handler exception swallowed — are
+exactly the ones that silently regress (a wrong `pressed` polarity in `supervisor.ts` would make
+every shortcut fire on key-up). Adding a small unit test (mock `DEFAULT_HOTKEYS` keys, assert
+handler call counts and the once-only warn) would lock them down cheaply.
+
+
+
+─── native/crates/gs-sidecar/src/keyhook.rs:188-191 ───
+[performance · medium] 这里的通道用的是无界 `channel()`，并在**低级键盘钩子回调里**调 `Sender::send`（会分配节点）。这与本 crate
+的口径不一致：`input.rs` 的鼠标钩子特意用有界 `sync_channel` +
+`try_send`，注释也写明「回调内只做极轻工作…try_send」，且约束要求钩子回调内不得分配/等锁。副作用是丢了背压语义——`send` 在无界通道上对存活的接收端恒成功，即使 driver
+被反压卡住（写管道 WouldBlock）也会照样吞键，用户侧表现为「Ctrl+Alt+P 被吞掉但没动作」，同时通道无上界增长。建议与鼠标侧对齐：有界容量 + `try_send`，失败即
+`swallow=false` 放行。
+
++ /// 通道容量：快捷键是人工节奏事件，64 足够；触顶时钩子侧 `try_send` 失败即放行不吞
++ /// （口径同 `input.rs::CHANNEL_CAP`，且回调内零分配）。
++ pub const CHANNEL_CAP: usize = 64;
++ 
+  pub fn new_key_pump() -> (KeySource, KeySink) {
+-     let (tx, rx) = channel::<KeyEvent>();
++     let (tx, rx) = sync_channel::<KeyEvent>(CHANNEL_CAP);
+      (KeySource { rx: Mutex::new(rx) }, KeySink { tx })
+  }
+
+
+─── native/crates/gs-sidecar/src/server.rs:569-570 ───
+[bug · medium] This rationale does not hold for the mouse half: `input::hook_proc` never reads
+`master_on()` — its gates are `enabled_flag`/`wheel_swallow` (written by the driver from
+`stage.is_enabled()`) plus `text_focus()`. So `set_master_on(false)` does **not** make the mouse
+hook stop swallowing; it only stops indirectly because the same arm calls
+`stage.set_enabled(false)`. Since this arm deliberately no longer touches the stage ("缩放启用仍由
+`zoom.enabled.set` 决定"), a `zoom.enabled.set(true)` arriving while master is off puts the mouse hook
+back to swallowing X2/wheel with master off — an asymmetry with the keyboard hook, which does check
+`master_on`. Either add the `master_on()` gate to the mouse hook's swallow conditions in `input.rs`,
+or fix the statement here.
+
+
+
+─── native/crates/gs-sidecar/src/keyhook.rs:252-252 ───
+[bug · medium] 修饰键用 `GetAsyncKeyState` 在**事件时刻**现读，会让 down 与 up 的结论不对称：用户按 `Ctrl+Alt+P` 后先松开 Ctrl（或
+Alt）再松开 P 时，P 的 up 里 `ctrl && alt` 已为 false ⇒ `key_decision` 返回 `IGNORE` ⇒ `key_hook_proc` 走
+`next_hook` 把这条 **up 放给了下层应用**，而它的 down 已被吞掉。这正是本文件声明要避免的「只吞 down 会让应用收到孤立 up」（`key_decision` 文档第 4
+条）。建议把「本次按压是否被识别为 chord」记在钩子上下文的按下位图里，up 分支按位图决定吞/放与是否 emit，而不是重新读异步键盘状态。
+
++     // 注意：此处为事件时刻的瞬时读数，up 分支请配合按下位图判定（见 key_decision）
+      let ctrl = unsafe { GetAsyncKeyState(VK_CONTROL) & 0x8000u16 as i16 != 0 };
+
+
+─── native/crates/gs-sidecar/src/server.rs:305-305 ───
+[bug · medium] Connection teardown drops the hook but leaves the session gates (`input::MASTER_ON` /
+`input::TEXT_FOCUS`) untouched, and `run_pipe` keeps the process alive across clients (EOF just
+returns from `message_loop` and the next `accept()` runs `serve_conn` again). So a client that exits
+with master on leaves `master_on() == true`, and the next connection hits `if want_hook &&
+input::master_on()` in `serve_conn` — installing the real `WH_KEYBOARD_LL` at handshake (before the
+new control plane has sent anything), where `key_hook_proc` reads the stale `master_on()` and starts
+swallowing `Ctrl+Alt+*`. `TEXT_FOCUS` leaks the same way (a stuck `true` would silently disable all
+hook handling for the next client, since there is no reconnect resend of `false` unless the
+annotation mode toggles). Reset both gates here so per-connection state cannot outlive the
+connection.
+
++         // 会话级门必须随连接复位：MASTER_ON/TEXT_FOCUS 是进程级原子，跨连接存留会让下一个
++         // 客户端在 hello 之前就带着上一连接的总开关/焦点态（装钩、吞键都按它判）。
++         input::set_master_on(false);
++         input::set_text_focus(false);
+          key_ctl.disable();
+
+
+─── native/crates/gs-sidecar/src/server.rs:690-692 ───
+[bug · medium] `hello_ack` is produced while handling `hello`, i.e. strictly before any
+`master.set`. On a fresh connection `master_on()` is false, so `key_ctl.enable()` was never called
+and `key_hook_up()` is false ⇒ `hooks_up()` is false ⇒ this degrade entry is pushed on **every**
+healthy startup, even when the keyboard hook installs fine milliseconds later on `master.set(true)`.
+The control plane's ledger only upserts (`src/main/src/sidecar/degrade.ts` / `mergeDegraded`) and is
+cleared solely on reconnect, so the toolbar will display the `status.degraded.inputHooks` warning
+("输入钩子未在场，快捷键改由应用内兜底") for the whole session despite the hook being up and `health.inputHooks ==
+true`. Consider emitting this entry only when the hook was actually attempted and failed (or when
+`want_hook` is on and something is missing), rather than for the not-yet-installed handshake state.
+
+
+
+─── native/crates/gs-sidecar/src/server.rs:263-264 ───
+[bug · high] `KeyCtl::new()` is created unconditionally, so `permitted` is always `true` regardless
+of `want_hook` (which is what encodes `GS_INPUT_HOOK` / `!driver_demo` / `driver_enabled`).
+Consequently `master.set(true)` in `message_loop` will call `key_ctl.enable()` and install a
+**real** `WH_KEYBOARD_LL` global hook even when the env/demo gate is closed — directly contradicting
+the comment above ("与鼠标同一道环境门（GS_INPUT_HOOK）：默认不装，避免单测/CI 劫持真实键盘") and making `driver_demo` capture
+the real keyboard (mouse side explicitly excludes demo). Worse, when `driver_enabled == false` the
+`key_source` receiver stays alive in this scope, so `ctx.tx.send()` succeeds, the hook swallows
+`Ctrl+Alt+*` with nobody consuming, while `hooks_up()` reports `false` (no mouse hook) so Main keeps
+`globalShortcut` — which then never fires because the chord was swallowed: hotkeys go completely
+dead. Gate the controller on `want_hook`, e.g. use `KeyCtl::detached()` when `!want_hook` (or pass
+`permitted` into `KeyCtl::new`).
+
+          let (key_source, key_sink) = keyhook::new_key_pump();
+-         let mut key_ctl = KeyCtl::new(key_sink);
++         // 与鼠标同一道门：want_hook=false（GS_INPUT_HOOK 未开 / demo / driver 关）时
++         // master.set(true) 也不得装真钩子，否则绕过环境门劫持键盘。
++         let mut key_ctl = if want_hook { KeyCtl::new(key_sink) } else { KeyCtl::detached() };
+
+
+─── native/crates/gs-sidecar/src/keyhook.rs:158-165 ───
+[bug · high] 按键自动重复（auto-repeat）没有被过滤：`WH_KEYBOARD_LL` 在长按期间会**反复**投递 `WM_KEYDOWN`，且
+`KBDLLHOOKSTRUCT` 没有可区分「首次按下 / 重复」的标志位。这里每次 repeat 都会产出 `Shortcut { pressed: true }`，`driver.rs`
+原样出网 `input.shortcut`，而 `src/main/src/hotkeys.ts::dispatchHotkeyAction` 对所有 `pressed === true` 一律执行
+handler ⇒ 按住 `Ctrl+Alt+P` 一秒会把 `togglePen` 翻转几十次（`toggleMaster` / `toggleMagnifier` / `toggleEraser`
+等同理）。模块头强调 `Esc` 与「按住」语义要在 LL 钩子侧统一识别，重复抑制也应落在这一层。建议在钩子上下文里记一份「当前处于按下态的 vk 集合」（或本模块内一张
+`AtomicU32`/`u8` 的按下位图），仅在看 down→noup 的边沿时 `emit`，重复消息保持 `swallow: true` 但 `emit: None`。
+
+  	if ctrl && alt {
+  		if let Some(action) = chord_action(vk, shift) {
+- 			return KeyDecision {
+- 				emit: Some(KeyEvent::Shortcut { action, pressed }),
+- 				swallow: true,
+- 			};
++ 			// 重复的 WM_KEYDOWN（长按 auto-repeat）不再产出动作，只保持吞键。
++ 			let emit = if pressed && was_down(vk) { None } else { Some(KeyEvent::Shortcut { action, pressed }) };
++ 			mark_down(vk, pressed);
++ 			return KeyDecision { emit, swallow: true };
+  		}
+  	}
+
+
+─── native/crates/gs-sidecar/src/keyhook.rs:289-291 ───
+[bug · critical] `d.swallow && match d.emit { ... }` 短路掉了 `Esc` 的上报：`key_decision` 对 `Esc` 返回
+`KeyDecision { emit: Some(Shortcut{"escape"}), swallow: false }`，`d.swallow` 为 false 时右侧 `match`
+根本不会被求值，`ctx.tx.send(ev)` 永远不会执行 ⇒ 全局 `Esc` 永远到不了控制平面（`driver.rs` 也就永远不发
+`input.shortcut{action:"escape"}`），而模块头与 `key_kill` 用例都把「Esc 只报按下、不吞」当作契约。注意
+`escape_reports_down_only_and_never_swallows` 只测纯函数 `key_decision`，抓不到这一条。应先把事件发出去，再决定吞不吞。
+
+-     let swallow = d.swallow
+-         && match d.emit {
+-             Some(ev) => {
++     let mut swallow = false;
++     if let Some(ev) = d.emit {
++         let sent = key_hook_slot(|slot| {
++             slot.as_ref().map(|ctx| ctx.tx.send(ev).is_ok()).unwrap_or(false)
++         });
++         // 要吞但没有承载通道（槽位已被摘）：放行，不给应用丢键。
++         swallow = d.swallow && sent;
++     }
++     if swallow {
+
