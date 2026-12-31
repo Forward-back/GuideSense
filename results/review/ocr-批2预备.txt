@@ -1,0 +1,99 @@
+Review complete: 6 finding(s) across 8 selected item(s).
+
+─── native/crates/gs-sidecar/src/stage.rs:738-738 ───
+[maintainability · low] The "log once" gate keys off a duplicated string literal: the prefix check
+here and the `reason` assignment at line 748 must stay byte-identical. If someone later rewords the
+user-facing reason (or splits the prefix into a longer sentence), the `starts_with` silently stops
+matching and this branch goes back to spamming every `RETRY_DELAY` (500ms). Extracting the reason
+into a single `const` and reusing it in both places removes that coupling.
+
+(Note: the retry loop itself runs on the stage thread only, so reading `status_snapshot()` and then
+writing via `edit_status` is not a data race — only a minor double-lock; it just is not atomic
+against a future writer.)
+
+-             .is_some_and(|r| r.starts_with("源丢失：无前台窗口"));
++             .is_some_and(|r| r.starts_with(REASON_NO_FOREGROUND));
+
+
+─── native/crates/gs-win/examples/winprobe.rs:18-18 ───
+[documentation · low] The `标注` substring cannot match any window title in this product: the Electron
+windows are titled from their HTML (`GuideSense Overlay` / `GuideSense Toolbar`, see
+`src/renderer/overlay/index.html` and `src/renderer/toolbar/index.html`) and the stage window's
+title comes from the `title` argument in `gs-win/src/stage.rs`. Running the documented command
+prints `无匹配窗口`, which is a confusing first experience for the operator card that this probe is meant
+to back up (the op card uses `--title GuideSense`). Use `GuideSense` here as well.
+
+- //! cargo run -p gs-win --example winprobe -- --title 标注 --point 960,60 --cursor
++ //! cargo run -p gs-win --example winprobe -- --title GuideSense --point 960,60 --cursor
+
+
+─── native/crates/gs-win/examples/winprobe.rs:125-125 ───
+[maintainability · low] Malformed argument values are dropped silently: `--pid abc` becomes `None`
+(so the PID filter is silently not applied and the list looks unfiltered), and a bad `--point
+960;60` is dropped so the probe reports `未给 --point/--cursor`. In a diagnostic tool whose output is
+the acceptance verdict, a typo'd coordinate/filter should be a hard error rather than a silent
+no-op. Consider `eprintln!` + early return when parsing fails (same for the `--point` split
+closure).
+
+-                 pid_filter = args.get(i).and_then(|s| s.parse().ok());
++                 pid_filter = args.get(i).and_then(|s| match s.parse() {
++                     Ok(v) => Some(v),
++                     Err(_) => {
++                         eprintln!("--pid 需要数字，收到 {s:?}");
++                         std::process::exit(2);
++                     }
++                 });
+
+
+─── native/crates/gs-win/examples/winprobe.rs:52-53 ───
+[maintainability · low] The crate's stated convention (`lib.rs`: "`unsafe` 仅限 Win32 调用点且逐个注释不变量") is
+not followed here: examples are separate crates, so the lib's `#![warn(unsafe_op_in_unsafe_fn)]`
+does not apply and `IsWindowVisible(hwnd)` ends up as a bare unsafe call inside the `unsafe extern
+"system" fn` callback, while the remaining Win32 calls in the same callback are wrapped in `unsafe {
+}` — inconsistent, and the FFI callback carries no `# Safety` note about who may call it (only
+`EnumWindows`) or about the `FILTER`/`FOUND` statics it touches. Worth one invariant comment on the
+callback and consistent explicit `unsafe { }` blocks.
+
++ /// # Safety
++ /// 只由 `EnumWindows` 回调调用（同线程、同步）；读 `FILTER` 静态、写 `FOUND` 静态（加锁）。
+  unsafe extern "system" fn collect(hwnd: HWND, _lparam: LPARAM) -> BOOL {
+-     if !IsWindowVisible(hwnd).as_bool() {
++     if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+
+
+─── native/crates/gs-win/examples/winprobe.rs:201-201 ───
+[bug · medium] `WindowFromPoint` returns the deepest window at the point, not necessarily a
+top-level one — hitting Chromium/Electron content (e.g. the `Chrome_RenderWidgetHostHWND` / render
+child) or any child control returns that child HWND, which is never in `windows` (EnumWindows only
+enumerates top-level windows, and untitled ones are filtered out above). Result: the 接管态 / 工具条死区
+checks would print `MISS 匹配窗（点击落到别处）`, i.e. read as the exact opposite conclusion.
+
+The repo's own spike already resolves the root first (`spikes/stage0/src/overlay.rs:212-214`: `let
+root = GetAncestor(hit, GA_ROOT); let same = hit == hwnd || root == hwnd;`). Do the same here (add
+`GA_ROOT` / `GetAncestor` to the `WindowsAndMessaging` import) and compare both `hit` and its root
+against the matched list.
+
+-         let matched = windows.iter().find(|(h, ..)| *h == hit.0 as isize);
++         let root = unsafe { GetAncestor(hit, GA_ROOT) };
++         let matched = windows
++             .iter()
++             .find(|(h, ..)| *h == hit.0 as isize || *h == root.0 as isize);
+
+
+─── native/crates/gs-win/examples/winprobe.rs:109-110 ───
+[bug · medium] The probe never sets its DPI awareness, while the product it is validating runs
+Per-Monitor v2 (`gs_win::set_process_dpi_aware_pm_v2`, called by the sidecar). A DPI-unaware process
+gets DPI-virtualized answers from `GetWindowRect` / `GetWindow(…).rect` / `GetCursorPos` /
+`WindowFromPoint`, so on the 125%-scaled target machine the printed `位置/尺寸` are logical pixels (a
+full-screen 1920×1080 stage window would print as 1536×864) and any `--point x,y` taken from
+physical-pixel sources (sidecar logs, screenshots, PRD/操作卡 coordinates) is silently interpreted in
+the logical space — i.e. it hits a different window than the one the user intended to probe. The
+crate already exports the helper, so making the probe use the same coordinate space as the product
+is a one-liner.
+
+  fn main() {
++     // 与 sidecar 同坐标空间（Per-Monitor v2 = 物理像素）；否则在 125%/150% 缩放下
++     // GetWindowRect/GetCursorPos/WindowFromPoint 全部返回 DPI 虚拟化的逻辑坐标。
++     let _ = gs_win::set_process_dpi_aware_pm_v2();
+      let args: Vec<String> = std::env::args().skip(1).collect();
+
