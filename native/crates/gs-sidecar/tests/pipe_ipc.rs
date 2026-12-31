@@ -133,10 +133,16 @@ fn pipe_full_lifecycle() {
         other => panic!("期望 hello_ack，得到 {other:?}"),
     };
     assert_eq!(ha.protocol_version, gs_protocol::PROTOCOL_VERSION);
-    assert!(ha.capabilities.mirror_zoom);
+    // 能力位口径（三轮审查 高2）：位表示「现在可用」。镜像缩放的唯一源是 WGC 捕获，
+    // 故 mirror_zoom 与 capture 同生共死，不再无条件 true。
+    assert_eq!(
+        ha.capabilities.mirror_zoom, ha.capabilities.capture,
+        "无捕获源时 mirror_zoom 不得报 true"
+    );
+    assert!(!ha.capabilities.magnifier, "magnifier.set 未实装，位必须 false");
     assert!(!ha.capabilities.tracking, "M1 tracking 必须为 false");
     // WP3b：capture 位改为启动探测动态填充（各机器结果不同）。不变式=该位与
-    // Capture degrade 条目互斥；Tracking degrade（M1 未迁移）恒在。
+    // Capture degrade 条目互斥；Magnifier（未实装）与 Tracking（未迁移）条目恒在。
     let cap_degrade = ha
         .degraded
         .iter()
@@ -148,8 +154,8 @@ fn pipe_full_lifecycle() {
         );
         assert_eq!(
             ha.degraded.len(),
-            1,
-            "capture=true 时应只剩 Tracking degrade"
+            2,
+            "capture=true 时应剩 Magnifier + Tracking degrade"
         );
     } else {
         let d = cap_degrade.expect("capture=false 必须携带动态生成的 Capture degrade 条目");
@@ -157,7 +163,7 @@ fn pipe_full_lifecycle() {
             !d.detail.is_empty(),
             "degrade 必须带探测失败原因（含 DPI 感知状态）"
         );
-        assert_eq!(ha.degraded.len(), 2);
+        assert_eq!(ha.degraded.len(), 3);
     }
 
     // —— 5. config.update → health 应答带 config_version ——

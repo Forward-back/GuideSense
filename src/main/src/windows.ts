@@ -8,6 +8,7 @@ import { BrowserWindow, screen } from "electron";
 import type { Settings } from "@guidesense/shared";
 import type { DisplayInfo, RegisteredWindow } from "./sidecar/types.js";
 import { applyCaptureVisibility } from "./capture-visibility.js";
+import { resolveToolbarVisibility } from "./toolbar-policy.js";
 import { createOverlayWindow, createSettingsWindow, createToolbarWindow } from "./window-factory.js";
 
 export interface RendererTargets {
@@ -30,8 +31,13 @@ export class WindowsManager {
 	private settingsWin: BrowserWindow | null = null;
 	private overlayInteractive = false;
 	private lastDisplayKey = "";
-	/** 用户是否允许显示工具条（手动隐藏 ≠ 主开关）；最终显隐 = enabled && 此位。 */
-	private toolbarAllowed = true;
+	/**
+	 * 用户意图（手动隐藏 ≠ 主开关）。只由 setToolbarVisible 的第二参数写入。
+	 * 批 1 OCR 的坑：原先这里存的是**裁决结果**（`toolbarAllowed = visible`），于是
+	 * 「总开关关着时用户点托盘显示工具条」会把意图覆写成 false，之后再打开总开关
+	 * 工具条就永久不出现了。意图与显隐必须是两个值。
+	 */
+	private toolbarUserWants = true;
 
 	constructor(private readonly deps: WindowsManagerDeps) {
 		screen.on("display-metrics-changed", () => this.onDisplaysChanged());
@@ -114,7 +120,7 @@ export class WindowsManager {
 			if (visible) win.showInactive();
 			else win.hide();
 		}
-		const toolbarVisible = visible && this.toolbarAllowed;
+		const toolbarVisible = resolveToolbarVisibility(visible, this.toolbarUserWants);
 		if (this.toolbarWin && !this.toolbarWin.isDestroyed()) {
 			if (toolbarVisible) this.toolbarWin.showInactive();
 			else this.toolbarWin.hide();
@@ -172,8 +178,12 @@ export class WindowsManager {
 		});
 	}
 
-	setToolbarVisible(visible: boolean): void {
-		this.toolbarAllowed = visible;
+	/**
+	 * @param visible 已裁决的最终显隐（调用方用 resolveToolbarVisibility 算）
+	 * @param userWants 用户意图本身，与裁决结果分开传，避免把结果当意图存下来
+	 */
+	setToolbarVisible(visible: boolean, userWants: boolean): void {
+		this.toolbarUserWants = userWants;
 		if (!this.toolbarWin || this.toolbarWin.isDestroyed()) return;
 		if (visible) this.toolbarWin.show();
 		else this.toolbarWin.hide();

@@ -1,0 +1,89 @@
+/**
+ * 出站簿记测试（批 1）：钉住「只有 online 才直写 + 握手期变更由 hello_ack 后的 resend()
+ * 全量补发」这组语义。缺陷原貌：sendKind 只看 socket.writable，握手期（transport/handshaking）
+ * 的一次设置变更会把帧写在 GSIP/Hello 之前，服务端判 NotHandshaked fatal，
+ * 连接被打进 rejected 且不再自动重连（supervisor.ts 拒绝态不重连）。
+ *
+ * outbox 只依赖 frames.js（纯 Buffer 逻辑），无 electron，可直接进 vitest 快测面。
+ */
+
+import { describe, expect, it } from "vitest";
+import { Outbox } from "../src/sidecar/outbox.js";
+import { MessageType } from "../src/sidecar/frames.js";
+import type { ClientState, SidecarClient } from "../src/sidecar/client.js";
+
+interface Sent {
+	code: number;
+	kind: string;
+	body: Record<string, unknown>;
+}
+
+/** 十行 fake：只需要 sendKind 与 currentState 两个面（SidecarClient 的其余部分本模块不碰）。 */
+function bind(state: ClientState | null): { outbox: Outbox; sent: Sent[] } {
+	const sent: Sent[] = [];
+	const client = {
+		currentState: state ?? "closed",
+		sendKind: (code: number, kindTag: string, body: Record<string, unknown>) => {
+			sent.push({ code, kind: kindTag, body });
+			return sent.length;
+		},
+	} as unknown as SidecarClient;
+	const outbox = new Outbox();
+	if (state !== null) outbox.setClient(client);
+	return { outbox, sent };
+}
+
+describe("发送门闩（online 才写帧）", () => {
+	it("握手期的 config.update 不落线，但 version 与快照照常记录", () => {
+		const { outbox, sent } = bind("handshaking");
+		outbox.updateConfig({ "zoom.mirrorEnabled": true });
+		expect(sent).toEqual([]);
+		outbox.masterSet(true);
+		outbox.registerWindows([]);
+		expect(sent).toEqual([]);
+	});
+
+	it("重连拿到 ack 后 resend() 恰好补发一帧，且带的是最后一次快照与当前 version", () => {
+		// 场景：握手期连改两次设置（帧全被门闩挡下）→ 新连接 online → supervisor 在 ack 回调里
+		// 换绑客户端并调 resend()（supervisor.ts 的 client.on("ack") 路径）
+		const { outbox } = bind("handshaking");
+		outbox.updateConfig({ v: 1 });
+		outbox.updateConfig({ v: 2 });
+		const late: Sent[] = [];
+		outbox.setClient(makeOnline(late));
+		outbox.resend();
+		expect(late).toHaveLength(1);
+		expect(late[0]!.code).toBe(MessageType.ConfigUpdate);
+		expect(late[0]!.body.config).toEqual({ v: 2 });
+		expect(late[0]!.body.version).toBe(2);
+	});
+
+	it("online 时直写，resend 之后再改设置继续直写（version 单调）", () => {
+		const { outbox, sent } = bind("online");
+		outbox.updateConfig({ v: 1 });
+		expect(sent).toHaveLength(1);
+		outbox.updateConfig({ v: 2 });
+		expect(sent).toHaveLength(2);
+		expect(sent[1]!.body.version).toBe(2);
+	});
+
+	it("未绑定客户端时静默丢弃，不抛异常", () => {
+		const outbox = new Outbox();
+		expect(() => {
+			outbox.updateConfig({ a: 1 });
+			outbox.syncRender(3, []);
+			outbox.registerWindows([]);
+			outbox.resend();
+		}).not.toThrow();
+	});
+});
+
+function makeOnline(sent: Sent[]): SidecarClient {
+	return {
+		currentState: "online",
+		sendKind: (code: number, kindTag: string, body: Record<string, unknown>) => {
+			sent.push({ code, kind: kindTag, body });
+			return sent.length;
+		},
+	} as unknown as SidecarClient;
+}

@@ -17,8 +17,24 @@ import { FrameCodecError, MessageType } from "./frames.js";
 import { ReconnectBudget } from "./backoff.js";
 import { Outbox } from "./outbox.js";
 import { tokenToU64 } from "./token.js";
+import { degradeFromMessage, mergeDegraded, upsertDegrade } from "./degrade.js";
 import type { Capabilities, DegradeInfo, RenderAnnotation } from "./types.js";
+import type { ErrorCode } from "@guidesense/shared";
 import type { SidecarSnapshot, SidecarStatus, SupervisorDeps, SupervisorEvents } from "./status.js";
+
+/**
+ * Fatal 中只有这三类是「配置或版本层面」的拒绝，重连不会自愈，停在 rejected 等人工处理。
+ * 其余 Fatal（含批 1 驱动线程因持续反压自杀时发的 `INTERNAL`）意味着进程还活着但视图链路
+ * 已死：停在 rejected 会把可自愈的故障转嫁成「用户手动点重试」，故走失败路径重连补发。
+ */
+// 类型标注取自生成物 ErrorCode（真相源 native/crates/gs-protocol）：写错一个字母编译期就报，
+// 否则会静默判成「可自愈」→ 本应停 rejected 的配置类拒绝变成无限重连（批 1 OCR）。
+const TERMINAL_FATAL_CODES: readonly ErrorCode[] = ["TOKEN_REJECTED", "VERSION_MISMATCH", "BAD_MAGIC"];
+
+/** 供单测直接判定（不依赖连接状态）。 */
+export function isTerminalFatal(code: string): boolean {
+	return (TERMINAL_FATAL_CODES as readonly string[]).includes(code);
+}
 
 export type { SidecarSnapshot, SidecarStatus } from "./status.js";
 
@@ -29,6 +45,8 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 	private detail = "";
 	private ack: { capabilities: Capabilities; appVersion: string; windowsEdition: string; degraded: DegradeInfo[] } | null =
 		null;
+	/** 运行期 degrade 帧台账（hello_ack.degraded 之外的部分）；换连接即作废，等新 hello_ack 重报。 */
+	private liveDegrades: DegradeInfo[] = [];
 	private readonly budget = new ReconnectBudget();
 	private readonly outbox = new Outbox();
 	private restartTimer: NodeJS.Timeout | null = null;
@@ -45,7 +63,7 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 			capabilities: this.ack?.capabilities ?? null,
 			appVersion: this.ack?.appVersion ?? null,
 			windowsEdition: this.ack?.windowsEdition ?? null,
-			degraded: this.ack?.degraded ?? [],
+			degraded: mergeDegraded(this.ack?.degraded ?? [], this.liveDegrades),
 		};
 	}
 
@@ -58,6 +76,7 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 	start(): void {
 		this.stopping = false;
 		this.budget.reset();
+		this.liveDegrades = [];
 		this.spawnChild();
 		this.scheduleConnect(0);
 	}
@@ -160,15 +179,26 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 			client.destroy();
 		});
 		client.on("control", (msg) => {
+			// 同 ack/close 的迟到事件口径（批 1 OCR）：一个 chunk 内逐帧同步 emit，fatal 分支会把
+			// this.client 置 null 并起新连接；此时旧连接的后续帧（degrade/fatal）若继续处理，会污染
+			// 新连接的 liveDegrades 并二次消耗退避额度。
+			if (client !== this.client) return;
 			if (msg.kind === "health") {
 				const h = msg as { replyTo: number | null };
 				if (h.replyTo !== null) this.outbox.acked(h.replyTo);
 			} else if (msg.kind === "degrade") {
-				const m = msg as { feature?: string; reason?: string };
-				this.emit("degrade", String(m.feature ?? "?"), String(m.reason ?? "?"));
+				const info = degradeFromMessage(msg as unknown as Record<string, unknown>);
+				this.liveDegrades = upsertDegrade(this.liveDegrades, info);
+				this.emit("degrade", info.feature, info.reason);
 			} else if (msg.kind === "fatal") {
-				this.setStatus("rejected", `fatal: ${JSON.stringify(msg)}`);
+				const code = String((msg as { code?: string }).code ?? "");
+				const detail = `fatal: ${JSON.stringify(msg)}`;
+				// 先摘当前客户端：destroy 触发的 close 若再走失败路径会双份退避、双份重连
+				this.client = null;
+				this.outbox.setClient(null);
 				client.destroy();
+				if (isTerminalFatal(code)) this.setStatus("rejected", detail);
+				else this.handleFailure(detail);
 			}
 		});
 		client.on("protocolError", (err) => {
@@ -198,6 +228,7 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 
 	private handleFailure(detail: string): void {
 		this.ack = null;
+		this.liveDegrades = []; // 旧连接的降级不跨连接存活：重连后由新 hello_ack + 新 degrade 帧重报
 		const delay = this.budget.planFailure();
 		if (delay === null) {
 			this.setStatus("offline", `${detail}; retries exhausted in window, use tray→retry`);

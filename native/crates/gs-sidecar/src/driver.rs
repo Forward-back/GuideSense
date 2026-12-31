@@ -9,11 +9,11 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use gs_protocol::codec::write_frame;
+use gs_protocol::codec::{encode_binary_frame, encode_json_frame, FrameError};
 use gs_protocol::frame_record::ViewFrameRecord;
 use gs_protocol::kind::MsgKind;
 use gs_protocol::messages::{
-    CapabilityId, Degrade, ErrorCode, SidecarOutbound, ViewState, ZoomState,
+    CapabilityId, Degrade, ErrorCode, Fatal, SidecarOutbound, ViewState, ZoomState,
 };
 use gs_win::spring::Vec2;
 use gs_win::state::{MachineEvent, ZoomMachine};
@@ -81,6 +81,28 @@ pub fn make_record(
     }
 }
 
+/// 泵写通道连续反压的容忍上限（队列目数）。`PUMP_MAX_QUEUE = 2048` 条，每 tick 一次
+/// 整帧写出即 1 条；连续跳帧到这个数（tick 16ms ⇒ ≈4s）说明客户端已停止排空，
+/// 继续静默跳帧只会让控制面误判健康，故发一条 `Fatal` 让对方走重连。
+pub const PUMP_DROP_BUDGET: u32 = 250;
+
+/// 帧编码错误映射回 `io::Error`，**保留错误种类**（三轮审查 中危5 的根因）：
+/// 旧实现把 `FrameError` 一律压成 `io::Error::other`，调用方就无法区分「反压」与
+/// 「断开」，只能一律 break 退出线程。`FrameError::Io` 原样透传即可。
+fn frame_io_error(e: FrameError) -> std::io::Error {
+    match e {
+        FrameError::Io(io) => io,
+        other => std::io::Error::other(other.to_string()),
+    }
+}
+
+/// 整帧一次写入（一个队列目）。`write_frame` 会写 header 与 payload 两笔，第二笔被拒
+/// 即留下孤儿帧头，帧流从此永久错位；泵通道的队满恰好在背压时发生，必须避免。
+fn write_bytes(sink: &Sink, bytes: &[u8]) -> std::io::Result<()> {
+    let mut w = sink.lock().unwrap_or_else(|e| e.into_inner());
+    w.write_all(bytes)
+}
+
 /// 写一帧 view.frame（二进制载荷，§9.2）。
 pub fn write_view_frame(
     sink: &Sink,
@@ -89,9 +111,9 @@ pub fn write_view_frame(
 ) -> std::io::Result<()> {
     let bytes = rec.to_bytes();
     let seq = seq_alloc.fetch_add(1, Ordering::Relaxed);
-    let mut w = sink.lock().unwrap_or_else(|e| e.into_inner());
-    write_frame(&mut *w, MsgKind::ViewFrame, 0, seq, &bytes)
-        .map_err(|e| std::io::Error::other(e.to_string()))
+    let framed =
+        encode_binary_frame(MsgKind::ViewFrame, 0, seq, &bytes).map_err(frame_io_error)?;
+    write_bytes(sink, &framed)
 }
 
 /// 发一条 zoom.state JSON（状态迁移时同步语义状态给前端）。
@@ -109,11 +131,10 @@ pub fn send_zoom_state(
         enabled: stage.is_enabled(),
         held: machine.state == ViewState::Hold,
     };
-    let payload = serde_json::to_vec(&msg).map_err(std::io::Error::other)?;
     let seq = seq_alloc.fetch_add(1, Ordering::Relaxed);
-    let mut w = sink.lock().unwrap_or_else(|e| e.into_inner());
-    write_frame(&mut *w, MsgKind::ZoomState, 0, seq, &payload)
-        .map_err(|e| std::io::Error::other(e.to_string()))
+    // 整帧一次写入：理由同 write_view_frame（两笔写被 WouldBlock 截断 = 孤儿帧头）
+    let framed = encode_json_frame(MsgKind::ZoomState, 0, seq, &msg).map_err(frame_io_error)?;
+    write_bytes(sink, &framed)
 }
 
 /// 启动驱动线程。返回句柄：drop 或 stop.store(true) 后线程在下一 tick 退出。
@@ -151,6 +172,8 @@ pub fn start_driver(
         let mut prev_lost = false;
         let mut prev_enabled = enabled0;
         let mut prev_target = machine.target_zoom;
+        // 连续跳帧计数（写出反压）；写出成功即归零。
+        let mut drops: u32 = 0;
         while !stop.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(16));
             let t_ms = (start.elapsed().as_millis() as u64) % CYCLE_MS;
@@ -227,10 +250,16 @@ pub fn start_driver(
                         .unwrap_or_else(|| "stage capture source lost".to_string()),
                     suggestion: "前台窗口恢复后将自动重建捕获会话".into(),
                 });
-                if let Ok(payload) = serde_json::to_vec(&d) {
-                    let seq = seq_alloc.fetch_add(1, Ordering::Relaxed);
-                    let mut w = sink.lock().unwrap_or_else(|e| e.into_inner());
-                    let _ = write_frame(&mut *w, MsgKind::Degrade, 0, seq, &payload);
+                // 同热路径一样的队列，同样必须整帧一次写入（OCR 批1：原先两笔写且吞掉错误，
+                // 头进队、载荷被拒就永久错位，而这条正是「源丢失」的唯一对外信号）。
+                let seq = seq_alloc.fetch_add(1, Ordering::Relaxed);
+                match encode_json_frame(MsgKind::Degrade, 0, seq, &d) {
+                    Ok(bytes) => {
+                        if let Err(e) = write_bytes(&sink, &bytes) {
+                            eprintln!("[sidecar] driver 源丢失 degrade 帧写出失败: {e}");
+                        }
+                    }
+                    Err(e) => eprintln!("[sidecar] driver 源丢失 degrade 帧编码失败: {e}"),
                 }
             }
             prev_lost = status.source_lost;
@@ -256,11 +285,56 @@ pub fn start_driver(
                     0
                 };
                 let rec = make_record(&machine, frame_seq, &start, flags);
-                if write_view_frame(&sink, &seq_alloc, &rec).is_ok() {
-                    frame_seq = frame_seq.wrapping_add(1);
-                    frames_emitted.fetch_add(1, Ordering::Relaxed);
-                } else {
-                    break; // 写出失败（客户端断开），线程自然收尾
+                match write_view_frame(&sink, &seq_alloc, &rec) {
+                    Ok(()) => {
+                        frame_seq = frame_seq.wrapping_add(1);
+                        frames_emitted.fetch_add(1, Ordering::Relaxed);
+                        drops = 0;
+                    }
+                    // 反压 ≠ 断开：客户端停读时泵队列先堆到 PUMP_MAX_QUEUE(2048 条 ≈17s)，
+                    // 旧代码在这里一律 break ⇒ 驱动线程永久退出且无日志，而心跳线程独立照发
+                    // health、view_state 冻结在最后一次快照，控制面维持 online——TS 看门狗只判
+                    // 「入站静默」，看不见这个故障（docs/04 三轮审查 中危5）。
+                    // 现在：跳帧 + 下一 tick 自然重试（tick=16ms 即有界退避，不额外 sleep）。
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        drops += 1;
+                        if drops == 1 || drops % 60 == 0 {
+                            eprintln!("[sidecar] driver 泵队列满，跳帧（连续 {drops} 次）");
+                        }
+                        if drops >= PUMP_DROP_BUDGET {
+                            eprintln!("[sidecar] driver 连续跳帧 {drops} 次，判写出链路死亡，退出并通知控制面重连");
+                            let f = SidecarOutbound::Fatal(Fatal {
+                                code: ErrorCode::Internal,
+                                message: "driver 写出通道持续反压，视图线程已退出".to_string(),
+                            });
+                            let seq = seq_alloc.fetch_add(1, Ordering::Relaxed);
+                            match encode_json_frame(MsgKind::Fatal, 0, seq, &f) {
+                                Ok(bytes) => {
+                                    // 队列此时仍是满的，一次写极可能再次 WouldBlock ⇒ 有界重试。
+                                    // 真送不到也不静默吞掉：留日志，且对端靠心跳静默看门狗兜底
+                                    // （client.ts health-silence → close → 重连）。
+                                    let mut sent = false;
+                                    for _ in 0..20 {
+                                        if write_bytes(&sink, &bytes).is_ok() {
+                                            sent = true;
+                                            break;
+                                        }
+                                        thread::sleep(Duration::from_millis(10));
+                                    }
+                                    if !sent {
+                                        eprintln!(
+                                            "[sidecar] driver Fatal 帧 200ms 内未能送达（泵队列持续满），\
+                                             依赖对端 health 静默看门狗重连"
+                                        );
+                                    }
+                                }
+                                Err(e) => eprintln!("[sidecar] driver Fatal 帧编码失败: {e}"),
+                            }
+                            break;
+                        }
+                    }
+                    // BrokenPipe / 其它 = 真断开：语义同旧代码，线程收尾，由控制面重连。
+                    Err(_) => break,
                 }
             }
         }
@@ -331,6 +405,61 @@ mod tests {
         let now = Instant::now();
         let rec = make_record(&machine, 3, &now, FLAG_STAGE_SOURCE_LOST);
         assert_eq!(rec.flags, FLAG_STAGE_SOURCE_LOST);
+    }
+
+    /// 反压必须与断开**可区分**（批 1 修复 中危5）：旧实现把 `FrameError` 一律压成
+    /// `io::Error::other`，调用方只能「任何写失败都 break」⇒ 泵队列满（客户端短暂停读）
+    /// 会让驱动线程永久退出且无日志。现在 `WouldBlock` 原样透传，且整帧一次写入不留半帧。
+    #[test]
+    fn write_view_frame_preserves_wouldblock_and_is_atomic() {
+        struct SinkProbe {
+            fail: bool,
+            buf: Vec<u8>,
+        }
+        impl Write for SinkProbe {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                if self.fail {
+                    return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock));
+                }
+                self.buf.extend_from_slice(data);
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut machine = ZoomMachine::new(true);
+        machine.set_cursor(Vec2 { x: 960.0, y: 540.0 });
+        machine.handle(MachineEvent::Press);
+        machine.tick_frame();
+        let rec = make_record(&machine, 3, &Instant::now(), 0);
+
+        // ① 反压：kind 必须是 WouldBlock（驱动据此跳帧重试，而非退出线程）
+        let failing: Sink = Arc::new(Mutex::new(SinkProbe {
+            fail: true,
+            buf: Vec::new(),
+        }));
+        let seq = Arc::new(AtomicU32::new(1));
+        let e = write_view_frame(&failing, &seq, &rec).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock);
+
+        // ② 成功路径：缓冲里恰好一个完整帧，可被 read_frame 干净解到末尾
+        let ok_buf = Arc::new(Mutex::new(SinkProbe {
+            fail: false,
+            buf: Vec::new(),
+        }));
+        let ok: Sink = ok_buf.clone();
+        write_view_frame(&ok, &seq, &rec).expect("写入应成功");
+        let guard = ok_buf.lock().unwrap();
+        let mut cur = Cursor::new(guard.buf.clone());
+        let f = gs_protocol::read_frame(&mut cur).expect("应解出一帧");
+        assert_eq!(f.kind, MsgKind::ViewFrame.code());
+        assert_eq!(
+            cur.position() as usize,
+            guard.buf.len(),
+            "帧后不得留残字节（孤儿帧头 = 帧流永久错位）"
+        );
     }
 
     #[test]

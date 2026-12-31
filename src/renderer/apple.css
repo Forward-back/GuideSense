@@ -243,9 +243,23 @@
 	background: none;
 	padding: 0;
 	border-radius: 0;
-	color: rgba(235, 235, 245, 0.72);
 	font-size: var(--gs-text-caption-sm);
 	letter-spacing: normal; /* §15：中文不加 tracking */
+}
+
+/* 三档 tone 只去底、保色（批 1）：原来上面这条把 color 写死成中性灰，把 raycast.css 的
+   gs-badge-success/danger/neutral 一并抹平，状态点（currentColor）跟着变灰，
+   「在线/降级/离线」在视觉上读不出来。无胶囊的设计语言不变——变的只是文字色。 */
+.gs-bar .status.gs-badge-success {
+	color: var(--gs-success);
+}
+
+.gs-bar .status.gs-badge-danger {
+	color: var(--gs-danger);
+}
+
+.gs-bar .status.gs-badge-neutral {
+	color: rgba(235, 235, 245, 0.72);
 }
 
 .gs-bar .status .dot {

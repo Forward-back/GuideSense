@@ -8,7 +8,7 @@ import { mkdtempSync, existsSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { SETTING_DEFAULTS, sanitizeSettings } from "@guidesense/shared";
+import { SETTING_DEFAULTS, SETTING_ENUMS, sanitizeSettings, type SettingKey } from "@guidesense/shared";
 import { SettingsStore, loadSettingsFrom, saveSettingsTo } from "../src/settings.js";
 
 const dirs: string[] = [];
@@ -73,6 +73,22 @@ describe("sanitizeSettings", () => {
 		expect(settings["zoom.defaultScale"]).toBe(SETTING_DEFAULTS["zoom.defaultScale"]);
 		expect(issues.length).toBe(4);
 		expect(issues.every((i) => i.reason === "invalid")).toBe(true);
+	});
+
+	it("全部枚举键由 SETTING_ENUMS 裁决（含 sessionMode / holdButton 这两个原先无人校验的键）", () => {
+		// 批 1 OCR：sanitize 原先只硬校验 magnifier.shape 与 system.language，
+		// 其余枚举键任意字符串都能一路进快照，设置页 <select> 得到无对应 <option> 的值 → 空下拉且不报错。
+		for (const [key, values] of Object.entries(SETTING_ENUMS)) {
+			const k = key as SettingKey;
+			const bogus = `${values[0]}-not-a-value`;
+			const { settings, issues } = sanitizeSettings({ [k]: bogus });
+			expect(settings[k], `${k} 应回退默认值`).toBe(SETTING_DEFAULTS[k]);
+			expect(issues.some((i) => i.key === k && i.reason === "invalid"), `${k} 应记 invalid`).toBe(true);
+			// 合法值仍然照常通过
+			const ok = sanitizeSettings({ [k]: values[1] });
+			expect(ok.settings[k]).toBe(values[1]);
+			expect(ok.issues).toEqual([]);
+		}
 	});
 
 	it("schemaVersion 保留；损坏为字符串时回退", () => {

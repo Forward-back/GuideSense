@@ -5,6 +5,7 @@
 
 import { DRAW_STYLE, SETTING_DEFAULTS, translate, type Locale, type SettingIssue } from "@guidesense/shared";
 import { IPC_CHANNELS, okIssueWrap, type IpcDeps } from "./ipc.js";
+import { resolveToolbarVisibility } from "./toolbar-policy.js";
 import type { HotkeyHandlers } from "./hotkeys.js";
 import type { AppSnapshotDto, SidecarSnapshotDto, ToolStateDto } from "@guidesense/preload/out/channels.js";
 import type { AnnotationHistory } from "./annotation/history.js";
@@ -188,7 +189,11 @@ export function buildIpcDeps(): IpcDeps {
 		updateSettings,
 		setToolbarVisible: (visible) => {
 			appState.toolbarUserVisible = visible;
-			appState.windows?.setToolbarVisible(visible && (appState.store?.get().enabled ?? false));
+			// 意图与裁决结果分开：关着总开关点「显示」只登记意图，开总开关时随 applySettings 回来
+			appState.windows?.setToolbarVisible(
+				resolveToolbarVisibility(appState.store?.get().enabled ?? false, visible),
+				visible,
+			);
 		},
 		// 通道名沿用 overlay.setInteractive（preload API 不变），语义升级为 FR-15 标注态请求
 		setOverlayInteractive: setAnnotationMode,

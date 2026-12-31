@@ -3,13 +3,15 @@
  * 环境变量解析在 env.ts，托盘在 tray.ts）。
  *
  * 启动序列（whenReady）：读设置 → 建窗口 → 起 sidecar → 注册热键 → 托盘。
- * 退出序列（before-quit）：注销热键 → 发 shutdown 并等优雅退出（超时 kill 兜底）
- * → 销毁全部窗口（topmost 不留）。
+ * 退出序列（before-quit）：注销热键 → 销毁全部窗口（topmost 不留）→ 注销 IPC
+ * → 发 shutdown 并等优雅退出（超时 kill 兜底）。窗口先死、IPC 后撤：反序会在
+ * sidecar.stop() 的等待期留下「renderer 活着、handler 已摘」的空窗，工具条每秒的
+ * state.get 会报 No handler registered（批 1）。
  *
  * 缺 sidecar exe 时不 spawn，状态停在 offline——骨架要在没有 native 的情况下也能起 UI。
  */
 
-import { app } from "electron";
+import { app, Menu } from "electron";
 import { existsSync } from "node:fs";
 import { SETTING_DEFAULTS } from "@guidesense/shared";
 import { registerHotkeys, unregisterHotkeys } from "./hotkeys.js";
@@ -17,6 +19,7 @@ import { IPC_CHANNELS, registerIpc } from "./ipc.js";
 import { SettingsStore, loadSettingsFrom } from "./settings.js";
 import { SidecarSupervisor } from "./sidecar/supervisor.js";
 import { createTray } from "./tray.js";
+import { resolveToolbarVisibility } from "./toolbar-policy.js";
 import { readGsEnv } from "./env.js";
 import {
 	appState,
@@ -36,7 +39,25 @@ let tray: Tray | null = null;
 let unregisterIpc: (() => void) | null = null;
 let quitting = false;
 
+/**
+ * 撤掉默认应用菜单后（批 1：Windows 默认英文 File/Edit/View 菜单是视觉缺陷），
+ * Ctrl+Shift+I 也随菜单一起没了；dev 构建补一个等价开关，打包构建不装。
+ */
+function enableDevToolsShortcut(): void {
+	app.on("browser-window-created", (_event, win) => {
+		win.webContents.on("before-input-event", (event, input) => {
+			if (input.type === "keyDown" && input.control && input.shift && input.key.toLowerCase() === "i") {
+				win.webContents.toggleDevTools();
+				event.preventDefault();
+			}
+		});
+	});
+}
+
 function bootstrap(): void {
+	// 全应用无原生菜单（含设置窗）：三页都是自绘界面，默认菜单只有英文噪声
+	Menu.setApplicationMenu(null);
+	if (!app.isPackaged) enableDevToolsShortcut();
 	const env = readGsEnv();
 	const dir = app.getPath("userData");
 	const loaded = loadSettingsFrom(dir);
@@ -55,7 +76,12 @@ function bootstrap(): void {
 	appState.windows.create();
 	appState.windows.applySettings(appState.store.get());
 
-	appState.windows.setToolbarVisible(appState.store.get().enabled && appState.toolbarUserVisible);
+	// 意图与裁决结果分开传：windows 里存意图，显隐用裁决（批 1 OCR：原先把裁决结果当意图存，
+	// 总开关关闭时的「显示工具条」会把意图吞掉，之后开总开关工具条再也不出现）。
+	appState.windows.setToolbarVisible(
+		resolveToolbarVisibility(appState.store.get().enabled, appState.toolbarUserVisible),
+		appState.toolbarUserVisible,
+	);
 
 	if (env.sidecarExe && existsSync(env.sidecarExe)) {
 		appState.sidecar = new SidecarSupervisor({
@@ -87,7 +113,16 @@ function bootstrap(): void {
 		toggleMaster: () => updateSettings({ enabled: !(appState.store?.get().enabled ?? false) }),
 		openSettings: () => appState.windows?.openSettings(),
 		retrySidecar: () => appState.sidecar?.retry(),
-		showToolbar: () => appState.windows?.setToolbarVisible(true),
+		// 托盘「显示工具条」只登记用户意图，显隐仍由总开关裁决（批 1：直调 setToolbarVisible(true)
+		// 会绕过 enabled 弹出工具条）。意图单独下传，总开关随后打开时工具条随意图回来。
+		showToolbar: () => {
+			appState.toolbarUserVisible = true;
+			appState.windows?.setToolbarVisible(
+				resolveToolbarVisibility(appState.store?.get().enabled ?? false, true),
+				true,
+			);
+			emitState();
+		},
 		quit: () => void app.quit(),
 	});
 	emitState();
@@ -95,14 +130,14 @@ function bootstrap(): void {
 
 async function shutdown(): Promise<void> {
 	unregisterHotkeys();
+	appState.windows?.destroyAll(); // 先毁 renderer：之后无人再 invoke
+	appState.windows = null;
 	unregisterIpc?.();
 	unregisterIpc = null;
 	await appState.sidecar?.stop(); // 发 shutdown → 等 1.5s → child.kill() 兜底
 	appState.sidecar = null;
 	tray?.destroy();
 	tray = null;
-	appState.windows?.destroyAll();
-	appState.windows = null;
 	appState.history = null;
 	appState.store = null;
 }

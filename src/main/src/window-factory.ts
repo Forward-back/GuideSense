@@ -119,6 +119,16 @@ export function createSettingsWindow(preloadPath: string, devUrl: string | null)
 		title: "GuideSense 设置",
 		// Raycast 表面阶梯底色（docs/05-界面设计规范.md §10.4）：开窗前先上底色，消除加载瞬间的白闪
 		backgroundColor: "#07080a",
+		// 批 1 视觉修复：默认 frame 在 Win11 上是浅色原生标题栏（深色页配一条白），且从没
+		// setApplicationMenu → 附带一套英文 File/Edit/View 菜单（已在 index.ts 置 null）。
+		// 改成隐藏标题栏 + 深色 caption 按钮叠加层；拖拽区改由渲染层 .titlebar 提供
+		// （settings/src/styles.css），docs/05-界面设计规范.md「窗口外壳」同步。
+		titleBarStyle: "hidden",
+		titleBarOverlay: {
+			color: "#07080a",
+			symbolColor: "#c9c9d4",
+			height: 40,
+		},
 		webPreferences: baseWebPreferences(preloadPath),
 	});
 	loadInto(win, devUrl, "settings");

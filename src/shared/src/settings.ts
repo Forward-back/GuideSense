@@ -79,7 +79,29 @@ export const SETTING_RANGES: Partial<Record<SettingKey, readonly [number, number
   "magnifier.scale": [1.25, 2.5]
 };
 
-export type SettingIssue = { key: SettingKey; reason: "unknown" | "clamped" | "invalid"; from: unknown; to: unknown };
+/**
+ * 枚举型设置的取值清单（批 1 上移到 shared）：原先只存在于 settings 渲染层的
+ * form-schema.ts，主进程与 i18n 门禁都摸不到，于是下拉里裸显 XBUTTON2 / rounded-rect
+ * 这类线值。表单下拉与文案键 `settings.enum.<设置键>.<值>` 都以这里为准
+ * （tests/unit/i18n.test.ts 逐值门禁）。
+ */
+export const SETTING_ENUMS = {
+  "magnifier.shape": ["rounded-rect", "circle", "rect"],
+  "capture.sessionMode": ["auto", "alwaysOn"],
+  "system.language": ["zh-CN", "en"],
+  "zoom.holdButton": ["XBUTTON2", "XBUTTON1"]
+} as const satisfies Partial<Record<SettingKey, readonly string[]>>;
+
+/**
+ * sanitize 回报的问题。`reason` 只有两类：未知键走 `sanitizeSettings` 的静默丢弃
+ * （丢弃项没有合法 `SettingKey` 可填，硬造一条会让 UI 显示一个用户没写过的键名），
+ * 所以这里不再有 "unknown"（批 1 OCR：该值全仓从不发出，对应的 `settings.issue.unknown`
+ * 文案是不可达的死键）。
+ */
+export type SettingIssue = { key: SettingKey; reason: "clamped" | "invalid"; from: unknown; to: unknown };
+
+/** sanitize 可能回报的问题种类（文案键 `settings.issue.<reason>`）。 */
+export const SETTING_ISSUE_REASONS = ["clamped", "invalid"] as const;
 
 /** 用未知对象合并出安全的设置：未知键丢弃，数值越界夹紧，类型不符回退默认值。 */
 export function sanitizeSettings(input: unknown): { settings: Settings; issues: SettingIssue[] } {
@@ -99,9 +121,11 @@ export function sanitizeSettings(input: unknown): { settings: Settings; issues: 
     } else if (typeof def === "boolean" && typeof raw === "boolean") {
       out[k] = raw;
     } else if (typeof def === "string" && typeof raw === "string") {
-      if (k === "magnifier.shape" && !["rounded-rect", "circle", "rect"].includes(raw)) {
-        issues.push({ key: k, reason: "invalid", from: raw, to: def });
-      } else if (k === "system.language" && !["zh-CN", "en"].includes(raw)) {
+      // 枚举合法性一律由 SETTING_ENUMS 裁决（批 1 OCR：原先这里硬写两份清单，
+      // capture.sessionMode 与 zoom.holdButton 根本不校验，任意字符串能一路进快照，
+      // 设置页 <select> 收到无对应 <option> 的值 → 空下拉且不报错）。
+      const allowed: readonly string[] | undefined = (SETTING_ENUMS as Partial<Record<SettingKey, readonly string[]>>)[k];
+      if (allowed && !allowed.includes(raw)) {
         issues.push({ key: k, reason: "invalid", from: raw, to: def });
       } else {
         out[k] = raw;

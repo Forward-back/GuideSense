@@ -184,6 +184,10 @@ impl ZoomMachine {
         self.zoom = self.zoom.step(self.target_zoom, ZOOM_HZ, ZOOM_ZETA, dt);
         // 相机临界弹簧（同参数；M1 简化为标量式逐轴）
         self.cam.x = self.cam_step(self.cam.x, self.cam_target.x, self.cursor_vx(), dt);
+        // 批 1 补齐（三轮审查 中危7）：原先只有 x 轴，cam.y 自 new() 起恒 0，
+        // 于是 driver 组装的 view.frame.ty 永远是 0（线字段写死），语义状态里的
+        // 垂直平移全程丢失。cam_target.y 由 set_cursor 填好，这里只是漏抄的对称一行。
+        self.cam.y = self.cam_step(self.cam.y, self.cam_target.y, self.cursor_vy(), dt);
         // ↑ M1 相机即光标居中，无额外插值历史；保留接口形状供 M3 接管
         if self.state == ViewState::ZoomOut
             && self
@@ -197,6 +201,10 @@ impl ZoomMachine {
     }
 
     fn cursor_vx(&self) -> f32 {
+        0.0
+    }
+
+    fn cursor_vy(&self) -> f32 {
         0.0
     }
 
@@ -282,6 +290,31 @@ mod tests {
         }
         assert_eq!(m.state, ViewState::Idle);
         assert!((m.zoom.x - 1.0).abs() < 1e-3);
+    }
+
+    /// 相机两轴都跟随光标（批 1 修复：原先 tick 里只抄了 x 轴，`cam.y` 自 `new()` 起恒 0，
+    /// 于是 driver 组装的 `view.frame.ty` 永远是 0——线字段写死，语义状态丢垂直平移）。
+    #[test]
+    fn cam_tracks_cursor_on_both_axes() {
+        let mut m = ZoomMachine::new(true);
+        m.set_cursor(Vec2::new(960.0, 540.0));
+        assert!(m.handle(MachineEvent::Press));
+        m.tick_frame();
+        assert_eq!(m.cam.x, 960.0);
+        assert_eq!(m.cam.y, 540.0, "y 轴漏抄时这里是 0");
+
+        m.set_cursor(Vec2::new(300.0, 20.0));
+        m.tick_frame();
+        assert_eq!(m.cam.x, 300.0);
+        assert_eq!(m.cam.y, 20.0);
+
+        assert!(m.handle(MachineEvent::Release));
+        for _ in 0..30 {
+            m.tick_frame();
+        }
+        assert_eq!(m.state, ViewState::Idle);
+        assert_eq!(m.cam.x, 0.0);
+        assert_eq!(m.cam.y, 0.0, "回 IDLE 两轴一并清零");
     }
 
     /// enabled=false 时 Press 无效；关闭时活动状态走 ZOOM_OUT 回收。

@@ -11,7 +11,7 @@ import { useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { DRAW_STYLE, type Locale } from "@guidesense/shared";
 import { paletteLabel } from "./palette.js";
-import { tr } from "./i18n.js";
+import { degradeLabel, sidecarStatusLabel, tr } from "./i18n.js";
 import { Glyph } from "./icons.js";
 
 type Snapshot = Awaited<ReturnType<typeof window.guideSense.getState>>;
@@ -48,18 +48,26 @@ export function App() {
 	const locale: Locale = snapshot.settings["system.language"] ?? "zh-CN";
 	const { tool, sidecar } = snapshot;
 	const dotClass = sidecar.status === "online" ? "online" : sidecar.status === "rejected" ? "rejected" : "offline";
-	// starting/restarting/stopped/offline 一律显示“离线”文案（i18n 无更细键，见报告）
-	const statusLabel =
-		sidecar.status === "online"
-			? tr(locale, "status.sidecar.online")
-			: sidecar.status === "rejected"
-				? tr(locale, "status.sidecar.rejected")
-				: tr(locale, "status.sidecar.offline");
-	// 材质条里徽标不再叠 soft 底色（chip-in-chip 违反 §12「不叠加半透明面」），
-	// tone 类名保留为钩子，实际状态由状态点颜色 + 文案表达；未上线态保持中性，不用彩色吓人
+	const statusLabel = sidecarStatusLabel(locale, sidecar.status);
+	// 材质条里徽标不叠 soft 底色（chip-in-chip 违反 §12「不叠加半透明面」），但 tone 的**文字色**
+	// 要保住：apple.css 早期把 .gs-bar .status 的 color 写死成中性灰，把三档色一起抹掉了，
+	// 于是「在线/降级/离线」只剩文案差别（批 1 修复，见 apple.css 的 .gs-bar .status.gs-badge-*）
 	const badgeTone = dotClass === "online" ? "gs-badge-success" : dotClass === "rejected" ? "gs-badge-danger" : "gs-badge-neutral";
 	const mirrorCapable = sidecar.capabilities?.mirrorZoom ?? false;
-	const magnifierCapable = sidecar.capabilities?.magnifier ?? true;
+	// 能力位未知（sidecar 未上线 / 旧版快照）时按不可用处理：与 mirrorZoom 对称。
+	// 原来这里 `?? true`，离线也能点放大镜，点了只出降级——设置页与工具条状态随之漂移
+	const magnifierCapable = sidecar.capabilities?.magnifier ?? false;
+	// 降级条完整文案（title + aria）：feature 走中文标签，detail 是 sidecar 的诊断文本，
+	// 没有 detail 时不再退回裸 reason 码（`CAPABILITY_UNAVAILABLE` 对用户无意义，批 1 OCR）。
+	// 分隔符按 locale 走：全角标点会出现在英文界面。
+	const colon = locale === "zh-CN" ? "：" : ": ";
+	const sep = locale === "zh-CN" ? "；" : "; ";
+	const degradeText = sidecar.degraded
+		.map((d) => {
+			const label = degradeLabel(locale, d.feature);
+			return d.detail ? `${label}${colon}${d.detail}` : label;
+		})
+		.join(sep);
 
 	return (
 		<div
@@ -180,9 +188,16 @@ export function App() {
 				<span className={`dot ${dotClass}`} />
 				<span className="status-text">{statusLabel}</span>
 				{sidecar.degraded.length > 0 && (
-					<span className="reasons" title={sidecar.degraded.map((d) => `${d.feature}: ${d.detail}`).join("; ")}>
+					<span className="reasons" title={degradeText} aria-label={degradeText}>
 						<Glyph name="alert" />
-						{sidecar.degraded[0]?.feature ?? "?"}
+						{degradeLabel(locale, sidecar.degraded[0]?.feature ?? "?")}
+						{/* 多条降级只显第一条 + 计数：状态区是整条唯一的弹性项（§13.2），
+						    全展开会把控件挤出胶囊；完整清单在 title 里 */}
+						{sidecar.degraded.length > 1 && (
+							<span className="more" aria-hidden="true">
+								+{sidecar.degraded.length - 1}
+							</span>
+						)}
 					</span>
 				)}
 			</div>

@@ -1,5 +1,5 @@
 /*
-	设置页（有原生标题栏的普通窗口，760×600；见 docs/05-界面设计规范.md「窗口外壳」说明）。
+	设置页（普通窗口 760×600，标题栏自绘 + 系统 caption 叠加层；见 docs/05-界面设计规范.md「窗口外壳」）。
 	Raycast 语言：暗色表面阶梯 + hairline 分组（不堆卡片）、输入框 surface 底 + 白 focus 环、
 	文字三级 ink/body/mute。全页禁用 box-shadow。
 	本轮（Apple 材质重构）只借它的两条纪律：§16 的分组/网格节奏与 §1 的按压反馈，
@@ -14,6 +14,9 @@
 html,
 body {
 	background: var(--gs-canvas);
+	/* 标题栏带要拉到窗口真实宽度（见 .titlebar 的 100vw），纵向滚动条会让 100vw 略宽于可视区，
+	   裁掉横向溢出，别给设置窗留一条横向滚动条。 */
+	overflow-x: clip;
 }
 
 body {
@@ -25,7 +28,35 @@ body {
 .page {
 	max-width: 720px;
 	margin: 0 auto;
-	padding: var(--gs-space-xl) var(--gs-space-xl) var(--gs-space-xxl);
+	padding: 0 var(--gs-space-xl) var(--gs-space-xxl);
+}
+
+/* —— 自绘标题栏带（批 1）——
+   主进程改成 titleBarStyle:"hidden" + titleBarOverlay（深色底、浅色符号）后，窗口顶部
+   40px 是内容区：这里提供拖拽区。
+   两个坑（批 1 OCR）：① .page 是 max-width 720 居中 + 左右内距，带子只写 100% 时两侧留白
+   拖不动；② 它原先在滚动流里，表单滚下去之后整窗就没有 drag 区了。
+   所以：sticky 钉在顶部 + 100vw 满幅出血 + 负 margin 抵消居中留白，右端留出 caption 叠加层
+   （Win11 三键 ≈138px），底色跟页面同色免得滚动时出现一条亮带。 */
+.titlebar {
+	-webkit-app-region: drag;
+	display: flex;
+	align-items: center;
+	position: sticky;
+	top: 0;
+	z-index: 3;
+	height: 40px;
+	width: 100vw;
+	margin-left: calc(50% - 50vw);
+	box-sizing: border-box;
+	padding: 0 var(--gs-space-xl);
+	padding-right: 140px;
+	background: var(--gs-canvas);
+	margin-bottom: var(--gs-space-md);
+	font-size: var(--gs-text-caption-md);
+	font-weight: 600;
+	color: var(--gs-body);
+	user-select: none;
 }
 
 /* —— 分组：hairline 分隔，不做卡片堆叠（DESIGN.md「Elevation & Depth」：层级来自色阶，不来自阴影） —— */

@@ -116,6 +116,27 @@ pub fn encode_json_frame<T: serde::Serialize>(
     Ok(out)
 }
 
+/// 把二进制载荷编成完整帧字节（与 `encode_json_frame` 对称；供热路径**单次写出**用）。
+///
+/// 为什么要有它：`write_frame` 分两笔 `write_all`（头、载荷）。写到普通流上无所谓，
+/// 但写到 `gs_win::pipe::PumpWriter` 上会占**两个队列条目**，且第二笔被
+/// `WouldBlock`（队列满反压）拒掉时，队列里就留下一个**孤儿帧头**——对端
+/// `read_frame` 会把下一帧的头当载荷解，整条帧流从此错位。热路径先编进一个缓冲、
+/// 再单次 `write_all`，于是一帧=一条队列目，跳帧也不会产生坏帧。
+pub fn encode_binary_frame(
+    kind: MsgKind,
+    flags: u16,
+    seq: u32,
+    payload: &[u8],
+) -> Result<Vec<u8>, FrameError> {
+    if payload.len() > MAX_PAYLOAD {
+        return Err(FrameError::PayloadTooLarge(payload.len() as u32));
+    }
+    let mut out = Vec::with_capacity(HEADER_SIZE + payload.len());
+    write_frame(&mut out, kind, flags, seq, payload)?;
+    Ok(out)
+}
+
 /// 只写 14B 帧头（供 gs-win 侧分块写出二进制帧时复用；payloadLen 由本函数填充）。
 pub fn write_header(
     w: &mut dyn Write,

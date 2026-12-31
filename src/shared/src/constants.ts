@@ -3,6 +3,8 @@
  * 协议消息结构本身不在这里定义——生成物在 `./protocol/generated/`（定义权在 Rust，见 ARCHITECTURE.md 9.2.1）。
  */
 
+import type { CapabilityId } from "./protocol/index.js";
+
 /** 帧协议魔数与版本（与 gs-protocol 的断言测试一一对应，改一边必须改另一边）。 */
 export const PROTOCOL_MAGIC = "GS" as const;
 export const PROTOCOL_VERSION = 1;
@@ -34,6 +36,32 @@ export const DEFAULT_HOTKEYS = {
 } as const;
 
 export type HotkeyAction = keyof typeof DEFAULT_HOTKEYS;
+
+/**
+ * sidecar 连接状态清单（批 1 上移到 shared）：真相源原先只在 `src/main/src/sidecar/status.ts`，
+ * 渲染层要为每个状态配文案却拿不到可迭代的联合类型（类型在运行时不存在），于是状态文案表写漏
+ * 一个状态也不会有人发现。这里给出运行时清单，主进程类型改由它派生，渲染层文案表按它做穷尽检查。
+ */
+export const SIDECAR_STATUSES = [
+  "stopped",
+  "starting",
+  "online",
+  "restarting",
+  "offline",
+  "rejected"
+] as const;
+
+export type SidecarStatusWire = (typeof SIDECAR_STATUSES)[number];
+
+/**
+ * 生成物 `CapabilityId`（degrade.feature）的运行时清单：生成物只有类型，i18n 穷尽检查需要值。
+ * 两个方向都由编译期钉住：写多/写错 → 数组类型不在 union 内报错；写漏 → 下面的穷尽断言报错。
+ */
+export const CAPABILITY_IDS = ["mirrorZoom", "magnifier", "capture", "tracking", "overlay"] as const satisfies readonly CapabilityId[];
+
+type AssertCapabilityIdsExhaustive = [Exclude<CapabilityId, (typeof CAPABILITY_IDS)[number]>] extends [never] ? true : never;
+const _capabilityIdsExhaustive: AssertCapabilityIdsExhaustive = true;
+void _capabilityIdsExhaustive;
 
 /** 绘制参数换算表：两层（覆盖层与舞台）共用同一份，避免观感漂移（ARCHITECTURE.md §11 风险表）。 */
 export const DRAW_STYLE = {

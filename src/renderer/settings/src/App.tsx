@@ -25,6 +25,15 @@ function trSafe(locale: Locale, key: MessageKey): string {
 	}
 }
 
+/**
+ * 约定键查表（批 1）：命中返回译文，未命中返回 fallback（原始值），
+ * 而不是把 `settings.enum.xxx` 这种内部键名甩给用户看。
+ */
+function labelOr(key: string, fallback: string, locale: Locale): string {
+	const text = trSafe(locale, key as MessageKey);
+	return text === key ? fallback : text;
+}
+
 function labelFor(key: string, locale: Locale): { text: string; raw: boolean } {
 	const alias = FIELD_LABEL_KEYS[key];
 	if (alias) return { text: trSafe(locale, alias), raw: false };
@@ -64,8 +73,26 @@ export function App() {
 		[commit, settings],
 	);
 
-	if (!settings) return <div className="page">…</div>;
+	// 标题栏两个分支都要渲染（批 1 OCR）：窗口是 titleBarStyle:"hidden"，加载中的那一屏
+	// 若没有 drag 区就完全拖不动，IPC 万一不返回则永久卡在不可移动的窗口里。
+	const titlebar = (loc: "zh-CN" | "en") => (
+		<header className="titlebar">
+			<span className="title">{trSafe(loc, "settings.title")}</span>
+		</header>
+	);
+
+	if (!settings) {
+		return (
+			<div className="page">
+				{titlebar("zh-CN")}
+				…
+			</div>
+		);
+	}
 	const locale = settings["system.language"] ?? "zh-CN";
+	// 分隔符按 locale：全角标点会一路跟进英文界面（批 1 OCR）
+	const colon = locale === "zh-CN" ? "：" : ": ";
+	const sep = locale === "zh-CN" ? "；" : "; ";
 	const issuesFor = (key: string): FieldIssue[] =>
 		issues.filter((i) => i.key === key || key.startsWith(`${i.key}.`) || i.key.startsWith(`${key}.`));
 
@@ -103,7 +130,7 @@ export function App() {
 					<select value={value} aria-label={key} onChange={(e) => void commit(key, e.target.value)}>
 						{opts.map((o) => (
 							<option key={o} value={o}>
-								{o}
+								{labelOr(`settings.enum.${key}.${o}`, o, locale)}
 							</option>
 						))}
 					</select>
@@ -127,7 +154,7 @@ export function App() {
 				{Object.entries(value).map(([sub, sv]) =>
 					typeof sv === "number" ? (
 						<label key={sub} className="subfield">
-							{sub}
+							{labelOr(`settings.field.${key}.${sub}`, sub, locale)}
 							<input
 								type="number"
 								value={sv}
@@ -140,7 +167,7 @@ export function App() {
 						</label>
 					) : (
 						<label key={sub} className="subfield">
-							{sub}
+							{labelOr(`settings.field.${key}.${sub}`, sub, locale)}
 							<input
 								type="color"
 								value={String(sv)}
@@ -162,6 +189,8 @@ export function App() {
 
 	return (
 		<div className="page">
+			{/* 窗口标题栏改自绘（批 1）：拖拽区在这里，caption 按钮由系统叠加层画在右上 */}
+			{titlebar(locale)}
 			{backedUpTo !== undefined && (
 				<div className="banner">{trSafe(locale, "settings.banner.corruptBackup")}</div>
 			)}
@@ -177,7 +206,12 @@ export function App() {
 									{lab.raw ? <span className="raw">{lab.text}</span> : lab.text}
 									{errs.length > 0 && (
 										<span className="raw issue">
-											{errs.map((i) => `${i.reason}: ${JSON.stringify(i.from)} → ${JSON.stringify(i.to)}`).join("；")}
+											{errs
+												.map((i) => {
+													const what = labelOr(`settings.issue.${i.reason}`, i.reason, locale);
+													return `${what}${colon}${JSON.stringify(i.from)} → ${JSON.stringify(i.to)}`;
+												})
+												.join(sep)}
 										</span>
 									)}
 								</span>

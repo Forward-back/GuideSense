@@ -1,5 +1,8 @@
 /** 文案键：zh-CN 与 en 必须同时齐全，缺失由单元测试挡住（tests/unit/i18n.test.ts）。 */
 
+import type { SidecarStatusWire } from "./constants.js";
+import type { CapabilityId } from "./protocol/index.js";
+
 export const MESSAGES = {
   "zh-CN": {
     "app.name": "GuideSense",
@@ -21,10 +24,17 @@ export const MESSAGES = {
     "toolbar.toggleMirrorZoom": "整屏放大",
     "toolbar.cycleHighlightMode": "切换高亮模式",
     "status.sidecar.online": "渲染服务已连接",
-    "status.sidecar.offline": "渲染服务离线，正在重启",
+    "status.sidecar.stopped": "渲染服务未启动",
+    "status.sidecar.starting": "正在连接渲染服务…",
+    "status.sidecar.restarting": "渲染服务离线，正在重连…",
+    "status.sidecar.offline": "渲染服务离线，可在托盘重试",
     "status.sidecar.rejected": "渲染服务拒绝了连接（协议版本不匹配）",
     "status.degraded.planB": "整屏放大已切换为单窗口模式",
-    "status.degraded.magnifier": "整屏放大不可用，已回退到局部放大镜",
+    "status.degraded.mirrorZoom": "整屏放大不可用",
+    "status.degraded.magnifier": "放大镜不可用",
+    "status.degraded.capture": "屏幕捕获不可用",
+    "status.degraded.tracking": "锚点跟踪不可用",
+    "status.degraded.overlay": "标注层不可用",
     "settings.section.zoom": "整屏放大",
     "settings.section.magnifier": "局部放大镜",
     "settings.section.fx": "光标特效",
@@ -48,6 +58,27 @@ export const MESSAGES = {
     "settings.field.capture.sessionMode": "共享会话模式",
     "settings.field.system.launchAtLogin": "登录时自动启动",
     "settings.field.system.language": "界面语言",
+    "settings.field.enabled": "启用 GuideSense",
+    "settings.field.magnifier.sizeLogicalPx.width": "宽度（逻辑像素）",
+    "settings.field.magnifier.sizeLogicalPx.height": "高度（逻辑像素）",
+    "settings.field.fx.ringParams.innerRadiusLogicalPx": "内半径（逻辑像素）",
+    "settings.field.fx.ringParams.thicknessLogicalPx": "环宽（逻辑像素）",
+    "settings.field.fx.ringParams.amplitude": "动效振幅",
+    "settings.field.fx.ringParams.frequency": "动效频率",
+    "settings.field.fx.ringParams.smoothness": "平滑度",
+    "settings.field.fx.ringParams.color": "光环颜色",
+    "settings.enum.zoom.holdButton.XBUTTON2": "鼠标侧键（前进）",
+    "settings.enum.zoom.holdButton.XBUTTON1": "鼠标侧键（后退）",
+    "settings.enum.system.language.zh-CN": "简体中文",
+    "settings.enum.system.language.en": "English",
+    "settings.enum.magnifier.shape.rounded-rect": "圆角矩形",
+    "settings.enum.magnifier.shape.circle": "圆形",
+    "settings.enum.magnifier.shape.rect": "矩形",
+    "settings.enum.capture.sessionMode.auto": "自动",
+    "settings.enum.capture.sessionMode.alwaysOn": "始终共享",
+    "settings.issue.clamped": "已夹紧到合法范围",
+    "settings.issue.invalid": "类型不符，已恢复默认",
+    "settings.title": "GuideSense 设置",
     "settings.banner.corruptBackup": "设置文件损坏，已备份为 settings.json.bak 并回落默认值。"
   },
   "en": {
@@ -70,10 +101,17 @@ export const MESSAGES = {
     "toolbar.toggleMirrorZoom": "Screen zoom",
     "toolbar.cycleHighlightMode": "Cycle highlight mode",
     "status.sidecar.online": "Render service connected",
-    "status.sidecar.offline": "Render service offline, restarting",
+    "status.sidecar.stopped": "Render service not started",
+    "status.sidecar.starting": "Connecting to render service…",
+    "status.sidecar.restarting": "Render service offline, reconnecting…",
+    "status.sidecar.offline": "Render service offline; retry from the tray",
     "status.sidecar.rejected": "Render service rejected the connection (protocol mismatch)",
     "status.degraded.planB": "Screen zoom switched to per-window mode",
-    "status.degraded.magnifier": "Screen zoom unavailable, fell back to magnifier",
+    "status.degraded.mirrorZoom": "Screen zoom unavailable",
+    "status.degraded.magnifier": "Magnifier unavailable",
+    "status.degraded.capture": "Screen capture unavailable",
+    "status.degraded.tracking": "Anchor tracking unavailable",
+    "status.degraded.overlay": "Annotation layer unavailable",
     "settings.section.zoom": "Screen zoom",
     "settings.section.magnifier": "Magnifier",
     "settings.section.fx": "Cursor effects",
@@ -97,6 +135,27 @@ export const MESSAGES = {
     "settings.field.capture.sessionMode": "Shared-screen session mode",
     "settings.field.system.launchAtLogin": "Launch at sign-in",
     "settings.field.system.language": "UI language",
+    "settings.field.enabled": "Enable GuideSense",
+    "settings.field.magnifier.sizeLogicalPx.width": "Width (logical px)",
+    "settings.field.magnifier.sizeLogicalPx.height": "Height (logical px)",
+    "settings.field.fx.ringParams.innerRadiusLogicalPx": "Inner radius (logical px)",
+    "settings.field.fx.ringParams.thicknessLogicalPx": "Ring thickness (logical px)",
+    "settings.field.fx.ringParams.amplitude": "Motion amplitude",
+    "settings.field.fx.ringParams.frequency": "Motion frequency",
+    "settings.field.fx.ringParams.smoothness": "Smoothness",
+    "settings.field.fx.ringParams.color": "Ring color",
+    "settings.enum.zoom.holdButton.XBUTTON2": "Mouse side button (forward)",
+    "settings.enum.zoom.holdButton.XBUTTON1": "Mouse side button (back)",
+    "settings.enum.system.language.zh-CN": "简体中文",
+    "settings.enum.system.language.en": "English",
+    "settings.enum.magnifier.shape.rounded-rect": "Rounded rectangle",
+    "settings.enum.magnifier.shape.circle": "Circle",
+    "settings.enum.magnifier.shape.rect": "Rectangle",
+    "settings.enum.capture.sessionMode.auto": "Automatic",
+    "settings.enum.capture.sessionMode.alwaysOn": "Always share",
+    "settings.issue.clamped": "Clamped to the valid range",
+    "settings.issue.invalid": "Wrong type; reset to default",
+    "settings.title": "GuideSense Settings",
     "settings.banner.corruptBackup": "Settings file was corrupt; it was backed up to settings.json.bak and defaults were restored."
   }
 } as const;
@@ -110,4 +169,44 @@ export function translate(locale: Locale, key: MessageKey): string {
   const value = table[key];
   if (value === undefined) throw new Error(`missing message ${locale}:${String(key)}`);
   return value;
+}
+
+/**
+ * 降级条目的用户文案：feature 是协议枚举 `CapabilityId`，此前工具条把裸枚举名（`tracking`）
+ * 直接渲染给用户看（视觉 P0）。键类型取生成物 union：协议新增能力而这里漏配文案，编译期就报错，
+ * 不会静默退回裸枚举名。线上遇到未知值（旧 sidecar / 协议演进）回落原文，不空不崩。
+ *
+ * 放在 shared 而不是渲染层：这是纯 locale 逻辑，放进 renderer 包就进了不了 vitest 快测面
+ * （tests/unit 与 renderer 属不同 tsconfig 项目，跨项目 import 会被 composite 拦）。
+ */
+const DEGRADE_KEYS: Record<CapabilityId, MessageKey> = {
+  mirrorZoom: "status.degraded.mirrorZoom",
+  magnifier: "status.degraded.magnifier",
+  capture: "status.degraded.capture",
+  tracking: "status.degraded.tracking",
+  overlay: "status.degraded.overlay"
+};
+
+export function degradeLabel(locale: Locale, feature: string): string {
+  const key = DEGRADE_KEYS[feature as CapabilityId];
+  return key === undefined ? feature : translate(locale, key);
+}
+
+/**
+ * 侧车状态文案。原先 `starting/restarting/stopped` 全折叠成「离线」，而 offline 的文案写着
+ * 「正在重启」——四态读成一态、文案与实际相反（supervisor 的 offline = 退避预算耗尽，
+ * 不再自动重连）。状态集合取 shared 的 `SidecarStatusWire`（主进程类型同源派生），
+ * 未知值一律回落 offline 文案。
+ */
+const STATUS_KEYS: Record<SidecarStatusWire, MessageKey> = {
+  stopped: "status.sidecar.stopped",
+  starting: "status.sidecar.starting",
+  online: "status.sidecar.online",
+  restarting: "status.sidecar.restarting",
+  offline: "status.sidecar.offline",
+  rejected: "status.sidecar.rejected"
+};
+
+export function sidecarStatusLabel(locale: Locale, status: string): string {
+  return translate(locale, STATUS_KEYS[status as SidecarStatusWire] ?? "status.sidecar.offline");
 }

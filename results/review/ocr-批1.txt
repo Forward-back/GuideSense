@@ -1,0 +1,281 @@
+Review complete: 21 finding(s) across 22 selected item(s).
+
+─── src/shared/src/settings.ts:98-98 ───
+[maintainability · low] `"unknown"` is listed here as a sanitize reason, and the i18n gate now
+requires a message for it, but `sanitizeSettings` never emits it: unknown keys hit `if (!(key in
+SETTING_DEFAULTS)) continue;` and are dropped silently. The `settings.issue.unknown` string is
+therefore unreachable in the UI (and the message "未知字段，已丢弃" contradicts the actual silent drop).
+Either push `{ key, reason: "unknown", ... }` for dropped keys, or drop `"unknown"` from this list
+and from `SettingIssue["reason"]`.
+
+
+
+─── src/renderer/settings/src/App.tsx:195-196 ───
+[style · low] Full-width CJK punctuation (`：`, and the existing `；` in the `.join`) is now emitted
+for both locales, so the English build renders "Clamped to the valid range：1 → 2". Since the issue
+text is localized, move the whole line format into an i18n key (e.g. `settings.issue.line` with
+placeholders) instead of hardcoding locale-specific punctuation in JSX.
+
+  													const what = labelOr(`settings.issue.${i.reason}`, i.reason, locale);
+- 													return `${what}：${JSON.stringify(i.from)} → ${JSON.stringify(i.to)}`;
++ 													return `${what}: ${JSON.stringify(i.from)} → ${JSON.stringify(i.to)}`;
+
+
+─── src/renderer/toolbar/src/i18n.ts:21-21 ───
+[maintainability · low] Both tables are keyed as `Record<string, MessageKey>`, so protocol drift is
+silent: the truth source is the generated `CapabilityId` union exported from `@guidesense/shared`,
+and a renamed/added feature value would quietly fall through to the raw English enum name in the UI
+(the exact P0 this batch fixes). Since the repo already turns these invariants into gates, suggest
+typing the tables against `CapabilityId` (index with `feature as CapabilityId` so the unknown-value
+fallback still works) and adding a `tests/unit/i18n.test.ts` case asserting every `CapabilityId` and
+every `SidecarStatus` has a mapped message key — the new `degradeLabel`/`sidecarStatusLabel` paths
+currently have no test coverage.
+
+- const DEGRADE_KEYS: Record<string, MessageKey> = {
++ const DEGRADE_KEYS: Record<CapabilityId, MessageKey> = {
+
+
+─── src/renderer/toolbar/src/App.tsx:182-182 ───
+[bug · low] The tooltip concatenates `d.detail` (documented in `gs-protocol` as English, log-only
+text) with a fallback to `d.reason`, which is a SCREAMING_SNAKE_CASE wire code
+(`CAPABILITY_UNAVAILABLE`…). So a zh-CN/en user hovering the chip sees internal diagnostics, e.g.
+「局部放大镜暂不可用：CAPABILITY_UNAVAILABLE」. Since this tooltip is the only place rendering the full degraded
+list, consider keeping it localized (feature label + localized reason, no raw `detail`) and exposing
+the list via `aria-label` too, because `title` alone is not reliably announced by screen readers.
+
+
+
+─── src/renderer/settings/src/form-schema.ts:9-14 ───
+[maintainability · low] `FieldIssue` is a hand-written duplicate of `SettingIssue` that is now
+exported from `@guidesense/shared`, and its `reason: string` discards the `"clamped" | "invalid" |
+"unknown"` union. Because `App.tsx` builds the message key dynamically from `i.reason`
+(`settings.issue.${i.reason}`), a typo or a new reason added in `sanitizeSettings` will compile fine
+here and silently fall back to the raw reason code in the UI. Re-export the shared type instead of
+redeclaring it.
+
+- export interface FieldIssue {
+- 	key: string;
+- 	reason: string;
+- 	from: unknown;
+- 	to: unknown;
+- }
++ import { SETTING_ENUMS, type MessageKey, type SettingIssue } from "@guidesense/shared";
++ 
++ /** 直接复用 shared 的问题结构，reason 保留联合类型，供 `settings.issue.<reason>` 查表。 */
++ export type FieldIssue = SettingIssue;
+
+
+─── src/renderer/toolbar/src/i18n.ts:29-29 ───
+[test · low] Neither `degradeLabel()` nor `sidecarStatusLabel()` has any test, yet both are pure
+mapping functions whose documented contract is the fallback behaviour (unrecognized `feature` → raw
+string, unrecognized status → `status.sidecar.offline`). tests/unit/i18n.test.ts only validates
+key-set parity and the settings-side enumerations, so a renamed/new protocol value degrading to a
+raw English enum in the UI (the P0 this batch fixes) would still pass CI. Suggest adding a case that
+iterates the generated `CapabilityId` and `SidecarStatus` unions and asserts every value resolves to
+a real (non-key-name) message, plus one case for the unknown-value fallback.
+
+
+
+─── native/crates/gs-protocol/src/codec.rs:126-126 ───
+[maintainability · low] 新增的 pub 助手没有并入 crate 根的再导出列表（lib.rs:20 为 `encode_json_frame, read_frame,
+write_frame, write_header, ...`），而它的对称函数 `encode_json_frame` 是在根路径可用的；后续 gs-sidecar/gs-win 调用方要么写全路径
+`gs_protocol::codec::encode_binary_frame`（driver.rs 现在就是这样），要么容易再手写一份。建议把它加进 `pub use codec::{...}`
+保持一致。
+
+
+
+─── src/shared/src/settings.ts:88-88 ───
+[bug · medium] `SETTING_ENUMS` is declared as the single source of truth for enum-valued settings,
+but `sanitizeSettings` (same file, lines 118–121) still hardcodes `["rounded-rect", "circle",
+"rect"]` / `["zh-CN", "en"]` and does not validate `capture.sessionMode` or `zoom.holdButton` at
+all. Any string therefore passes through for those two keys (e.g. `{"capture.sessionMode": "bogus"}`
+returns without an `invalid` issue), and `App.tsx` renders `<select value="bogus">` with no matching
+`<option>` — the user sees an empty dropdown with no issue shown. Drive the validation from this
+table so the new single source of truth actually governs sanitize as well.
+
+
+
+─── src/renderer/settings/src/styles.css:39-40 ───
+[bug · medium] The drag band is scoped to `.page`, which is `max-width: 720px; margin: 0 auto` —
+inside the 760px settings window the header only spans roughly x=44…576, so the left/right margins,
+the 576…622 strip next to the caption overlay, and everything beyond 720px on a wider window are not
+draggable. `.titlebar` also lives in the scrolling content flow, so once the form scrolls the only
+drag region disappears. Consider moving the header outside `.page` (full-bleed, `width: calc(100% -
+<caption>)`, inner padding for the title) and pinning it with `position: sticky; top: 0;` plus a
+`--gs-canvas` background.
+
+
+
+─── src/main/src/index.ts:115-119 ───
+[bug · medium] 裁决结果被直接写回 `WindowsManager.toolbarAllowed`（windows.ts:175-180 `this.toolbarAllowed =
+visible`），用户在 `enabled=false` 时的意图仍会丢失：
+
+1. 总开关关闭时点托盘 → `toolbarUserVisible=true`，`resolveToolbarVisibility(false, true)` 得到 `false`，于是
+`toolbarAllowed=false`；
+2. 随后打开总开关 → `onSettingsChanged` 只走 `applySettings`，其判定是 `enabled && this.toolbarAllowed` = `true &&
+false` = false，工具条不出现，尽管 `toolbarUserVisible === true`。
+
+这与 `src/main/test/toolbar-policy.test.ts:29-30`「随后打开总开关 → 意愿仍在，工具条随开关联动出现」的断言相反（该测试只覆盖了纯函数，没覆盖
+`toolbarAllowed` 被覆写）。同样的塌缩也存在于本文件的 bootstrap 调用（:79-81）和 state.ts:190-193 的 IPC 路径。
+
+建议让 `toolbarAllowed` 始终跟随用户意图、可见性在 `applySettings` 时统一裁决：例如给 `setToolbarVisible(resolved,
+userWants)` 增加第二参数（或拆出 `setToolbarAllowed(userWants)`），这里传 `(resolveToolbarVisibility(enabled,
+true), true)`，state.ts 传 `(resolved, visible)`，bootstrap 传 `(resolved,
+appState.toolbarUserVisible)`。这样「托盘点一下 → 再开总开关」才会真的弹出工具条。
+
+
+
+─── src/main/src/sidecar/supervisor.ts:186-187 ───
+[bug · medium] `fatal` 分支缺少与 `ack` / `close` 一致的当前客户端校验（`if (client !== this.client)
+return;`）。`client.on("control")` 是整个 `for (const frame of frames)` 循环里逐帧同步 emit 的：一个 chunk 里出现两条
+fatal 时，第一条会把 `this.client` 置 null 并走 `handleFailure()`（已消耗一次退避额度 + 排一次重连），第二条仍会落进本分支再消耗一次额度并覆盖
+timer——正是注释里想避免的「双份退避、双份重连」。同理，此时若已有新 client 接管，旧连接残留的 fatal 会把新连接摘掉；同一 chunk 中 fatal 之后的 degrade
+帧也会被记进已废弃连接的 `liveDegrades` 且不会被清理。建议在分支开头加旧客户端早退（该守卫不影响首次命中的 fatal）。
+
+  			} else if (msg.kind === "fatal") {
++ 				if (client !== this.client) return; // 旧客户端迟到事件（同 ack/close 口径）
+  				const code = String((msg as { code?: string }).code ?? "");
+
+
+─── src/main/src/sidecar/supervisor.ts:29-29 ───
+[maintainability · medium] 终态 fatal 集合用裸字符串字面量维护，而错误码真相源是生成物 `ErrorCode`（`@guidesense/shared` 已
+re-export，`TOKEN_REJECTED`/`VERSION_MISMATCH`/`BAD_MAGIC` 都在枚举内）。一旦协议侧改名或本处手抖写错一个字母，编译期不会报错，而
+`isTerminalFatal` 会静默返回 false ⇒ 本应停 rejected 的配置/版本类拒绝转成无限重连+退避燃尽，行为漂移很难查。建议用生成的 `ErrorCode`
+类型约束字面量（`isTerminalFatal` 的入参保持 `string` 以兼容线上未知码，实现处做一次窄化比较即可）。
+
+- const TERMINAL_FATAL_CODES = new Set(["TOKEN_REJECTED", "VERSION_MISMATCH", "BAD_MAGIC"]);
++ const TERMINAL_FATAL_CODES: readonly ErrorCode[] = ["TOKEN_REJECTED", "VERSION_MISMATCH", "BAD_MAGIC"];
+
+
+─── native/crates/gs-sidecar/src/driver.rs:306-308 ───
+[bug · medium] Fatal 通知存在自相矛盾的前提：`drops` 能累计到 `PUMP_DROP_BUDGET`（连续 250 tick
+≈4s）说明泵队列在这段时间里一直满，而此时再往**同一个**已饱和的 `PumpWriter` 上写 Fatal，极可能又被 `WouldBlock` 拒掉；`let _ =`
+把结果吞掉，客户端收不到 `Fatal{INTERNAL}`，而驱动线程已退出、心跳线程仍在发 health、`view_state`
+冻结——正是这段注释要消灭的「控制面误判健康」静默故障。只在「泵线程恰好在两次写之间腾出一个条目」的竞态窗口里才送达，属于不可依赖的运气。建议加一个有界重试并保留失败日志，例如：
+
+```rust
+// 有界退避：队列排空后仍需送达，否则控制面永远不知道视图链路已死
+let mut sent = false;
+for _ in 0..20 {
+    if write_bytes(&sink, &bytes).is_ok() { sent = true; break; }
+    std::thread::sleep(Duration::from_millis(10));
+}
+if !sent {
+    eprintln!("[sidecar] driver Fatal 未能送达（泵队列持续满），依赖对端超时重连");
+}
+```
+
+
+
+─── native/crates/gs-sidecar/src/driver.rs:101-104 ───
+[bug · medium] 单次写出只覆盖了 `write_view_frame` 与 Fatal，同一线程里还有两条两笔写路径没跟上，孤儿帧头导致的帧流永久错位依然可达：
+- source_lost 的 Degrade（本文件 :254-258，仍是 `let _ = write_frame(&mut *w, ...)`，且连错误都不看）；
+- `send_zoom_state`（本文件 :137）。
+
+后者在批 1 报告里已记为待办，但前者被报告 §2 明确写成「已改为整帧编进一个缓冲后一次
+`write_bytes`」，与实际代码不符——它虽然只在丢失边沿触发一次，但队列满时的竞态与热路径完全相同，一旦头进了队列、载荷被拒，后续帧全部错位。建议同样改成
+`encode_json_frame(...)` + `write_bytes`，并检查 `encode_json_frame` 的 `Err`（别把 Fatal/JSON 编码失败静默掉）。
+
+
+
+─── src/renderer/toolbar/src/i18n.ts:22-22 ───
+[bug · medium] `mirrorZoom` is mapped to `status.degraded.planB` (「整屏放大已切换为单窗口模式」/「Screen zoom
+switched to per-window mode」), but that fallback does not exist in this build: per ADR-0009 the Plan
+B per-window stage source is 批 6, and the only producer of a `CapabilityId::MirrorZoom` degrade
+frame today is `server.rs` hook-install failure, which degrades to a silent zero-frame driver rather
+than per-window zoom. The toolbar will therefore tell the user a fallback happened when the feature
+is simply unavailable. Suggest a dedicated key (e.g. `status.degraded.mirrorZoom`: 「整屏放大暂不可用」)
+instead of reusing `planB`.
+
+- 	mirrorZoom: "status.degraded.planB",
++ 	mirrorZoom: "status.degraded.mirrorZoom",
+
+
+─── src/renderer/settings/src/App.tsx:175-177 ───
+[bug · medium] The drag band is only rendered in the loaded branch; the early return `if (!settings)
+return <div className="page">…</div>;` (line 76) renders no header. Since the window is now created
+with `titleBarStyle: "hidden"` (src/main/src/window-factory.ts) and the menu bar is nulled, the
+settings window has **no draggable region at all** while `getSettings()` is pending — and if the IPC
+promise never resolves/rejects the window stays permanently un-movable. Extract the header so both
+branches render it.
+
++ 			const titlebar = (
+- 			<header className="titlebar">
++ 				<header className="titlebar">
+- 				<span className="title">{trSafe(locale, "settings.title")}</span>
++ 					<span className="title">{trSafe(locale, "settings.title")}</span>
+- 			</header>
++ 				</header>
++ 			);
+
+
+─── src/main/src/sidecar/outbox.ts:36-36 ───
+[bug · medium] 新增门闩对所有 send() 一视同仁，但注释里「重连后 resend() 补发」只覆盖 config.update /
+annotation.render.sync。master.set / zoom.enabled.set / magnifier.set 靠 index.ts 的 `status ===
+"online"` 监听重放 onSettingsChanged 兜住，`input.textFocus.set` 没有等价回放路径：在握手/重连窗口进入标注态，setAnnotationMode →
+sendTextFocus(true) 被门闩静默丢弃，sidecar 的拾取暂停就保持关闭，直到用户退出再进一次标注态；与 overlay 已前台交互的状态长期不一致（state.ts
+注释：该帧用于「暂停点选拾取，防镜像抢焦点」）。建议把最后一次 textFocus 记成快照并在 resend() 里补发（或让 supervisor 在 online 时按
+annotationMode 现取重发），使「静默丢弃」的语义对所有出站帧成立。
+
+
+
+─── src/main/src/sidecar/supervisor.ts:184-185 ───
+[bug · medium] control 回调没有 `if (client !== this.client) return;` 校验（ack / close
+都有）。client.onFrameBytes 是在一个 chunk 内同步逐帧 emit("control") 的：同一 chunk 里 fatal 已把 this.client 置 null 并走
+handleFailure（其中清空了 liveDegrades），随后到达的 degrade 帧仍会执行 upsertDegrade，把旧连接的降级重新写回
+liveDegrades，且之后不会被清除，最终被 mergeDegraded 并入新连接的快照——正好违背 handleFailure 里「旧连接的降级不跨连接存活」的约定。建议在 control
+回调开头加上当前客户端校验。
+
++ 				if (client !== this.client) return; // 旧客户端的迟到事件
+  				this.liveDegrades = upsertDegrade(this.liveDegrades, info);
+  				this.emit("degrade", info.feature, info.reason);
+
+
+─── src/renderer/toolbar/src/App.tsx:188-188 ───
+[bug · medium] The new `.more` counter has no CSS rule anywhere in the renderer (no `.more` selector
+exists), and it sits inside `.reasons` (`display: inline-flex; overflow: hidden`,
+toolbar/src/styles.css:129-138) as an anonymous shrinkable flex item without `flex: none` /
+`white-space: nowrap`. Two consequences:
+
+1. Under squeeze the counter itself can be clipped away ("+1" → "+"), which is exactly the
+information it was added to convey.
+2. The width budget documented in toolbar/src/styles.css:149-156 assumed a ~90px chip built from a
+short ASCII feature name ("tracking"). With `degradeLabel()` the first entry is now a 9-char CJK
+label (「局部放大镜暂不可用」≈108px) plus this `+N` (~14px + gap), i.e. the chip grows by ~50-60px. At the
+default 860px window the content box is 796px and the documented fixed chain is 655px, so the chip
+no longer fits and `.reasons { overflow: hidden }` will cut it mid-Chinese-character instead of
+reaching the `@container gs-bar (max-width: 744px)` fallback that hides it cleanly.
+
+Suggest adding `.reasons .more { flex: none; white-space: nowrap; }` and re-measuring / raising the
+container-query threshold for the degraded state.
+
+
+
+─── native/crates/gs-sidecar/src/server.rs:372-372 ───
+[bug · medium] 这条新增校验在真实「老客户端」场景下基本到不了：`write_header` 与 `Hello.protocol_version` 用的是同一个
+`PROTOCOL_VERSION`（codec.rs:153 写入帧头 version 字节），所以版本一旦升，老客户端的 Hello 帧会在 `read_frame` 阶段就因
+`FrameError::BadVersion` 被打回，根本走不到这里；而 message_loop 的 `Err(e)` 分支（本文件 :330-337）把 BadVersion 统一映射成
+`Fatal{INVALID_JSON}`。TS 侧 `isTerminalFatal` 只把 `VERSION_MISMATCH` 判为终态，`INVALID_JSON` 会走退避重连直到
+retries exhausted，于是「版本不匹配」被报成「JSON 解析失败 + 反复重连」，正是本次想避免的误导。建议在 message_loop 的错误映射里把
+`FrameError::BadVersion` 归到 `ErrorCode::VersionMismatch`，与这里保持同一语义（保留本校验作为防御性兜底）。
+
+                      if msg.protocol_version != PROTOCOL_VERSION {
+
+
+─── src/main/src/index.ts:79-81 ───
+[bug · high] 同一处污染也发生在启动路径（不止托盘的 `showToolbar`）：`resolveToolbarVisibility()` 的结果被传给
+`WindowsManager.setToolbarVisible()`，而该方法内部会执行 `this.toolbarAllowed =
+visible`（windows.ts:175-180），即把「裁决结果」当成「用户意图」存下。
+
+复现（持久化设置里 `enabled=false` 是最常见的停机态）：
+1. 启动时 `applySettings` 隐藏全部窗口，`toolbarAllowed` 仍为初始 true；
+2. 本行 `resolveToolbarVisibility(false, true)` 得 `false` → `toolbarAllowed=false`；
+3. 用户随后打开总开关 → `onSettingsChanged` → `applySettings` 里 `toolbarVisible = visible &&
+this.toolbarAllowed = true && false = false` → 工具条**永久不出现**，且没有任何入口能把 `toolbarAllowed` 复位（除非用户手动调一次
+`setToolbarVisible(true)`）。
+
+`state.ts:192`（IPC 路径）有完全相同的写法，同样是 `enabled=false` 时用户点「显示」→ 意图被吞。建议把 `toolbarAllowed`
+的语义收敛回「用户意图」（`setToolbarVisible` 只存 `visible`，显隐判定统一在 `applySettings` 里做 `enabled &&
+toolbarAllowed`），或在此处只在 `enabled=true` 时下发裁决结果；两条路径一并改，避免只修托盘那条。
+
+

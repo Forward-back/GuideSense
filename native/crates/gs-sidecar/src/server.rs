@@ -327,6 +327,18 @@ impl Server {
                 Ok(f) => f,
                 // 客户端断开（EOF/IO）= 正常收尾，继续服务下一个连接。
                 Err(FrameError::Io(_)) | Err(FrameError::UnexpectedEof) => return Ok(()),
+                // 帧头版本字节不符 = 老客户端。必须报成 VersionMismatch：若落到下面的
+                // InvalidJson 兜底，控制面会按「JSON 解析失败」一路退避重连（OCR 批1），
+                // 而这条路径才是真实世界里版本不匹配的主入口（帧头版本与 Hello 里的同一个常量）。
+                Err(FrameError::BadVersion(v)) => {
+                    let fatal = SidecarOutbound::Fatal(Fatal {
+                        code: ErrorCode::VersionMismatch,
+                        message: format!("frame header version {v} != server {PROTOCOL_VERSION}"),
+                    });
+                    let _ = send_outbound(tx, &fatal, FLAG_REPLY, 0);
+                    eprintln!("[sidecar] 拒绝帧头版本不匹配的客户端：{v}（服务端 {PROTOCOL_VERSION}）");
+                    return Ok(());
+                }
                 Err(e) => {
                     let fatal = SidecarOutbound::Fatal(Fatal {
                         code: ErrorCode::InvalidJson,
@@ -365,6 +377,27 @@ impl Server {
             }
             match inbound {
                 SidecarInbound::Hello(msg) => {
+                    // 批 1 补齐（docs/02-架构设计.md §9「协议版本号随握手校验；主版本不匹配时拒绝
+                    // 连接」是已定规格未落地）：原先只验帧头版本（codec.rs）与 TS 侧回包
+                    // （supervisor.ts 比 ack.protocolVersion），入站 Hello.protocol_version 从不看，
+                    // 老客户端连上新服务端会静默按错语义跑。ErrorCode::VersionMismatch 此前全仓未用。
+                    if msg.protocol_version != PROTOCOL_VERSION {
+                        let fatal = SidecarOutbound::Fatal(Fatal {
+                            code: ErrorCode::VersionMismatch,
+                            message: format!(
+                                "hello protocolVersion {} != server {}",
+                                msg.protocol_version, PROTOCOL_VERSION
+                            ),
+                        });
+                        let _ = send_outbound(tx, &fatal, FLAG_REPLY, f.seq);
+                        eprintln!(
+                            "[sidecar] 拒绝协议版本不匹配的客户端：{}（服务端 {}）",
+                            msg.protocol_version, PROTOCOL_VERSION
+                        );
+                        // 不写 session.hello：语义等价「未握手」。返回 Ok(()) 关掉本连接，
+                        // run_pipe 继续 accept 下一个（§9.5：单连接失败不影响服务进程）。
+                        return Ok(());
+                    }
                     session.lock().unwrap_or_else(|e| e.into_inner()).hello = Some(msg);
                     let ack = self.hello_ack();
                     let _ = send_outbound(tx, &SidecarOutbound::HelloAck(ack), FLAG_REPLY, f.seq);
@@ -506,7 +539,12 @@ impl Server {
     /// 动态 degrade（detail=探测原因，含 DPI 感知状态）。原静态 "M1 未迁移 WGC/DXGI
     /// 捕获" 条目已按探测结果动态化。
     fn hello_ack_for(&self, probe: CaptureProbe) -> HelloAck {
-        let magnifier_ok = magnifier::initialize_supported();
+        // 批 1 修正（三轮审查 高2「能力位失真」）：能力位表示「这条能力现在可用」，
+        // 不是「相关 DLL 存在」。magnifier.set 是恒回 Unsupported 的桩
+        // （gs-win/src/magnifier.rs::set_zoom_factor），故报 false 并附 degrade 条目，
+        // 否则工具条放大镜按钮可点、点了只收到一条运行期 degrade，用户以为是自己点坏了。
+        // Magnification.dll 的 FFI 探测值降级为 detail 文案素材（区分「DLL 缺导出」与「未实装」）。
+        let magnifier_dll_ok = magnifier::initialize_supported();
         if !probe.supported {
             eprintln!(
                 "[sidecar] capture 探测失败 → capabilities.capture=false: {}",
@@ -525,6 +563,14 @@ impl Server {
             });
         }
         degraded.push(DegradeInfo {
+            feature: gs_protocol::messages::CapabilityId::Magnifier,
+            reason: ErrorCode::CapabilityUnavailable,
+            detail: format!(
+                "M1 未实装 magnifier.set（Magnification.dll 探测={}）",
+                magnifier_dll_ok
+            ),
+        });
+        degraded.push(DegradeInfo {
             feature: gs_protocol::messages::CapabilityId::Tracking,
             reason: ErrorCode::CapabilityUnavailable,
             detail: "M1 未迁移模板跟踪(S-8)".into(),
@@ -534,8 +580,10 @@ impl Server {
             app_version: self.cfg.app_version.clone(),
             server_pid: std::process::id(),
             capabilities: Capabilities {
-                mirror_zoom: true,
-                magnifier: magnifier_ok,
+                // 镜像缩放依赖捕获源：probe 失败时舞台无源可映（capture 条目已说明原因），
+                // 位仍报 true 等于让前端在一个空舞台上开缩放。
+                mirror_zoom: probe.supported,
+                magnifier: false,
                 capture: probe.supported,
                 tracking: false,
             },
@@ -685,11 +733,20 @@ mod tests {
         let srv = Server::stdio(cfg_with(probe_ok));
         let ha = srv.hello_ack();
         assert!(ha.capabilities.capture, "probe 成功 → capture=true");
-        assert_eq!(ha.degraded.len(), 1, "静态 Capture degrade 条目应消失");
+        // 批 1 后固定两条：Magnifier（未实装）+ Tracking（S-8 未迁移）。
+        // 不变式仍是「位=true ⇒ 无同名 degrade 条目」，所以 magnifier/tracking 报 false。
+        assert_eq!(ha.degraded.len(), 2, "静态 Capture degrade 条目应消失，仅剩 Magnifier+Tracking");
         assert_eq!(
             ha.degraded[0].feature,
+            gs_protocol::messages::CapabilityId::Magnifier
+        );
+        assert_eq!(
+            ha.degraded[1].feature,
             gs_protocol::messages::CapabilityId::Tracking
         );
+        // 能力位与实际实现对齐（三轮审查 高2）：magnifier.set 是桩 ⇒ 位必须 false
+        assert!(!ha.capabilities.magnifier, "magnifier.set 未实装，能力位不得报 true");
+        assert!(ha.capabilities.mirror_zoom, "probe 成功 → 镜像缩放可用");
     }
 
     #[test]
@@ -697,11 +754,45 @@ mod tests {
         let srv = Server::stdio(cfg_with(probe_bad));
         let ha = srv.hello_ack();
         assert!(!ha.capabilities.capture);
-        assert_eq!(ha.degraded.len(), 2);
+        assert_eq!(ha.degraded.len(), 3, "Capture + Magnifier + Tracking");
         let d = &ha.degraded[0];
         assert_eq!(d.feature, gs_protocol::messages::CapabilityId::Capture);
         assert_eq!(d.reason, ErrorCode::CapabilityUnavailable);
         assert_eq!(d.detail, "模拟：无可捕获设备");
+        // probe 失败时镜像缩放也无源可映：capture 条目已说明原因，位一并转 false
+        assert!(!ha.capabilities.mirror_zoom, "无捕获源 ⇒ mirror_zoom 不能报 true");
+    }
+
+    /// 握手版本校验（docs/02-架构设计.md §9 规格）：主版本不符 ⇒ Fatal{VersionMismatch}、
+    /// 不进入已握手态（后续消息照旧被判 NotHandshaked）、不起舞台。
+    #[test]
+    fn hello_protocol_version_mismatch_is_rejected() {
+        let srv = Server::stdio(cfg_with(probe_ok));
+        let stage = Arc::new(StageControl::with_launcher(idle_launcher));
+        let buf: Arc<Mutex<Cursor<Vec<u8>>>> = Arc::new(Mutex::new(Cursor::new(Vec::new())));
+        let tx: Sink = buf.clone();
+        let session = Arc::new(Mutex::new(Session::default()));
+        let mut bad = match hello_msg() {
+            SidecarInbound::Hello(h) => h,
+            other => panic!("hello_msg 变体漂移：{other:?}"),
+        };
+        bad.protocol_version = PROTOCOL_VERSION + 99;
+        let mut rx = inbound_stream(&[
+            SidecarInbound::Hello(bad),
+            SidecarInbound::ZoomEnabledSet(ZoomEnabledSet { enabled: true }),
+        ]);
+        srv.message_loop(&mut rx, &tx, &session, &stage)
+            .expect("版本不匹配只关连接，不得报错上抛");
+        let outs = drain_outbound(&buf);
+        match outs.first().expect("应有应答") {
+            SidecarOutbound::Fatal(f) => {
+                assert_eq!(f.code, ErrorCode::VersionMismatch);
+                assert!(f.message.contains("protocolVersion"), "文案要带字段名：{}", f.message);
+            }
+            other => panic!("期望 Fatal{{VersionMismatch}}，得到 {other:?}"),
+        }
+        assert!(session.lock().unwrap().hello.is_none(), "版本不符不得记为已握手");
+        assert!(!stage.is_enabled() && stage.generation() == 0, "被拒连接不得起舞台");
     }
 
     #[test]

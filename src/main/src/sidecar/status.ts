@@ -4,9 +4,14 @@
  * status 事件经 index.ts 直接 broadcast，不做字段映射。
  */
 
+import type { SidecarStatusWire } from "@guidesense/shared";
 import type { Capabilities, DegradeInfo, RenderAnnotation, RegisteredWindow } from "./types.js";
 
-export type SidecarStatus = "stopped" | "starting" | "online" | "restarting" | "offline" | "rejected";
+/**
+ * 状态清单的真相源在 shared（`SIDECAR_STATUSES` 运行时数组）：渲染层要给每个状态配文案，
+ * 而联合类型在运行时不存在，写漏一个状态无人察觉（批 1 OCR）。此处派生，不再手写第二份。
+ */
+export type SidecarStatus = SidecarStatusWire;
 
 export interface SidecarSnapshot {
 	status: SidecarStatus;

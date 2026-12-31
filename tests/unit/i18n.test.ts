@@ -5,7 +5,20 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { MESSAGES, SETTING_KEYS, translate, type Locale, type MessageKey } from "@guidesense/shared";
+import {
+	MESSAGES,
+	CAPABILITY_IDS,
+	degradeLabel,
+	SETTING_DEFAULTS,
+	SETTING_ENUMS,
+	SETTING_ISSUE_REASONS,
+	SETTING_KEYS,
+	SIDECAR_STATUSES,
+	sidecarStatusLabel,
+	translate,
+	type Locale,
+	type MessageKey,
+} from "@guidesense/shared";
 
 const locales = Object.keys(MESSAGES) as Locale[];
 
@@ -37,11 +50,9 @@ const FIELD_LABEL_KEYS: Partial<Record<(typeof SETTING_KEYS)[number], string>> =
 /**
  * 无字段文案的设置键（明确豁免，白名单之外不允许再加）：
  * - schemaVersion：内部迁移版本号，UI 从不展示；
- * - enabled：由托盘/主开关按钮表达（tray.toggleMaster），不是表单字段。
  */
 const UNLABELED_OK: Record<string, string> = {
 	schemaVersion: "internal only, never rendered",
-	enabled: "represented by master toggle button, not a settings field",
 };
 
 /** 与 settings 渲染层 labelFor 相同的解析规则：先别名，再 settings.field.<完整键名> 约定。 */
@@ -88,5 +99,84 @@ describe("设置键的文案覆盖", () => {
 				expect(translate(locale, `settings.section.${section}` as MessageKey).length).toBeGreaterThan(0);
 			}
 		}
+	});
+
+	// 批 1 缺陷：表单把线值与内部名直接甩给用户看（XBUTTON2 / rounded-rect / innerRadiusLogicalPx /
+	// clamped）。以下三条把「凡渲染层会显示的取值与子字段都必须有文案」变成门禁。
+	it("枚举项的每个取值都有 settings.enum.<设置键>.<值>（两语言）", () => {
+		for (const [key, values] of Object.entries(SETTING_ENUMS)) {
+			for (const value of values) {
+				const msgKey = `settings.enum.${key}.${value}`;
+				for (const locale of locales) {
+					const text = (MESSAGES[locale] as Record<string, string | undefined>)[msgKey];
+					expect(typeof text, `${locale}/${msgKey}`).toBe("string");
+					expect(text, `${locale}/${msgKey}`).not.toBe(msgKey);
+				}
+			}
+		}
+	});
+
+	it("嵌套设置对象的每个子字段都有 settings.field.<设置键>.<子字段>（两语言）", () => {
+		let checked = 0;
+		for (const [key, value] of Object.entries(SETTING_DEFAULTS)) {
+			if (value === null || typeof value !== "object") continue;
+			for (const sub of Object.keys(value as Record<string, unknown>)) {
+				const msgKey = `settings.field.${key}.${sub}`;
+				checked += 1;
+				for (const locale of locales) {
+					const text = (MESSAGES[locale] as Record<string, string | undefined>)[msgKey];
+					expect(typeof text, `${locale}/${msgKey}`).toBe("string");
+					expect(text, `${locale}/${msgKey}`).not.toBe(msgKey);
+				}
+			}
+		}
+		expect(checked).toBeGreaterThan(0);
+	});
+
+	it("sanitize 回报的每种 issue reason 都有 settings.issue.<reason>（两语言）", () => {
+		for (const reason of SETTING_ISSUE_REASONS) {
+			const msgKey = `settings.issue.${reason}`;
+			for (const locale of locales) {
+				const text = (MESSAGES[locale] as Record<string, string | undefined>)[msgKey];
+				expect(typeof text, `${locale}/${msgKey}`).toBe("string");
+				expect(text, `${locale}/${msgKey}`).not.toBe(msgKey);
+			}
+		}
+	});
+
+	it("设置窗口自绘标题栏带的标题文案存在（批 1：原生标题栏已撤）", () => {
+		for (const locale of locales) {
+			expect(translate(locale, "settings.title" as MessageKey).length).toBeGreaterThan(0);
+		}
+	});
+
+	// 批 1 视觉 P0：工具条曾把裸枚举名（`tracking`）与「四态一律离线」直接甩给用户看。
+	// 映射表本身在 shared 里由 `Record<CapabilityId|SidecarStatusWire, MessageKey>` 保证不漏项，
+	// 这里守的是「文案确实是译好的句子」与「未知值的回落行为」两件事。
+	it("每个协议能力都有译好的 status.degraded.<id>；未知能力回落原文", () => {
+		expect(CAPABILITY_IDS.length).toBeGreaterThan(0);
+		for (const id of CAPABILITY_IDS) {
+			const msgKey = `status.degraded.${id}`;
+			for (const locale of locales) {
+				const text = (MESSAGES[locale] as Record<string, string | undefined>)[msgKey];
+				expect(typeof text, `${locale}/${msgKey}`).toBe("string");
+				expect(text, `${locale}/${msgKey}`).not.toBe(msgKey);
+			}
+			// 渲染层拿到的是译文而不是枚举名
+			expect(degradeLabel("zh-CN", id)).not.toBe(id);
+			expect(degradeLabel("en", id)).not.toBe(id);
+		}
+		// 旧 sidecar 或协议新增能力时的未知值：原样回显，不空串不抛
+		expect(degradeLabel("zh-CN", "brandNewCapability")).toBe("brandNewCapability");
+		expect(degradeLabel("en", "")).toBe("");
+	});
+
+	it("每个侧车状态各有独立文案；未知状态回落 offline", () => {
+		const zh = SIDECAR_STATUSES.map((s) => sidecarStatusLabel("zh-CN", s));
+		// 六态不得再折叠成同一句（原缺陷：starting/restarting/stopped 全显示「离线」）
+		expect(new Set(zh).size).toBe(SIDECAR_STATUSES.length);
+		const en = SIDECAR_STATUSES.map((s) => sidecarStatusLabel("en", s));
+		expect(new Set(en).size).toBe(SIDECAR_STATUSES.length);
+		expect(sidecarStatusLabel("zh-CN", "whoKnows")).toBe(sidecarStatusLabel("zh-CN", "offline"));
 	});
 });

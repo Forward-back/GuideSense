@@ -4,22 +4,20 @@
  * 其余字段 shared 未定义区间，输入框只做正数/类型保护，越界值交由主进程 sanitize 钳制。
  */
 
-import type { MessageKey } from "@guidesense/shared";
+import { SETTING_ENUMS, type MessageKey, type SettingIssue } from "@guidesense/shared";
 
-export interface FieldIssue {
-	key: string;
-	reason: string;
-	from: unknown;
-	to: unknown;
-}
+/**
+ * 表单侧直接复用 shared 的问题结构（批 1 OCR）：原先这里手写一份 `reason: string` 的副本，
+ * 把 `"clamped" | "invalid"` 联合抹平，`settings.issue.<reason>` 查表就变成编译期查不出来的
+ * 动态拼键——新增或改名一个 reason 时，UI 会静默显示裸 reason 码。
+ */
+export type FieldIssue = SettingIssue;
 
-/** 枚举选项（前三个来自 shared 的枚举联合；holdButton 文档限鼠标侧键） */
-export const FIELD_ENUMS: Record<string, readonly string[]> = {
-	"magnifier.shape": ["rounded-rect", "circle", "rect"],
-	"capture.sessionMode": ["auto", "alwaysOn"],
-	"system.language": ["zh-CN", "en"],
-	"zoom.holdButton": ["XBUTTON2", "XBUTTON1"],
-};
+/**
+ * 枚举选项：唯一来源在 shared 的 SETTING_ENUMS（批 1 上移，主进程与 i18n 门禁同源）。
+ * 值本身是线格式值，展示文案走 `settings.enum.<设置键>.<值>`（App.tsx labelOr）。
+ */
+export const FIELD_ENUMS: Record<string, readonly string[]> = SETTING_ENUMS;
 
 /**
  * 历史遗留的短标签键别名；其余字段的约定是 `settings.field.<完整键名>`
