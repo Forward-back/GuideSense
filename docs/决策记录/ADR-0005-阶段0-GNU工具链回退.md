@@ -21,7 +21,7 @@ ADR-0003 决定热路径采用 Rust sidecar，并约定发布基线为 Windows M
 
 1. **阶段 0 技术 spike 与早期开发临时使用 `stable-x86_64-pc-windows-gnu`**，不等待 MSVC Build Tools 安装；构建时显式使用 `cargo +stable-x86_64-pc-windows-gnu` 或设置 `RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-gnu`。默认工具链保持 `stable-x86_64-pc-windows-msvc` 不变。
 2. **MSVC 仍是最终发布基线**。阶段 0 的核心结论需在 MSVC 工具链可用后复验；阶段 1 的正式构建与发布产物必须使用 `stable-x86_64-pc-windows-msvc`。
-3. **回切条件**：VS 2022 Build Tools 与 Windows SDK 安装完成（计划路径 `D:\DevTools\VS2022\BuildTools`）、`vswhere.exe`/`link.exe`/Windows SDK Include 与 Lib 目录验证通过，并且 MSVC 下 `rustc` 最小链接 smoke 通过。满足后切回 MSVC 作为默认开发工具链，更新 `docs/PROGRESS.md` 并将本 ADR 标记为 Superseded。
+3. **回切条件**：VS 2022 Build Tools 与 Windows SDK 安装完成（计划路径 `D:\DevTools\VS2022\BuildTools`）、`vswhere.exe`/`link.exe`/Windows SDK Include 与 Lib 目录验证通过，并且 MSVC 下 `rustc` 最小链接 smoke 通过。满足后切回 MSVC 作为默认开发工具链，更新 `docs/04-进度记录.md` 并将本 ADR 标记为 Superseded。
 4. **GNU 阶段的依赖约束**：避免引入依赖 MSVC 或 C/C++ 构建脚本的 crate；若必须引入 C/C++ 依赖或出现构建/运行兼容问题，记录下来并评估切回时机或替代方案，不隐瞒差异。
 5. **Cargo 镜像**：开发期使用 USTC sparse 镜像；在代理配置修复前，拉取依赖需设置 `NO_PROXY=mirrors.ustc.edu.cn`。
 
@@ -53,9 +53,9 @@ ADR-0003 决定热路径采用 Rust sidecar，并约定发布基线为 Windows M
 
 ## References
 
-- `docs/PROGRESS.md`（2026-12-22 与 2026-12-23 章节：工具链安装、阻塞复测、GNU 回退与 smoke 验证）
-- `docs/decisions/ADR-0003-tech-framework-electron-rust-sidecar.md`（Rust sidecar 技术选型与 spike 门槛）
-- `docs/ARCHITECTURE.md` 第 15 节（技术 spike 清单与前置条件）
-- `docs/ROADMAP.md` 阶段 0（前置准备与出口条件）
+- `docs/04-进度记录.md`（2026-12-22 与 2026-12-23 章节：工具链安装、阻塞复测、GNU 回退与 smoke 验证）
+- `docs/决策记录/ADR-0003-技术框架-Electron控制面与Rust-sidecar.md`（Rust sidecar 技术选型与 spike 门槛）
+- `docs/02-架构设计.md` 第 15 节（技术 spike 清单与前置条件）
+- `docs/03-路线图.md` 阶段 0（前置准备与出口条件）
 - rustup 文档 — 工具链安装与 `rustup toolchain` / `RUSTUP_TOOLCHAIN` 指定方式
 - Microsoft Learn — Visual Studio Build Tools 与 Windows SDK

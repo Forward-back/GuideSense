@@ -1,12 +1,12 @@
 /*
-	Raycast 视觉基座：设计令牌 + 跨页组件词汇。落地规范见 docs/DESIGN-UI.md。
+	Raycast 视觉基座：设计令牌 + 跨页组件词汇。落地规范见 docs/05-界面设计规范.md。
 	所有原值逐条取自 Raycast 设计系统文档（Colors / Rounded / Spacing / Typography / Components 五节的 Precise Values），
 	不要在此文件里凭感觉调色。
 
 	三条硬规则：
 	1. 层级只靠「表面色阶 + 1px hairline」，本文件内禁用 box-shadow（DESIGN.md「Elevation & Depth」明确 Raycast 无投影）。
 	   例外：工具条已按用户指令改走 Apple 材质档（同目录 apple.css：半透明 + 投影 + 动效），
-	   该例外只作用于 .gs-bar / .gs-tip 词汇，settings 与 overlay 仍守本文件的规则。见 docs/DESIGN-UI.md §13。
+	   该例外只作用于 .gs-bar / .gs-tip 词汇，settings 与 overlay 仍守本文件的规则。见 docs/05-界面设计规范.md §13。
 	2. 本文件不设置任何 background——overlay 需要保持全透明；页面底色由各页 styles.css 自行声明。
 	3. 各页用法：styles.css 顶部先 @import 字体三档，再 @import "../../raycast.css"（页面样式在 <app>/src/，本文件在 src/renderer/），
 	   需要材质层的页面再补 @import "../../apple.css"，最后写页面级样式。
@@ -208,7 +208,7 @@ textarea {
 
 /* —— 主 CTA：纯白实心 + 黑字 weight 500，每屏最多一个（DESIGN.md Do's and Don'ts）。
    圆角取 {component.button-primary} 原值 rounded.md，不是 rounded.full；
-   当前三页都是即时落盘、没有「保存」动作，故此类先建后补，见 docs/DESIGN-UI.md。 —— */
+   当前三页都是即时落盘、没有「保存」动作，故此类先建后补，见 docs/05-界面设计规范.md。 —— */
 .gs-cta {
 	display: inline-flex;
 	align-items: center;

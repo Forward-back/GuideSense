@@ -1,4 +1,4 @@
-// 开发入口（docs/M1-bootstrap.md 6/7）：起 sidecar（debug 构建）+ Vite 渲染层 + Electron 控制面。
+// 开发入口（docs/归档/M1开工引导.md 6/7）：起 sidecar（debug 构建）+ Vite 渲染层 + Electron 控制面。
 // 注意：渲染层由 Vite dev server 提供，Electron 主进程按 GS_RENDERER 环境变量决定加载 localhost 还是文件。
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";

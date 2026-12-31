@@ -10,7 +10,7 @@
 //!   （公式与示例值见 spikes/stage0/README.md「局部放大镜行为」）。
 //! - 退出前恢复系统光标（`MagShowSystemCursor(true)`）再 `MagUninitialize`。
 //!
-//! 产品默认值（docs/PRD.md、docs/ROADMAP.md、ADR-0007 决策 4）：280×210 逻辑像素、1.75x（可调 1.25–2.5）。
+//! 产品默认值（docs/01-产品需求文档.md、docs/03-路线图.md、ADR-0007 决策 4）：280×210 逻辑像素、1.75x（可调 1.25–2.5）。
 //! spike 的 220×160 / 2x 是 phase-0 原型参数，本模块测试用 spike 实测值锁行为。
 //!
 //! FFI 链接方式：**直链 windows 0.101**（与 spike 相同——spike 在 x86_64-pc-windows-gnu 上实测

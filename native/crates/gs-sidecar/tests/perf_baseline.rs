@@ -12,7 +12,7 @@
 //! `codec_frame_throughput` 的 20ms/帧只在 release 判定（debug 只留痕，见该用例注释）。
 //! 先构建：`cargo build --manifest-path native/Cargo.toml --release -p gs-sidecar`
 //!
-//! 门槛与参照值来源：`docs/PROGRESS.md`（M1 收口）、`docs/ROADMAP.md` P1「ipc-bench
+//! 门槛与参照值来源：`docs/04-进度记录.md`（M1 收口）、`docs/03-路线图.md` P1「ipc-bench
 //! 基线对照」、ADR-0007 决策 4；数字出处 `spikes/stage0/RESULTS.md` 9.4 节（S-7）：
 //! RTT p50/p95/p99/max = 9.3/19.4/28.0/58.7µs（2000 帧、64B，门槛 ≤5ms）；64KiB 批量
 //! ~2103MB/s；spawn→握手 43.97ms；正常 shutdown 2.5ms；0 残留子进程。
@@ -39,7 +39,7 @@ use wp4::{
     fill_pattern, fnv1a_sampled, mean_us, percentile_us, spawn_echo, start_pair, write_report, Rng,
 };
 
-/// 一帧 BGRA：1920×1080×4（`docs/ARCHITECTURE.md` 稳定段帧规格）
+/// 一帧 BGRA：1920×1080×4（`docs/02-架构设计.md` 稳定段帧规格）
 const FRAME_W: usize = 1920;
 const FRAME_H: usize = 1080;
 const BPP: usize = 4;

@@ -48,7 +48,7 @@ use gs_protocol::messages::{ConfigUpdate, Health, SidecarInbound, SidecarOutboun
 
 /// 单次 IO 完成包上限（等于 `native/crates/gs-win/src/pipe.rs:27` `PUMP_READ_CHUNK`）
 const IO_PACKET_LIMIT: usize = 64 * 1024;
-/// 大帧规格：1920×1080 BGRA（`docs/ARCHITECTURE.md` 稳定段帧规格）
+/// 大帧规格：1920×1080 BGRA（`docs/02-架构设计.md` 稳定段帧规格）
 const BIG_W: usize = 1920;
 const BIG_H: usize = 1080;
 /// 默认小帧规格（普通 `cargo test` 也要跑得起）

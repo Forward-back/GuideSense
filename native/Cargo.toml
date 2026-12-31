@@ -1,4 +1,4 @@
-# M1 骨架：sidecar Rust workspace（docs/M1-bootstrap.md §6）。
+# M1 骨架：sidecar Rust workspace（docs/归档/M1开工引导.md §6）。
 # windows features = M1-bootstrap §6 基线 + S-7 spike 实测的管道/文件系统/安全集
 # （命名管道 ACL 需要 Win32_Security / Win32_Security_Authorization）
 # + gs-win DPI 所需的 Win32_Graphics_Dxgi。Dxgi 等新 feature 均已记入 §11 待补记。

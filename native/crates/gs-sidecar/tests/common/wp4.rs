@@ -9,7 +9,7 @@
 //! 2. 统一的结果留痕 schema（见 `write_report`）；
 //! 3. 不依赖 chrono 的时间戳与百分位计算。
 //!
-//! 门槛来源：docs/PROGRESS.md M1 收口 + docs/ROADMAP.md P1「ipc-bench 基线对照」+
+//! 门槛来源：docs/04-进度记录.md M1 收口 + docs/03-路线图.md P1「ipc-bench 基线对照」+
 //! ADR-0007 决策 4（spikes/stage0/src/ipc.rs 的阈值来自 ARCHITECTURE §9.2.0）：
 //! RTT p95 ≤ 5ms；帧稳定段 ≤ 20ms/帧；单次 IO 完成包 ≤ 64KiB。
 

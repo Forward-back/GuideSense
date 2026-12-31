@@ -6,7 +6,7 @@
 //! **任何一条失败都是 25s 内 fail，绝不把整个 test target 挂死**（所有可能阻塞的
 //! 读、写、shutdown 都放进线程并用 `recv_timeout` 收口）。
 //!
-//! 门槛来源（docs/PROGRESS.md M1 收口 + docs/ROADMAP.md P1 + ADR-0007 决策 4）：
+//! 门槛来源（docs/04-进度记录.md M1 收口 + docs/03-路线图.md P1 + ADR-0007 决策 4）：
 //! - 单次 IO 完成包 ≤ 64KiB（`gs_protocol::consts::MAX_IO_CHUNK`）；
 //! - 帧稳定段 ≤ 20ms/帧；RTT p95 ≤ 5ms（这两项在 `perf_baseline.rs`）。
 //!

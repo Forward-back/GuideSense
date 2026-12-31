@@ -1,7 +1,7 @@
 /**
  * 工具条图标：16px 栅格、stroke="currentColor" 的 monochrome SVG，替换原先的 emoji 字符。
  * 依据 Raycast 设计系统「饱和色只出现在插图里、chrome 层保持单色」的图标人格
- * （见 docs/DESIGN-UI.md「图标」）：统一 1.5 线宽 + round cap/join + 无填充。
+ * （见 docs/05-界面设计规范.md「图标」）：统一 1.5 线宽 + round cap/join + 无填充。
  * 文字工具（text）保留 <strong>T</strong> 字母形——它不是 emoji，且是既有的 DOM 文本节点。
  */
 

@@ -1,7 +1,7 @@
 //! gs-win —— Windows 侧纯逻辑与窄封装（P1 起含捕获/舞台/透镜/跟踪内核）。
 //!
-//! 依据 docs/ARCHITECTURE.md §5.2/§8.2/§8.3、docs/M1-bootstrap.md §6 与
-//! docs/decisions/ADR-0007-m1-boundary-alignment.md 决策 4（spike 迁移映射）：
+//! 依据 docs/02-架构设计.md §5.2/§8.2/§8.3、docs/归档/M1开工引导.md §6 与
+//! docs/决策记录/ADR-0007-M1边界对齐.md 决策 4（spike 迁移映射）：
 //! - [spring] / [state] / [view]：S-6 spike（zoommath.rs）迁移的纯数学与状态机，可单测、无 Win32 依赖；
 //! - [dpi]：物理↔逻辑像素换算（§5.3 物理像素权威）与 DPI 感知设置；
 //! - [pipe]：S-7 spike（ipc.rs）迁移的命名管道传输（GSIP 握手 + 字节双工 + 当前用户 ACL）；

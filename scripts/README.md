@@ -16,13 +16,12 @@
 
 - 不包含任何密钥或凭据；不向任何远程服务上传内容。
 - 不修改全局 Git 配置；不自动推送远程。
-- 脚本应可重复执行，步骤与 `docs/ROADMAP.md`、`docs/ARCHITECTURE.md` 的约定一致。
-- 当前阶段不创建正式脚本；根目录 `package.json` 仍不含 `scripts` 字段，M1 工程骨架时再补开发/构建/测试/打包脚本（清单见 `docs/M1-bootstrap.md` 第 5 节）。
-- 脚本由 **agent 直接执行并核对输出**（2026-12-28 修订，见 ADR-0007 决策 5）：沙箱 `pwsh` 可用，agent 负责 `git` / `cargo` / `pnpm` / `npm`；自我约束为不 `git push`、不 `reset --hard`、不 `clean`、不写仓库外路径，系统级安装与不可逆动作（如 MSVC Build Tools）需 owner 确认。
+- 脚本应可重复执行，步骤与 `docs/03-路线图.md`、`docs/02-架构设计.md` 的约定一致。
+- 脚本由 **agent 直接执行并核对输出**（2026-12-28 修订，见 ADR-0007 决策 5）：沙箱 `pwsh` 可用，agent 负责 `git` / `cargo` / `pnpm` / `npm`；2026-12-29 起 agent 可提交并普通快推（同决策修订），自我约束为不强推、不 `git push --delete`、不 `reset --hard`、不 `clean`、不写仓库外路径，系统级安装与不可逆动作（如 MSVC Build Tools）需 owner 确认。
 
-## 当前状态
+## 当前状态（2026-12-31 核对）
 
-**占位，未实现。** 目录中仅有本说明文档；没有脚本文件，也未安装构建/打包依赖。
+已有脚本：`dev.mjs`（启动 Electron + Vite + sidecar 的开发编排）、`build-preload.mjs`（esbuild 打包 preload 单文件）、`gen-protocol.mjs`（ts-rs 生成 TS 协议类型）、`check-protocol.mjs`（生成物陈旧检查）。根 `package.json` `scripts`：`dev`、`build`、`build:sidecar`、`build:preload`、`gen:protocol`、`check:protocol`、`typecheck`、`test`、`test:watch`。尚未实现：NSIS/便携打包、许可证检查脚本。
 
 ## 后续实现要点
 

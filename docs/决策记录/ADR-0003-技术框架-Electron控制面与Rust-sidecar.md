@@ -42,7 +42,7 @@ GuideSense 需要在同一个产品里同时满足两类差异很大的技术要
    - 任何新增依赖在引入前审查许可证，确保与 MIT 兼容。
 7. **实现前 spike 门槛（2026-12-26 调整）**：先完成不依赖新系统 build 的关键 spike。已达标：S-6（光标锚定缩放数学）、S-7（IPC/崩溃恢复）、S-8（标注跟踪，捕获源定为前台窗口 WGC）；S-9 主体通过。S-1（排除列表）在本机 build `10.0.26100.6725` 上 `QueryInterface` 返回 `E_NOINTERFACE`，无法验证：整屏舞台改为按能力门控实现（探测成功才启用），并在满足 build 的环境补测；S-2（会议共享可见性）待真实会议环境。S-1 不通过的处置**已定案为单窗口舞台 Plan B**（见决策 4 与 `ADR-0007` 决策 2），不再直接暂停整屏部分；S-2 不通过仍须暂停整屏路线并重新评估本 ADR。spike 代码按**迁移改造**进入 `native/`，迁移后 `spikes/stage0/` 冻结为结论存档（`ADR-0007` 决策 4）。
 8. **性能基线**：主流核显办公本（集成显卡、16GB 内存、1080p/2K 60Hz）；覆盖层动画 60fps 目标；局部特效/跟踪 ≤50ms 目标；整屏缩放附加延迟 ≤2 帧（稳态 ≤3 帧）、按下侧键到舞台首帧 ≤150ms 目标；空闲 CPU 低占用；MVP 硬验收为演示脚本跑通，不强求长时间真实会议稳定性。**支持面**：MVP 对外为 Windows 11 x64（`ADR-0007` 决策 8）。
-9. **测试分层**（`ADR-0007` 决策 7）：Rust 纯函数单测 + TS 单元（vitest）+ 少量进程级集成（握手/心跳/重连重放/全量配置下发/绘制权切换）进自动化门，M1 起接入；golden 图像、会议可见性矩阵、真实中文 IME、双屏混合 DPI、端到端帧时间回归不进自动化门，作为手工清单记在 `docs/PROGRESS.md`。
+9. **测试分层**（`ADR-0007` 决策 7）：Rust 纯函数单测 + TS 单元（vitest）+ 少量进程级集成（握手/心跳/重连重放/全量配置下发/绘制权切换）进自动化门，M1 起接入；golden 图像、会议可见性矩阵、真实中文 IME、双屏混合 DPI、端到端帧时间回归不进自动化门，作为手工清单记在 `docs/04-进度记录.md`。
 
 ## Consequences
 
@@ -77,10 +77,10 @@ GuideSense 需要在同一个产品里同时满足两类差异很大的技术要
 
 ## References
 
-- `docs/PRD.md` FR-04、FR-05、FR-13、NFR-01、NFR-06、NFR-07
-- `docs/ARCHITECTURE.md` 第 2、3、6、8、9、13、15 节
-- `docs/ROADMAP.md` 阶段 0（spike 清单与门槛）
-- `docs/decisions/ADR-0004-overlay-output-and-degradation.md`
+- `docs/01-产品需求文档.md` FR-04、FR-05、FR-13、NFR-01、NFR-06、NFR-07
+- `docs/02-架构设计.md` 第 2、3、6、8、9、13、15 节
+- `docs/03-路线图.md` 阶段 0（spike 清单与门槛）
+- `docs/决策记录/ADR-0004-覆盖层输出与降级策略.md`
 - Microsoft Learn — Windows.Graphics.Capture、`IDisplayGraphicsCaptureSession.SetWindowExclusionList`（`IGraphicsCaptureSession7`）、Direct3D 11、DirectComposition、Magnification API
 - Recordly（`webadderallorg/Recordly`，https://github.com/webadderallorg/Recordly ，AGPL-3.0）：Electron 43 + React 19 + Vite + PixiJS 8；`wgc-capture`（C++/WinRT）；`uiohook-napi` + `cursor-monitor.exe`；离线录制后处理与 `ZoomRegion` 启发式
 - GNU Affero General Public License v3.0（AGPL-3.0）

@@ -1,13 +1,13 @@
 /*
 	Apple 材质层：浮动窗口的半透明材质、按压/显隐动效、无障碍媒体查询。
-	落地账目见 docs/DESIGN-UI.md §13「Apple 材质重构」。
+	落地账目见 docs/05-界面设计规范.md §13「Apple 材质重构」。
 
 	与 raycast.css 的分工：raycast.css 提供令牌与 settings/overlay 的基础组件词汇；本文件只加
 	「材质 + 动效 + 无障碍」三件事，不重复定义颜色。引用顺序必须是
 	raycast.css → apple.css（页面 styles.css 顶部），因为本层要覆盖 Raycast 的两条硬规则：
 	  1) 「全系统禁 box-shadow」→ 改为 §12 Materials 的 context-aware 投影；
 	  2) 「层级只靠不透明色阶」→ 改为「越靠前越透光」的材质层级。
-	取代理由是用户明确指令（原话见 docs/DESIGN-UI.md §13 开头），不是随手放宽。
+	取代理由是用户明确指令（原话见 docs/05-界面设计规范.md §13 开头），不是随手放宽。
 
 	章节引用一律指 apple-design SKILL.md：§1 Response、§7 Spatial consistency、§11 Frame-level、
 	§12 Materials & depth、§14 Reduced motion & accessibility、§15 Typography、§16 Foundations。
@@ -93,7 +93,7 @@
 
 /* §12「materialize, don't just fade」：进场 scale + opacity 同步。
    blur 半径本应一起从 8px 长到 20px，但 backdrop-filter 半径动画在透明窗上拿不到桌面像素，
-   只会让材质闪一层灰壳，故此处只做 scale + opacity（原因记在 docs/DESIGN-UI.md §13.4）。 */
+   只会让材质闪一层灰壳，故此处只做 scale + opacity（原因记在 docs/05-界面设计规范.md §13.4）。 */
 @keyframes gs-materialize {
 	from {
 		opacity: 0;

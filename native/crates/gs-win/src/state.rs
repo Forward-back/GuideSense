@@ -9,7 +9,7 @@ pub const ZOOM_MIN: f32 = 1.0;
 pub const ZOOM_IDLE_TARGET: f32 = 1.5;
 pub const ZOOM_WHEEL_MIN: f32 = 1.25;
 pub const ZOOM_WHEEL_MAX: f32 = 2.5;
-/// 滚轮每格倍率变化（PRD A3 定案值 0.05x/格——docs/PRD.md :356：按住前进键期间每格
+/// 滚轮每格倍率变化（PRD A3 定案值 0.05x/格——docs/01-产品需求文档.md :356：按住前进键期间每格
 /// 滚轮 ±0.05x，范围 1.25–2.5；原 §8.2 spike 步进 0.25 已按 PRD 收紧）。
 pub const ZOOM_WHEEL_STEP: f32 = 0.05;
 

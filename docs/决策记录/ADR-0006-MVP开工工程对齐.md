@@ -4,7 +4,7 @@
 
 Accepted（2026-12-28）；**决策 5 的“执行分工”与“spike 原型不进 `native/`”两点已被 `ADR-0007` 决策 5、4 取代**，其余结论仍生效。
 
-关联：`ADR-0002`（标注跟踪生命周期）、`ADR-0003`（Electron + Rust sidecar）、`ADR-0004`（覆盖层与降级）、`ADR-0005`（GNU 工具链回退）、`ADR-0007`（第二轮边界对齐，部分取代本 ADR）；数据来源 `spikes/stage0/RESULTS.md` 第 9 节、`docs/PROGRESS.md` 2026-12-26 与 2026-12-28 章节。
+关联：`ADR-0002`（标注跟踪生命周期）、`ADR-0003`（Electron + Rust sidecar）、`ADR-0004`（覆盖层与降级）、`ADR-0005`（GNU 工具链回退）、`ADR-0007`（第二轮边界对齐，部分取代本 ADR）；数据来源 `spikes/stage0/RESULTS.md` 第 9 节、`docs/04-进度记录.md` 2026-12-26 与 2026-12-28 章节。
 
 ## Context
 
@@ -25,14 +25,14 @@ Accepted（2026-12-28）；**决策 5 的“执行分工”与“spike 原型不
 - sidecar 在逐帧跟踪前判定归属：`GetForegroundWindow()` → `GetWindowThreadProcessId()`，与当前演示（锚点宿主）窗口的 PID 比较。判定结果用于门控失配计时，采样去抖：连续 2 次采样一致才切换门控状态，避免前台抖动导致计时忽走忽停。
 - 当**自家 GuideSense 窗口**（工具条、设置、标注覆盖层、整屏舞台、放大镜）或输入法候选窗、系统通知、开始菜单等临时取走前台时：**不推进失配计时**，锚点保持 `TRACKED`、保持最后匹配位置与不透明度。这是"自家工具条压住标注不该让它闪一下"的直接兑现。
 - **明确接受的已知限制**：无法区分"被第三方窗口遮挡"与"目标内容真的消失"。第三方窗口盖住锚点仍会按失配淡出，切回后恢复。不实现弹层类型白名单枚举（IME/通知/菜单/自动补全的种类无界），也不把失配阈值放宽到 600–1000ms 作为替代（那只是延后误隐，同时拖慢真实切换的响应）。
-- 归属判定是两次 Win32 调用，成本可忽略，不新增 IPC 消息。落地位置见 `docs/ARCHITECTURE.md` 第 7.3 节。
+- 归属判定是两次 Win32 调用，成本可忽略，不新增 IPC 消息。落地位置见 `docs/02-架构设计.md` 第 7.3 节。
 
 ### 2. IPC 协议单一真相源：Rust 定义 + ts-rs 生成 TypeScript
 
 - 协议消息、枚举、错误码、能力集合定义在 Rust 侧的协议 crate（`native/crates/gs-protocol`），用 `ts-rs` 的 `#[derive(TS)]` 导出类型；生成物写入 `src/shared/src/protocol/generated/` 并**入库**（克隆后即可 `npm`/`pnpm` 构建，不强制先跑 cargo）。
 - 生成物路径实测为 `src/shared/src/protocol/generated/`（shared 包的源码根是 `src/shared/src/`；本 ADR 先前写的 `src/shared/protocol/generated/` 少了一层 `src`，2026-12-28 已按磁盘事实统一）。
-- 生成侧两条实施约束（2026-12-28 实测，见 `docs/PROGRESS.md`）：ts-rs 的 `#[ts(ts_rename)]`/默认导出会把 `./X` 与 `.ts` 拼成 `./X..js` 这类双点 import，**修在 `native/crates/gs-protocol/src/bin/gen_ts.rs` 的 binding 配置里**，不在产物或 `src/shared` 侧手改；`gen-ts` 必须幂等（连跑两次 diff 为空），否则陈旧检查不可信。
-- 生成与陈旧检查：`cargo run -p gs-protocol --bin gen-ts` 生成；`scripts/check-protocol.ts` 重新生成并与入库版本 diff，不一致即失败（本地脚本与后续 CI 都跑）。
+- 生成侧两条实施约束（2026-12-28 实测，见 `docs/04-进度记录.md`）：ts-rs 的 `#[ts(ts_rename)]`/默认导出会把 `./X` 与 `.ts` 拼成 `./X..js` 这类双点 import，**修在 `native/crates/gs-protocol/src/bin/gen_ts.rs` 的 binding 配置里**，不在产物或 `src/shared` 侧手改；`gen-ts` 必须幂等（连跑两次 diff 为空），否则陈旧检查不可信。
+- 生成与陈旧检查：`cargo run -p gs-protocol --bin gen-ts` 生成；`scripts/check-protocol.mjs` 重新生成并与入库版本 diff，不一致即失败（本地脚本与后续 CI 都跑）。
 - 控制类 JSON 消息的字段类型由生成类型约束；**热路径定长二进制记录**用 Rust `#[repr(C)]` + `size_of`/`align_of` 单元测试断言布局，TS 侧的 `DataView` 读取器字段偏移与长度来自同一份生成常量，不允许在 TS 里手写第二份偏移表。
 - `src/shared/` 的手写类型只 re-export 生成物并补充 UI 侧视图类型；不得重复定义协议消息。
 - 备选（未采纳）：TS 手写为准 + 契约测试（漂移仍可能，测试要自建）；JSON Schema/SBE 中间格式生成两端（MVP 阶段引入 codegen 工具链过重）。
@@ -58,7 +58,7 @@ Accepted（2026-12-28）；**决策 5 的“执行分工”与“spike 原型不
 
 ### 5. 仓库、分支与构建链
 
-- **分支**：原计划把 `spike/stage0`（`2593ac6`）fast-forward 并回 `main`（`f02e637`）；复核 `.git/logs/HEAD` 后**修正**：两者的父提交同为 `2f16877`，即自该点**已分叉**，`git merge --ff-only` 必然失败。改用 `git merge --no-ff spike/stage0`（`main` 历史上已有同类 merge `cf87fa5`），保留第二轮 spike 代码与 `RESULTS.md` 第 9 节作为可追溯证据，随后删除旁支。此后 `main` 为唯一长期分支，按里程碑开短期分支（`m1/skeleton`、`m2/annotations`、`m3/stage-zoom` …），完成即并回。具体命令、预期输出与冲突处理见 `docs/M1-bootstrap.md` 第 3–4 节。
+- **分支**：原计划把 `spike/stage0`（`2593ac6`）fast-forward 并回 `main`（`f02e637`）；复核 `.git/logs/HEAD` 后**修正**：两者的父提交同为 `2f16877`，即自该点**已分叉**，`git merge --ff-only` 必然失败。改用 `git merge --no-ff spike/stage0`（`main` 历史上已有同类 merge `cf87fa5`），保留第二轮 spike 代码与 `RESULTS.md` 第 9 节作为可追溯证据，随后删除旁支。此后 `main` 为唯一长期分支，按里程碑开短期分支（`m1/skeleton`、`m2/annotations`、`m3/stage-zoom` …），完成即并回。具体命令、预期输出与冲突处理见 `docs/归档/M1开工引导.md` 第 3–4 节。
 - **工程布局**：单根 workspace。
   - Node 侧：根 `package.json` 为 pnpm workspace 根，`src/main`、`src/preload`、`src/renderer/overlay|toolbar|settings`、`src/shared` 作为 workspace 包（或 tsconfig project references 分区），Electron 与 Vite 配置放根或 `src/` 下；打包用 electron-builder + NSIS（`ADR-0003`）。
   - Rust 侧：`native/Cargo.toml` 为 Cargo workspace 根，成员 `crates/gs-sidecar`（可执行、热路径编排）、`crates/gs-protocol`（消息定义与 ts-rs 导出）、`crates/gs-win`（钩子/捕获/DXGI/WGC/放大镜绑定）；spike 原型保留在 `spikes/stage0/`，不进 `native/`。**（2026-12-28 第二轮修正：spike 代码按“迁移改造”进入 `native/`，迁移后 `spikes/stage0/` 冻结为结论存档，见 `ADR-0007` 决策 4。）**
@@ -78,8 +78,8 @@ Accepted（2026-12-28）；**决策 5 的“执行分工”与“spike 原型不
 - M1 起锁定 **Electron `33.2.0`** 与 **`windows` crate `0.101.0`**，即本仓库已实测通过的组合（`spikes/stage0/ime-spike/` 用 Electron 33.2.0 通过透明置顶/点击穿透与模拟 IME 自测 12/12；第二轮 spike 的 `Cargo.toml` 为 `guidesense-stage0-spike` + `windows = "0.101.0"`）。
 - 理由：M1 的风险预算应当花在产品骨架（钩子、管道、舞台状态机）上，而不是同时变动两个会直接改变窗口与 Win32 绑定行为的变量。Electron 大版本跨越会影响透明窗口、DPI 与 TSF 焦点语义；`windows` crate 跨版本存在 API 面与 IID 组织方式的移动，第一轮 smoke 用过 `0.61.3`，与 `0.101.0` 不可视为等价。
 - 代价（明确接受）：Electron 33 落后当前稳定版若干个大版本，Chromium/V8 的安全更新缺失；发布前必须升级。
-- 升级策略：**不做顺手升级**。把「Electron 升级到届时最新稳定 + `windows` crate 保持或上调，并重跑 `spikes/stage0` 的 `overlay-window` 与 `ime-spike`」列为 **M4 发布前的显式任务**（见 `docs/M1-bootstrap.md` 第 11 节）。
-- 未选备选：直接上最新稳定（少一次回归但需重跑 S-4/S-9 结论，M1 期间引入两个未验证变量）；由 owner 现场查版本再定（多一轮往返，已并入 `docs/M1-bootstrap.md` 第 1 节的环境基线检查）。
+- 升级策略：**不做顺手升级**。把「Electron 升级到届时最新稳定 + `windows` crate 保持或上调，并重跑 `spikes/stage0` 的 `overlay-window` 与 `ime-spike`」列为 **M4 发布前的显式任务**（见 `docs/归档/M1开工引导.md` 第 11 节）。
+- 未选备选：直接上最新稳定（少一次回归但需重跑 S-4/S-9 结论，M1 期间引入两个未验证变量）；由 owner 现场查版本再定（多一轮往返，已并入 `docs/归档/M1开工引导.md` 第 1 节的环境基线检查）。
 
 ## Consequences
 

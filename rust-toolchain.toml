@@ -1,5 +1,5 @@
 # 本机 rustup 的 default host 是 x86_64-pc-windows-msvc，但 VS Build Tools 的 link.exe 尚未安装
-# （见 docs/M1-bootstrap.md §1 与 §8：MSVC 工具链是并行推进项，未就位）。
+# （见 docs/归档/M1开工引导.md §1 与 §8：MSVC 工具链是并行推进项，未就位）。
 # 已可用的是 stable-x86_64-pc-windows-gnu，spike 与 M1 骨架都由它构建。
 # 这里做仓库级钉住：任何目录下 `cargo …` 都走 GNU 工具链，产物落在 native/target/debug/，
 # 与 scripts/dev.mjs 写死的 exe 路径一致。MSVC 装好后本文件可以删，但删之前先确认

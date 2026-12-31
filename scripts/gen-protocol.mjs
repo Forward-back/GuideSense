@@ -1,7 +1,7 @@
 // 生成 TS 协议类型：跑 native 的 gen-ts，把产物落到 src/shared/src/protocol/generated/。
 // 注意必须与 `src/shared/src/protocol/index.ts` 里 re-export 的 `./generated/index.js` 同一路径，
 // 也与 scripts/check-protocol.mjs 的 genDir 一致；两处路径不一致会让陈旧检查形同虚设。
-// 用相对 native/ 的路径调用，避免依赖调用方的 shell 语义（见 docs/M1-bootstrap.md 5）。
+// 用相对 native/ 的路径调用，避免依赖调用方的 shell 语义（见 docs/归档/M1开工引导.md 5）。
 import { spawnSync } from "node:child_process";
 import { mkdirSync, existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";

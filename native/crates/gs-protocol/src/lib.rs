@@ -1,7 +1,7 @@
 //! gs-protocol —— GSIP/v1 线协议的唯一真相源。
 //!
-//! 依据 docs/ARCHITECTURE.md 第 9 节（帧格式 §9.2、消息表 §9.3、握手与故障 §9.4）
-//! 与 docs/M1-bootstrap.md §6：本 crate 只含纯字节/JSON 处理，**不得出现任何 Windows 依赖**
+//! 依据 docs/02-架构设计.md 第 9 节（帧格式 §9.2、消息表 §9.3、握手与故障 §9.4）
+//! 与 docs/归档/M1开工引导.md §6：本 crate 只含纯字节/JSON 处理，**不得出现任何 Windows 依赖**
 //! （管道传输在 gs-win，sidecar 只做编排）。TS 侧类型由 `gen-ts` 二进制导出到
 //! `src/shared/src/protocol/generated/`，与 Rust 同源，禁止在 TS 里抄第二份偏移表。
 //!

@@ -9,22 +9,22 @@
 3. **界面与交互测试**：标注覆盖层（绘制、文字输入、穿透/标注态切换）、工具条、设置窗口（候选方案：Playwright / Electron 自动化驱动）。
 4. **跟踪质量与性能测试**：锚点跟踪精度测试集（浏览器、PDF、PPT、Word、IDE 等场景下的滚动、窗口移动、轻微缩放、切换标签页、动态内容）；性能基线（帧率、延迟、空闲 CPU）。
 
-此外维护 `docs/PRD.md` 第 7 章 MVP 验收脚本（A1–A14）的执行清单与结果记录。
+此外维护 `docs/01-产品需求文档.md` 第 7 章 MVP 验收脚本（A1–A14）的执行清单与结果记录。
 
 ## 边界
 
 - 测试不随产品发布。
 - 测试不要求管理员权限，不访问网络，不依赖真实用户数据；测试素材使用自制或公开无敏感内容的文档/网页。
 - 不包含 AGPL 项目的代码或素材（仅可在文档中引用其公开思路）。
-- 测试框架已定（ADR-0007 决策 7）：TS 侧 **vitest**、Rust 侧 **`cargo test`**，已接入根脚本：`pnpm test` 跑 vitest；Rust 侧 `cargo test --manifest-path native/Cargo.toml --workspace`（工具链由仓库根 `rust-toolchain.toml` 钉 GNU，**不要**加 `--target`，见 `docs/M1-bootstrap.md` 10.2.1）。
+- 测试框架已定（ADR-0007 决策 7）：TS 侧 **vitest**、Rust 侧 **`cargo test`**，已接入根脚本：`pnpm test` 跑 vitest；Rust 侧 `cargo test --manifest-path native/Cargo.toml --workspace`（工具链由仓库根 `rust-toolchain.toml` 钉 GNU，**不要**加 `--target`，见 `docs/归档/M1开工引导.md` 10.2.1）。
 
 ## 当前状态
 
-**M1 已收口（分支 `m1/skeleton`，2026-12-29）**：`vitest 5.1.2` + `vitest.config.ts`，`tests/unit/i18n.test.ts`（文案键完整性）、`tests/integration/sidecar.test.ts`（活体 sidecar 握手/命令/退出，默认跳过）；控制面单测另置于 `src/main/test/`（`frames`、`settings`、`annotationHistory`）。Rust 侧单测与产品代码同 crate：`gs-protocol` 15、`gs-win` 25（含泵互卡回归）、`gs-sidecar` lib 2 + `native/crates/gs-sidecar/tests/pipe_ipc.rs`（`pipe_full_lifecycle` 全生命周期 + `accept_survives_reject_and_serves_next` 拒绝-重建回归）。当前门：`pnpm typecheck` / `cargo build --workspace` / `cargo test --workspace`（44/44）全绿；`GS_RUN_INTEGRATION=1 pnpm test` **45/45 全绿**。
+**M1 已收口（分支 `m1/skeleton`，2026-12-29 收口 `661b5b0`；最近核对 `f86786e`，2026-12-31）**：`vitest` + `vitest.config.ts`，`tests/unit/i18n.test.ts`（文案键完整性）、`tests/integration/sidecar.test.ts`（活体 sidecar 握手/命令/退出，默认跳过）；控制面单测另置于 `src/main/test/`（`frames`、`settings`、`annotationHistory`）；renderer/preload 暂无测试基建。Rust 侧单测与产品代码同 crate（计数随进展变化，以 `cargo test --workspace` 输出为准）：`gs-protocol`、`gs-win`（含泵互卡回归与缩放/跟踪内核）、`gs-sidecar` lib + 集成 `pipe_ipc.rs`、`pump_stress.rs`、`input_hook_e2e.rs`（无环境变量自守卫 skip）。当前门：`pnpm typecheck` / `pnpm test`（42 passed + 3 skipped）/ `cargo test --workspace` 全绿；`GS_RUN_INTEGRATION=1 pnpm test` 45/45 全绿。
 
 ## 互卡回归门（overlapped 泵已落地，2026-12-29）
 
-命名管道同一实例上，挂起的同步 `ReadFile` 会把并发同步 `WriteFile` 卡死（实测：写线程既不返回 Ok 也不返回 Err；`DuplicateHandle` 的第二个句柄同样无效 —— 约束与落地状态见 `docs/ARCHITECTURE.md` §9.2.0）。当时的两条 `#[ignore]` 用例已按计划解除并转绿，永久留在门禁里：
+命名管道同一实例上，挂起的同步 `ReadFile` 会把并发同步 `WriteFile` 卡死（实测：写线程既不返回 Ok 也不返回 Err；`DuplicateHandle` 的第二个句柄同样无效 —— 约束与落地状态见 `docs/02-架构设计.md` §9.2.0）。当时的两条 `#[ignore]` 用例已按计划解除并转绿，永久留在门禁里：
 
 - `native/crates/gs-win/src/pipe.rs` → `pipe::tests::concurrent_read_write_same_pipe`：泵形态断言——读线程 ring 等待期间 `PumpWriter` 入队必须立即成功。
   单独跑：`cargo test --manifest-path native/Cargo.toml -p gs-win --lib concurrent_read_write`
@@ -50,6 +50,6 @@
 2. TS 单元（vitest）：设置 schema 与迁移、标注对象模型与撤销/重做栈、文案键完整性。
 3. 少量进程级集成：拉起真实 `gs-sidecar.exe` 验证 `GSIP/v1` 握手、心跳、断线重连与命令重放、`config.update` 全量快照往返、**标注绘制权来回切换**（进出放大 20 次，断言无两层同绘、快照 `seq` 单调）。
 
-**不进自动化门，作为手工清单记在 `docs/PROGRESS.md`**：golden 图像比对、会议软件可见性矩阵（腾讯会议/钉钉/飞书/Zoom/Teams）、真实中文 IME 长句与候选词、双屏混合 DPI 手动矩阵、端到端帧时间回归。理由：这些项依赖人工观察或多设备环境，写成断言的维护成本高于收益；但它们仍是 M2/M4/M5 的退出条件。
+**不进自动化门，作为手工清单记在 `docs/04-进度记录.md`**：golden 图像比对、会议软件可见性矩阵（腾讯会议/钉钉/飞书/Zoom/Teams）、真实中文 IME 长句与候选词、双屏混合 DPI 手动矩阵、端到端帧时间回归。理由：这些项依赖人工观察或多设备环境，写成断言的维护成本高于收益；但它们仍是 M2/M4/M5 的退出条件。
 
 跟踪质量测试复用 spike 夹具：`spikes/stage0/src/track_probe.rs` 的场景生成（滚动、遮挡、窗口移动、DPI 变化）迁入 `gs-win` 后作为单测夹具（ADR-0007 决策 4）。

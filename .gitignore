@@ -25,7 +25,7 @@ coverage/
 *.tsbuildinfo
 .turbo/
 
-# 协议自检的临时输出目录（见 docs/M1-bootstrap.md §7）
+# 协议自检的临时输出目录（见 docs/归档/M1开工引导.md §7）
 protocol-check-tmp/
 
 # 本地环境与临时产物
@@ -33,5 +33,5 @@ protocol-check-tmp/
 .env.local
 *.tmp
 
-# M2 ���� cargo ��֤Ŀ¼���ǲ����������
+# M2 ���� cargo ��֤Ŀ¼���ǲ����������
 native/target-m2/

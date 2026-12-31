@@ -10,7 +10,7 @@ import { join } from "node:path";
 // 所以 860 − 左右各 8px 透明带 = 胶囊 844；内容富余由状态区吃掉、不足由渲染层的 @container
 // 逐级撤下文字（见 toolbar/src/styles.css），任何语言/状态/DPI/宽度组合都不会重叠或被窗边裁切，
 // 于是窗口宽度不再是「渲染正确」的前提。高度 76 = 上 6 + 胶囊 52 + 下 18（投影尾端）。
-// 账目见 docs/DESIGN-UI.md §13.2。
+// 账目见 docs/05-界面设计规范.md §13.2。
 export const TOOLBAR_W = 860;
 export const TOOLBAR_H = 76;
 
@@ -87,7 +87,7 @@ export function createToolbarWindow(workArea: Electron.Rectangle, preloadPath: s
 		height: TOOLBAR_H,
 		show: false,
 		frame: false,
-		// Apple 材质档（docs/DESIGN-UI.md §13.1）：窗体透明，胶囊由渲染层自己画，
+		// Apple 材质档（docs/05-界面设计规范.md §13.1）：窗体透明，胶囊由渲染层自己画，
 		// 所以不能再要系统投影——灰带会破坏半透明边缘。同 overlay（:48/:55/:57）的做法。
 		transparent: true,
 		hasShadow: false,
@@ -117,7 +117,7 @@ export function createSettingsWindow(preloadPath: string, devUrl: string | null)
 		show: false,
 		skipTaskbar: false,
 		title: "GuideSense 设置",
-		// Raycast 表面阶梯底色（docs/DESIGN-UI.md §10.4）：开窗前先上底色，消除加载瞬间的白闪
+		// Raycast 表面阶梯底色（docs/05-界面设计规范.md §10.4）：开窗前先上底色，消除加载瞬间的白闪
 		backgroundColor: "#07080a",
 		webPreferences: baseWebPreferences(preloadPath),
 	});
