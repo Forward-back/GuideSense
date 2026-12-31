@@ -13,7 +13,7 @@ import { EventEmitter } from "node:events";
 import { spawn, type ChildProcess } from "node:child_process";
 import { PROTOCOL_VERSION } from "@guidesense/shared";
 import { SidecarClient } from "./client.js";
-import { FrameCodecError, MessageType } from "./frames.js";
+import { FrameCodecError, MessageType, shortcutFromPayload } from "./frames.js";
 import { ReconnectBudget } from "./backoff.js";
 import { Outbox } from "./outbox.js";
 import { tokenToU64 } from "./token.js";
@@ -190,6 +190,17 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 				const info = degradeFromMessage(msg as unknown as Record<string, unknown>);
 				this.liveDegrades = upsertDegrade(this.liveDegrades, info);
 				this.emit("degrade", info.feature, info.reason);
+			} else if (msg.kind === "input.shortcut") {
+				// 批 3：钩子解析出的快捷键动作（Rust 是真相源，动作表漂移由单测钉住）。
+				// 抬起沿也转发：是否只在按下沿触发由消费侧（hotkeys.dispatchHotkeyAction）决定，
+				// 这里不替调用方做语义判断——本层只做传输与簿记。载荷字段在此收口成强类型。
+				const sc = shortcutFromPayload(msg as unknown as Record<string, unknown>);
+				if (sc) this.emit("inputShortcut", sc.action, sc.pressed);
+			} else if (msg.kind === "input.passthrough") {
+				// 透传回执（本轮按键交回应用）：目前没有 UI 消费者，接住但不转发。
+				// 这条分支的作用是把协议里的消息种类**显式命名**下来（grep 得到、批 6 空格
+				// 穿透要消费的就是它）；未命名的 kind 本来也会被这条 if 链静默丢掉，
+				// 没有单独的 unknown 告警分支（OCR 批 3 #17 修正原先的说法）。
 			} else if (msg.kind === "fatal") {
 				const code = String((msg as { code?: string }).code ?? "");
 				const detail = `fatal: ${JSON.stringify(msg)}`;

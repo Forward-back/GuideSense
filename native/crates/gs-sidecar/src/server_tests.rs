@@ -78,7 +78,28 @@ fn hello_ack_probe_supported_flips_capture_and_drops_static_degrade() {
     assert!(ha.capabilities.capture, "probe 成功 → capture=true");
     // 批 1 后固定两条：Magnifier（未实装）+ Tracking（S-8 未迁移）。
     // 不变式仍是「位=true ⇒ 无同名 degrade 条目」，所以 magnifier/tracking 报 false。
-    assert_eq!(ha.degraded.len(), 2, "静态 Capture degrade 条目应消失，仅剩 Magnifier+Tracking");
+    // 批 3 的 InputHooks 只报能力位、**握手期不推 degrade**（OCR 批 3 #5）：`master.set`
+    // 是握手之后才到的，此刻钩子必然还没装，推这条会让 Main 的 degrade 台账（只 upsert、
+    // 仅重连清空）整个会话挂着假告警。不变式仍是「位=true ⇒ 无同名 degrade 条目」，
+    // 所以这几条对应的位都必须报 false。
+    assert_eq!(
+        ha.degraded.iter().map(|d| d.feature).collect::<Vec<_>>(),
+        vec![
+            gs_protocol::messages::CapabilityId::Magnifier,
+            gs_protocol::messages::CapabilityId::Tracking,
+        ],
+        "静态 Capture degrade 条目应消失，只剩两条已知降级"
+    );
+    assert!(
+        !ha.capabilities.input_hooks,
+        "单测不装钩子，inputHooks 位必须 false（否则 Main 会撤掉 globalShortcut 兜底）"
+    );
+    assert!(
+        !ha.degraded
+            .iter()
+            .any(|d| d.feature == gs_protocol::messages::CapabilityId::InputHooks),
+        "握手期不得推 InputHooks degrade：真失败由装钩失败那条 degrade 帧负责"
+    );
     assert_eq!(
         ha.degraded[0].feature,
         gs_protocol::messages::CapabilityId::Magnifier
@@ -124,7 +145,7 @@ fn hello_protocol_version_mismatch_is_rejected() {
         SidecarInbound::Hello(bad),
         SidecarInbound::ZoomEnabledSet(ZoomEnabledSet { enabled: true }),
     ]);
-    srv.message_loop(&mut rx, &tx, &session, &stage)
+    srv.message_loop(&mut rx, &tx, &session, &stage, &mut crate::keyhook::KeyCtl::detached())
         .expect("版本不匹配只关连接，不得报错上抛");
     let outs = drain_outbound(&buf);
     match outs.first().expect("应有应答") {
@@ -149,7 +170,7 @@ fn zoom_enabled_set_probe_fail_degrades_and_never_starts_stage() {
         hello_msg(),
         SidecarInbound::ZoomEnabledSet(ZoomEnabledSet { enabled: true }),
     ]);
-    srv.message_loop(&mut rx, &tx, &session, &stage)
+    srv.message_loop(&mut rx, &tx, &session, &stage, &mut crate::keyhook::KeyCtl::detached())
         .expect("probe 失败不得影响消息循环存活");
     assert!(!stage.is_enabled(), "probe 失败不得 enable 舞台");
     assert_eq!(stage.generation(), 0, "probe 失败不得起线程");
@@ -178,7 +199,7 @@ fn zoom_enabled_set_roundtrip_idempotent() {
         SidecarInbound::ZoomEnabledSet(ZoomEnabledSet { enabled: false }),
         SidecarInbound::ZoomEnabledSet(ZoomEnabledSet { enabled: true }),
     ]);
-    srv.message_loop(&mut rx, &tx, &session, &stage).unwrap();
+    srv.message_loop(&mut rx, &tx, &session, &stage, &mut crate::keyhook::KeyCtl::detached()).unwrap();
     assert_eq!(
         stage.generation(),
         2,
@@ -190,8 +211,9 @@ fn zoom_enabled_set_roundtrip_idempotent() {
 }
 
 #[test]
-fn master_set_off_stops_stage_but_still_degrades() {
+fn master_set_drives_gate_and_answers_health() {
     let _lk = crate::input::global_state_test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    crate::input::set_master_on(false);
     let srv = Server::stdio(cfg_with(probe_ok));
     let stage = Arc::new(StageControl::with_launcher(idle_launcher));
     let buf: Arc<Mutex<Cursor<Vec<u8>>>> = Arc::new(Mutex::new(Cursor::new(Vec::new())));
@@ -200,15 +222,100 @@ fn master_set_off_stops_stage_but_still_degrades() {
     let mut rx = inbound_stream(&[
         hello_msg(),
         SidecarInbound::ZoomEnabledSet(ZoomEnabledSet { enabled: true }),
+        SidecarInbound::MasterSet(MasterSet { enabled: true }),
         SidecarInbound::MasterSet(MasterSet { enabled: false }),
     ]);
-    srv.message_loop(&mut rx, &tx, &session, &stage).unwrap();
+    srv.message_loop(&mut rx, &tx, &session, &stage, &mut crate::keyhook::KeyCtl::detached()).unwrap();
+    // on 不得动舞台：三次消息后舞台线程代数仍只有 zoom.enabled.set 那一次
+    // （off 只 set_enabled(false)，不新建也不销毁线程，所以代数在循环后仍可读）。
+    assert_eq!(
+        stage.generation(),
+        1,
+        "master.set 不得新建/销毁舞台线程（缩放启用仍归 zoom.enabled.set 管）"
+    );
+    let outs = drain_outbound(&buf);
+    // 批 3 契约变更：master.set 不再回「M1 未实装」degrade，改回 health，帧里的
+    // inputHooks 位就是本次操作结论（detached 控制器不装钩 ⇒ 必为 false）。
+    assert!(
+        !outs.iter().any(|m| matches!(m, SidecarOutbound::Degrade(d)
+            if d.detail.contains("未实装 master.set"))),
+        "master.set 已实装，不该再回 M1 未实装 degrade"
+    );
+    let healths: Vec<_> = outs
+        .iter()
+        .filter_map(|m| match m {
+            SidecarOutbound::Health(h) => Some(h.clone()),
+            _ => None,
+        })
+        .collect();
+    let last = healths.last().unwrap();
+    assert_eq!(last.reply_to, Some(4), "最后一条 health 必须回给 off 那条（seq 4），得到 {healths:?}");
+    assert!(!last.input_hooks, "detached 控制器不装钩 ⇒ inputHooks 必须 false");
     assert!(!stage.is_enabled(), "master.set off 必须一并停舞台");
+    assert!(!crate::input::master_on(), "off 必须落进钩子门");
+    crate::input::set_master_on(false);
+}
+
+/// 批 3：`input.textFocus.set` 从「落到 other 臂回 M1 未实装」改为真消费——门写进
+/// `input`，鼠标与键盘钩子下一帧读到同一结论（PRD §8.3 / FR-15:267）。
+#[test]
+fn input_text_focus_set_lands_in_shared_gate() {
+    let _lk = crate::input::global_state_test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    crate::input::set_text_focus(false);
+    let srv = Server::stdio(cfg_with(probe_ok));
+    let stage = Arc::new(StageControl::with_launcher(idle_launcher));
+    let buf: Arc<Mutex<Cursor<Vec<u8>>>> = Arc::new(Mutex::new(Cursor::new(Vec::new())));
+    let tx: Sink = buf.clone();
+    let session = Arc::new(Mutex::new(Session::default()));
+    let mut rx = inbound_stream(&[
+        hello_msg(),
+        SidecarInbound::InputTextFocusSet(gs_protocol::messages::InputTextFocusSet { focused: true }),
+        SidecarInbound::InputTextFocusSet(gs_protocol::messages::InputTextFocusSet { focused: false }),
+    ]);
+    srv.message_loop(&mut rx, &tx, &session, &stage, &mut crate::keyhook::KeyCtl::detached()).unwrap();
     let outs = drain_outbound(&buf);
     assert!(
-        outs.iter().any(|m| matches!(m, SidecarOutbound::Degrade(d) if d.detail.contains("未实装 master.set"))),
-        "master.set 本身仍回 degrade（未实装语义保持）"
+        !outs.iter().any(|m| matches!(m, SidecarOutbound::Degrade(d)
+            if d.detail.contains("input.textFocus.set"))),
+        "textFocus.set 已实装，不该再回 M1 未实装 degrade"
     );
+    assert!(
+        outs.iter().any(|m| matches!(m, SidecarOutbound::Health(h) if h.reply_to == Some(3))),
+        "应回带 reply_to 的 health，得到 {outs:?}"
+    );
+    assert!(!crate::input::text_focus(), "最后一条 focused=false 应落回门");
+}
+
+/// 批 3 跨模块契约：`keyhook` 的决策表读的是 `input` 那一对原子，所以 server 只写
+/// `input` 就能同时抑制鼠标与键盘。这里钉住「同一真相源」，防止以后在本模块
+/// 另起一份焦点原子（那会变成只抑制鼠标、照吞 Ctrl+Alt+* 的半抑制）。
+#[test]
+fn keyboard_gate_reads_the_mouse_side_atoms() {
+    let _lk = crate::input::global_state_test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    crate::input::set_master_on(false);
+    crate::input::set_text_focus(false);
+    let off = crate::keyhook::key_decision(
+        crate::keyhook::WM_KEYDOWN, crate::keyhook::VK_ESCAPE, false, false, false,
+        crate::input::master_on(), crate::input::text_focus(),
+        false, // 按下位（批 3 决策表第 8 参）：本例只验门，不验连发
+    );
+    assert_eq!(off, crate::keyhook::IGNORE, "总开关 off ⇒ 连只上报的 Esc 都不产出");
+    crate::input::set_master_on(true);
+    crate::input::set_text_focus(true);
+    let focused = crate::keyhook::key_decision(
+        crate::keyhook::WM_KEYDOWN, crate::keyhook::VK_ESCAPE, true, true, false,
+        crate::input::master_on(), crate::input::text_focus(),
+        false,
+    );
+    assert_eq!(focused, crate::keyhook::IGNORE, "文本聚焦 ⇒ Ctrl+Alt+* 交回输入框");
+    crate::input::set_text_focus(false);
+    let live = crate::keyhook::key_decision(
+        crate::keyhook::WM_KEYDOWN, crate::keyhook::VK_ESCAPE, false, false, false,
+        crate::input::master_on(), crate::input::text_focus(),
+        false,
+    );
+    assert!(live.emit.is_some() && !live.swallow, "门放开后 Esc 只报不吞");
+    crate::input::set_master_on(false);
 }
 
 /// 批 4：`config.update` 的缩放参数与触发键要真的交给舞台控制与钩子，
@@ -245,7 +352,7 @@ fn config_update_lands_params_hold_button_and_release() {
             config: serde_json::json!({ "zoom.defaultScale": 1.0 }),
         }),
     ]);
-    srv.message_loop(&mut rx, &tx, &session, &stage)
+    srv.message_loop(&mut rx, &tx, &session, &stage, &mut crate::keyhook::KeyCtl::detached())
         .expect("config.update 不应打断消息循环");
     let (v, p) = stage
         .zoom_params_if_changed(None)

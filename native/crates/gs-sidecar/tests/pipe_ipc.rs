@@ -141,30 +141,40 @@ fn pipe_full_lifecycle() {
     );
     assert!(!ha.capabilities.magnifier, "magnifier.set 未实装，位必须 false");
     assert!(!ha.capabilities.tracking, "M1 tracking 必须为 false");
-    // WP3b：capture 位改为启动探测动态填充（各机器结果不同）。不变式=该位与
-    // Capture degrade 条目互斥；Magnifier（未实装）与 Tracking（未迁移）条目恒在。
-    let cap_degrade = ha
-        .degraded
-        .iter()
-        .find(|d| d.feature == gs_protocol::messages::CapabilityId::Capture);
-    if ha.capabilities.capture {
-        assert!(
-            cap_degrade.is_none(),
-            "capture=true 不得同时携带 Capture degrade 条目"
-        );
-        assert_eq!(
-            ha.degraded.len(),
-            2,
-            "capture=true 时应剩 Magnifier + Tracking degrade"
-        );
-    } else {
-        let d = cap_degrade.expect("capture=false 必须携带动态生成的 Capture degrade 条目");
+    // WP3b：capture 位改为启动探测动态填充（各机器结果不同），所以这里不钉 degrade 条数，
+    // 只钉不变式：capture 位与同名条目互斥；未实装/未迁移的 Magnifier、Tracking 两条恒在。
+    use gs_protocol::messages::CapabilityId as Cap;
+    let has_degrade = |f| ha.degraded.iter().any(|d| d.feature == f);
+    assert_eq!(
+        ha.capabilities.capture,
+        !has_degrade(Cap::Capture),
+        "capture 位与 Capture degrade 条目必须互斥"
+    );
+    assert!(
+        !ha.capabilities.input_hooks,
+        "本用例 remove_var(\"GS_INPUT_HOOK\")，inputHooks 不得报 true（否则 Main 撤掉 globalShortcut 兜底）"
+    );
+    // 批 3（OCR #5）：握手期不推 InputHooks degrade——`master.set` 是握手之后才到的，
+    // 推了会让 Main 的 degrade 台账整个会话挂着假告警。真失败另有 degrade 帧。
+    assert!(
+        !has_degrade(Cap::InputHooks),
+        "握手期不得推 InputHooks degrade 条目"
+    );
+    if !ha.capabilities.capture {
+        let d = ha
+            .degraded
+            .iter()
+            .find(|d| d.feature == Cap::Capture)
+            .expect("capture=false 必须携带动态生成的 Capture degrade 条目");
         assert!(
             !d.detail.is_empty(),
             "degrade 必须带探测失败原因（含 DPI 感知状态）"
         );
-        assert_eq!(ha.degraded.len(), 3);
     }
+    assert!(
+        has_degrade(Cap::Magnifier) && has_degrade(Cap::Tracking),
+        "Magnifier（未实装）与 Tracking（未迁移）条目必须恒在"
+    );
 
     // —— 5. config.update → health 应答带 config_version ——
     conn.write_all(&json_frame(

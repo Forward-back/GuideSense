@@ -31,7 +31,14 @@ interface GdTool {
 interface GdSidecar {
 	status: string;
 	detail: string;
-	capabilities: { mirrorZoom: boolean; magnifier: boolean; capture: boolean; tracking: boolean } | null;
+	capabilities: {
+		mirrorZoom: boolean;
+		magnifier: boolean;
+		capture: boolean;
+		tracking: boolean;
+		/** 批 3：低级输入钩子在场位（false ⇒ 快捷键由 globalShortcut 兜底）。 */
+		inputHooks: boolean;
+	} | null;
 	appVersion: string | null;
 	windowsEdition: string | null;
 	degraded: { feature: string; reason: string; detail: string }[];

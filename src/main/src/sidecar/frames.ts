@@ -194,3 +194,15 @@ export function decodeFrames(buf: Buffer): Frame[] {
 export function nextSeq(prev: number): number {
 	return (prev + 1) % 0x100000000;
 }
+
+/**
+ * 读取 `input.shortcut` 的载荷（批 3）。帧体是 JSON 解析出来的外部输入、没有类型保证，
+ * 所以在编解码层就收口成强类型，不让 `unknown` 渗进事件层：
+ * `action` 非字符串 ⇒ null（协议漂移时宁可不触发快捷键，也不猜动作）；
+ * `pressed` 缺省 ⇒ false（抬起不会凭空触发一次语义动作）。
+ */
+export function shortcutFromPayload(msg: Record<string, unknown>): { action: string; pressed: boolean } | null {
+	const { action, pressed } = msg as { action?: unknown; pressed?: unknown };
+	if (typeof action !== "string") return null;
+	return { action, pressed: pressed === true };
+}

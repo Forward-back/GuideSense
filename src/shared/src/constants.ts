@@ -38,6 +38,16 @@ export const DEFAULT_HOTKEYS = {
 export type HotkeyAction = keyof typeof DEFAULT_HOTKEYS;
 
 /**
+ * Rust 键盘钩子会额外上报、但**不参与派发**的动作 id（OCR 批 3 #13）。
+ *
+ * 它是跨语言契约的一部分：`native/crates/gs-sidecar/src/keydecision.rs` 上报 `"escape"`，
+ * `dispatchHotkeyAction` 刻意不派发它（钩子没吞 Esc，应用与渲染层已各自收到原生按键，
+ * 主进程再动一次就是双份退出）。以前它只是 hotkeys.ts 里的一个字面量，Rust 侧改名只会
+ * 静默退化成「未知动作」告警；放在这里才进得了 `tests/unit/hotkey-actions.test.ts` 的门禁。
+ */
+export const ESCAPE_ACTION = "escape" as const;
+
+/**
  * sidecar 连接状态清单（批 1 上移到 shared）：真相源原先只在 `src/main/src/sidecar/status.ts`，
  * 渲染层要为每个状态配文案却拿不到可迭代的联合类型（类型在运行时不存在），于是状态文案表写漏
  * 一个状态也不会有人发现。这里给出运行时清单，主进程类型改由它派生，渲染层文案表按它做穷尽检查。
@@ -57,7 +67,15 @@ export type SidecarStatusWire = (typeof SIDECAR_STATUSES)[number];
  * 生成物 `CapabilityId`（degrade.feature）的运行时清单：生成物只有类型，i18n 穷尽检查需要值。
  * 两个方向都由编译期钉住：写多/写错 → 数组类型不在 union 内报错；写漏 → 下面的穷尽断言报错。
  */
-export const CAPABILITY_IDS = ["mirrorZoom", "magnifier", "capture", "tracking", "overlay"] as const satisfies readonly CapabilityId[];
+export const CAPABILITY_IDS = [
+  "mirrorZoom",
+  "magnifier",
+  "capture",
+  "tracking",
+  "overlay",
+  // 批 3：Rust 钩子（鼠标+键盘低级钩子）在场位。false ⇒ globalShortcut 继续兜底快捷键。
+  "inputHooks"
+] as const satisfies readonly CapabilityId[];
 
 type AssertCapabilityIdsExhaustive = [Exclude<CapabilityId, (typeof CAPABILITY_IDS)[number]>] extends [never] ? true : never;
 const _capabilityIdsExhaustive: AssertCapabilityIdsExhaustive = true;

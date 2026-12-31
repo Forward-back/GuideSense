@@ -69,6 +69,9 @@ pub struct Capabilities {
     pub capture: bool,
     /// 模板跟踪可用（M2 起为真；M1 为 false）。
     pub tracking: bool,
+    /// 输入钩子已装且可用（`WH_MOUSE_LL` + `WH_KEYBOARD_LL`，批 3：随总开关装/摘）。
+    /// 为 false 时控制平面必须继续用 `globalShortcut` 兜底快捷键，避免两边都不生效。
+    pub input_hooks: bool,
 }
 
 /// 功能降级项（hello_ack 初始集合 / degrade 消息复用）。
@@ -92,6 +95,8 @@ pub enum CapabilityId {
     Capture,
     Tracking,
     Overlay,
+    /// 输入钩子（鼠标 LL + 键盘 LL）：装钩失败/非交互会话时降级，控制平面回退 globalShortcut。
+    InputHooks,
 }
 
 /// 错误码：wire 上是 SCREAMING_SNAKE_CASE 字符串联合（与 spike 的数字错误码区分开——
@@ -433,6 +438,10 @@ pub struct Health {
     pub render_sync_count: u64,
     /// 已应用的 config.update 版本。
     pub config_version: u64,
+    /// 输入钩子当前是否在位（批 3：随总开关装/摘，心跳回带用于控制平面回退决策）。
+    /// 只靠 hello_ack 的能力位不够：装钩在运行期可成可败，控制平面需要持续知道现状，
+    /// 否则会同时留着 `globalShortcut` 与 LL 钩子导致一次按键触发两次动作。
+    pub input_hooks: bool,
 }
 
 /// fatal：不可恢复错误（sidecar 发完即按 §9.4 清理退出）。
@@ -682,10 +691,13 @@ mod tests {
             render_sync_seq: 1,
             render_sync_count: 1,
             config_version: 1,
+            input_hooks: true,
         });
         let v: serde_json::Value = serde_json::to_value(&h).unwrap();
         assert_eq!(v["kind"].as_str(), Some("health"));
         assert_eq!(v["viewState"].as_str(), Some("HOLD"));
+        // 批 3：钩子在场位（camelCase 线名由 Main 的 inputHooks 消费侧依赖）
+        assert_eq!(v["inputHooks"].as_bool(), Some(true));
         let back: SidecarOutbound = serde_json::from_value(v).unwrap();
         assert_eq!(back, h);
 

@@ -18,6 +18,11 @@ export interface Capabilities {
 	magnifier: boolean;
 	capture: boolean;
 	tracking: boolean;
+	/**
+	 * 输入钩子在场（`WH_MOUSE_LL` + `WH_KEYBOARD_LL`，批 3 随总开关装/摘）。
+	 * false ⇒ 主进程的 `globalShortcut` 必须继续兜底快捷键（两边都不生效是最坏组合）。
+	 */
+	inputHooks: boolean;
 }
 
 /** 显示器摘要。缺口：native hello 载荷不含 displays，窗口/显示器经 windows.register 上报；
@@ -124,6 +129,26 @@ export interface HealthMsg {
 	renderSyncSeq: number;
 	renderSyncCount: number;
 	configVersion: number;
+	/**
+	 * 批 3：钩子在场位的即时值（`master.set` 的应答就靠它给出结论）。
+	 * **必填**：线真源 `native/crates/gs-protocol/src/messages.rs` 的 `Health.inputHooks` 不是
+	 * option，生成物 `Health.ts` 也是必填（OCR 批 3 #9）。写成 optional 会让消费侧漏掉
+	 * undefined 分支还过编译——与本仓库「类型镜像不得比线宽」的口径一致。
+	 */
+	inputHooks: boolean;
+}
+
+/** input.shortcut：Rust 钩子解析出的快捷键动作（action = DEFAULT_HOTKEYS 键名或 "escape"）。 */
+export interface InputShortcutMsg {
+	kind: "input.shortcut";
+	action: string;
+	pressed: boolean;
+}
+
+/** input.passthrough：钩子透传回执（本轮按键交回应用），仅供诊断。 */
+export interface InputPassthroughMsg {
+	kind: "input.passthrough";
+	pressed: boolean;
 }
 
 export interface ZoomStateMsg {
@@ -149,7 +174,15 @@ export interface FatalMsg {
 	message: string;
 }
 
-export type ControlIn = HelloAckMsg | HealthMsg | ZoomStateMsg | DegradeMsg | FatalMsg | { kind: string };
+export type ControlIn =
+	| HelloAckMsg
+	| HealthMsg
+	| ZoomStateMsg
+	| DegradeMsg
+	| FatalMsg
+	| InputShortcutMsg
+	| InputPassthroughMsg
+	| { kind: string };
 
 /** view.frame 二进制载荷（40B LE，frame_record.rs；字段名与其一致）。 */
 export interface ViewFrameRecord {

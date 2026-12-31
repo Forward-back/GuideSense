@@ -23,6 +23,7 @@ fn driver_idle_quiet_and_engaged_emits() {
         Arc::new(StageControl::new()),
         true, // 本测试测的正是演示周期发帧路径
         None,
+        None, // 批 3：无键盘钩子通道（本用例不装钩）
     );
     // 等过一个完整周期再停
     std::thread::sleep(Duration::from_millis(CYCLE_MS + 300));
@@ -205,6 +206,7 @@ fn real_input_press_wheel_release_sequence() {
         stage.clone(),
         false,
         Some(source),
+        None, // 批 3：无键盘钩子通道（本用例不装钩）
     );
     std::thread::sleep(Duration::from_millis(40)); // enabled0 落地一 tick
 
@@ -272,6 +274,7 @@ fn real_input_wheel_clamps() {
         stage.clone(),
         false,
         Some(source),
+        None, // 批 3：无键盘钩子通道（本用例不装钩）
     );
     std::thread::sleep(Duration::from_millis(40));
     tx.send(InputEvent::Press).unwrap();
@@ -324,6 +327,7 @@ fn real_input_wheel_ignored_while_idle() {
         stage.clone(),
         false,
         Some(source),
+        None, // 批 3：无键盘钩子通道（本用例不装钩）
     );
     std::thread::sleep(Duration::from_millis(60));
     for _ in 0..5 {
@@ -358,6 +362,7 @@ fn demo_false_no_input_zero_frames() {
         stage.clone(),
         false,
         None,
+        None, // 批 3：无键盘钩子通道（本用例不装钩）
     );
     std::thread::sleep(Duration::from_millis(CYCLE_MS + 200));
     assert_eq!(emitted.load(Ordering::Relaxed), 0, "无输入无假周期 → 零帧");
@@ -388,6 +393,7 @@ fn demo_false_empty_channel_zero_frames() {
         stage.clone(),
         false,
         Some(source),
+        None, // 批 3：无键盘钩子通道（本用例不装钩）
     );
     std::thread::sleep(Duration::from_millis(CYCLE_MS + 200));
     assert_eq!(emitted.load(Ordering::Relaxed), 0, "空通道 → 零帧");
@@ -415,6 +421,7 @@ fn real_input_disable_mid_zoom_reverts() {
         stage.clone(),
         false,
         Some(source),
+        None, // 批 3：无键盘钩子通道（本用例不装钩）
     );
     std::thread::sleep(Duration::from_millis(40));
     tx.send(InputEvent::Press).unwrap();
@@ -465,6 +472,7 @@ fn config_params_and_forced_release_reach_machine() {
         stage.clone(),
         false,
         Some(source),
+        None, // 批 3：无键盘钩子通道（本用例不装钩）
     );
     std::thread::sleep(Duration::from_millis(40));
 

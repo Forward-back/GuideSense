@@ -29,6 +29,7 @@ use gs_win::pipe::{PipeError, PipeServer, ServerConn};
 
 use crate::driver::{self, SharedViewState, Sink};
 use crate::input::{self, InputSource, InstalledHook};
+use crate::keyhook::{self, KeyCtl};
 #[cfg(test)]
 use crate::stage::StageRuntime;
 use crate::stage::{self, StageControl};
@@ -201,7 +202,10 @@ impl Server {
         let stage = Arc::new(StageControl::with_launcher(self.cfg.stage_launcher));
         let stdin = std::io::stdin();
         let mut rx = stdin.lock();
-        let _ = self.message_loop(&mut rx, &tx, &session, &stage);
+        // stdio 兜底路径不建 driver 线程，也就不装键盘钩子（批 3）：用一个不会装钩的
+        // 空控制器满足消息循环的总开关语义。
+        let mut key_ctl = keyhook::KeyCtl::detached();
+        let _ = self.message_loop(&mut rx, &tx, &session, &stage, &mut key_ctl);
         stage.shutdown();
     }
 
@@ -252,6 +256,36 @@ impl Server {
                 }
             }
         }
+        // 批 3：键盘低级钩子。通道在连接建立时一次创建、由 driver 长期消费，钩子本体
+        // 由总开关反复装/摘（`docs/02-架构设计.md` §3.3 第六轮口径「开即装、关即摘」）：
+        // 摘钩只是不再产生事件，接收端不随之生死，重复装卸不必重建通道。
+        // 与鼠标同一道环境门（`GS_INPUT_HOOK`）：默认不装，避免单测/CI 劫持真实键盘。
+        let (key_source, key_sink) = keyhook::new_key_pump();
+        // 环境门在这里就落进控制器（OCR 批 3 #3）：`KeyCtl::new` 会报「允许装钩」，
+        // 若无条件 `new`，随后收到 `master.set(true)` 就会在单测/CI/`GS_DRIVER=0`/demo
+        // 路径上装真钩子——那些路径没有 driver 消费通道，却照样吞键，等于劫持用户键盘。
+        // 门关时用 `detached()`：只翻门、永不装钩。
+        let mut key_ctl = if want_hook {
+            KeyCtl::new(key_sink)
+        } else {
+            drop(key_sink);
+            KeyCtl::detached()
+        };
+        if want_hook && input::master_on() {
+            match key_ctl.enable() {
+                Ok(()) => eprintln!("[sidecar] 键盘钩子已安装（WH_KEYBOARD_LL；总开关 off 即摘）"),
+                Err(e) => {
+                    eprintln!("[sidecar] 键盘钩子安装失败 → 降级静默: {e}");
+                    let d = SidecarOutbound::Degrade(Degrade {
+                        feature: gs_protocol::messages::CapabilityId::InputHooks,
+                        reason: ErrorCode::Win32Error,
+                        detail: format!("键盘钩子安装失败: {e}"),
+                        suggestion: "控制平面保留 globalShortcut 兜底快捷键".into(),
+                    });
+                    let _ = send_outbound(&tx, &d, 0, 1);
+                }
+            }
+        }
         if self.cfg.driver_enabled {
             driver = Some(driver::start_driver(
                 tx.clone(),
@@ -261,10 +295,11 @@ impl Server {
                 stage.clone(),
                 self.cfg.driver_demo,
                 input_source,
+                Some(key_source),
             ));
         }
 
-        let result = self.message_loop(&mut rx, &tx, &session, &stage);
+        let result = self.message_loop(&mut rx, &tx, &session, &stage, &mut key_ctl);
 
         // 收尾顺序：置停止标志 → join 心跳/驱动（无残留写者）→ 停钩子（WM_QUIT+限时 join，泵线程内
         // unhook，不悬挂）→ 舞台线程（stop_session 先行，再毁窗口与设备，WP3b）→ 停泵关句柄。
@@ -275,6 +310,12 @@ impl Server {
         if let Some(h) = driver {
             let _ = h.join();
         }
+        // 键盘钩子在鼠标钩子之前摘：它的泵线程只发管道帧，驱动已 join，无并发写者。
+        key_ctl.disable();
+        // OCR 批 3 #4：进程级门随连接复位。`run_pipe` 会继续 accept 下一个客户端，
+        // 不复位则下一条连接的握手期就带着上一条会话的 master/focus 去装钩、吞键。
+        input::set_master_on(false);
+        input::set_text_focus(false);
         if let Some(h) = input_hook {
             h.stop();
         }
@@ -324,6 +365,7 @@ impl Server {
         tx: &Sink,
         session: &Arc<Mutex<Session>>,
         stage: &Arc<StageControl>,
+        key_ctl: &mut KeyCtl,
     ) -> Result<(), ServeError> {
         loop {
             let f = match read_frame(rx) {
@@ -534,16 +576,61 @@ impl Server {
                         send_outbound(tx, &SidecarOutbound::Health(h), FLAG_REPLY, f.seq)?;
                     }
                 }
-                SidecarInbound::MasterSet(msg) if !msg.enabled => {
-                    // 总开关 off：舞台一并停（避免窗口滞留）；消息本身仍按 M1 语义回 degrade。
-                    stage.set_enabled(false);
-                    let d = SidecarOutbound::Degrade(Degrade {
-                        feature: gs_protocol::messages::CapabilityId::Capture,
-                        reason: ErrorCode::CapabilityUnavailable,
-                        detail: "M1 未实装 master.set（off 已顺带停舞台）".into(),
-                        suggestion: "等待 M2+ 迁移捕获/标注原语".into(),
-                    });
-                    send_outbound(tx, &d, FLAG_REPLY, f.seq)?;
+                SidecarInbound::MasterSet(msg) => {
+                    // 批 3：总开关真正接管输入钩子在场（docs/02 §3.3 第六轮口径「开即装、
+                    // 关即摘」；PRD FR-03 + §8.3）。语义边界：
+                    // - off：摘键盘钩子 + 顺带停舞台（沿用旧语义，避免窗口滞留），并把
+                    //   `MASTER_ON` 门置 false —— 鼠标钩子即便还在场也立刻不吞键。
+                    //   （OCR 批 3 #8：鼠标钩子那一侧原本从不读 `MASTER_ON`，只读
+                    //   `zoom.enabled.set` 的两个门，于是 master off 之后侧键仍被吞；
+                    //   现在 `input::hook_proc` 把 `!master_on()` 也并入抑制条件。）
+                    // - on：只保证钩子在场，**不动舞台**：缩放启用仍由 `zoom.enabled.set`
+                    //   决定，总开关管的是「GuideSense 是否在场拦截输入」。
+ // 应答从「恒回 M1 未实装 degrade」改成 health：`inputHooks` 位就是
+                    // 本次操作的结论，控制平面据此决定 globalShortcut 兜底去留。
+                    if msg.enabled {
+                        input::set_master_on(true);
+                        if let Err(e) = key_ctl.enable() {
+                            eprintln!("[sidecar-server] master.set(true) 装键盘钩子失败: {e}");
+                            let d = SidecarOutbound::Degrade(Degrade {
+                                feature: gs_protocol::messages::CapabilityId::InputHooks,
+                                reason: ErrorCode::Win32Error,
+                                detail: format!("键盘钩子安装失败: {e}"),
+                                suggestion: "控制平面继续用 globalShortcut 兜底该动作".into(),
+                            });
+                            // flags 0（OCR 批 3 #18）：本臂随后一定用 health 回同一个 seq，
+                            // degrade 再带 FLAG_REPLY 就成了「一个 seq 两个应答」。
+                            send_outbound(tx, &d, 0, 1)?;
+                        }
+                    } else {
+                        input::set_master_on(false);
+                        key_ctl.disable();
+                        stage.set_enabled(false);
+                    }
+                    let h = build_health(
+                        session,
+                        &self.view_state,
+                        self.started,
+                        &self.frames_emitted,
+                        Some(f.seq),
+                    );
+                    send_outbound(tx, &SidecarOutbound::Health(h), FLAG_REPLY, f.seq)?;
+                }
+                SidecarInbound::InputTextFocusSet(msg) => {
+                    // 批 3：真消费。此前这条消息落到 `other` 臂回「M1 未实装」，而
+                    // docs/02:37/:157 写的是「只被接收计数」——两头都不实（批 3 记录）。
+                    // 写进 `input` 的进程级门：鼠标与键盘钩子下一帧起读到同一结论，
+                    // 于是「聚焦期间不吞键、不劫持滚轮、不触发按住键」一次到位
+                    // （PRD §8.3 / FR-15:267；已吞待配的侧键 up 仍由决策表补 Release）。
+                    input::set_text_focus(msg.focused);
+                    let h = build_health(
+                        session,
+                        &self.view_state,
+                        self.started,
+                        &self.frames_emitted,
+                        Some(f.seq),
+                    );
+                    send_outbound(tx, &SidecarOutbound::Health(h), FLAG_REPLY, f.seq)?;
                 }
                 SidecarInbound::MagnifierSet(msg) if !msg.enabled => {
                     // WP3b 接线修正（M1 遗留耦合）：magnifier off 曾顺带销毁舞台——
@@ -616,6 +703,12 @@ impl Server {
             reason: ErrorCode::CapabilityUnavailable,
             detail: "M1 未迁移模板跟踪(S-8)".into(),
         });
+        // 批 3：`inputHooks` 位照实报（下方 capabilities），但**握手期不推 degrade 条目**
+        // （OCR 批 3 #5）：`master.set` 是握手之后才到的，此刻键盘钩子必然还没装，推这条
+        // 会让控制平面的 degrade 台账（`src/main/src/sidecar/degrade.ts` 只 upsert、只有
+        // 重连才清空）在整个会话里挂着「输入钩子未在场」的假告警。
+        // 真失败另有出口：装钩失败时本文件会单发一条同 feature 的 degrade 帧（startup 与
+        // `master.set(true)` 两处），那才是需要提示用户的时刻。
         HelloAck {
             protocol_version: PROTOCOL_VERSION,
             app_version: self.cfg.app_version.clone(),
@@ -627,6 +720,7 @@ impl Server {
                 magnifier: false,
                 capture: probe.supported,
                 tracking: false,
+                input_hooks: hooks_up(),
             },
             windows_edition: self.cfg.windows_edition.clone(),
             degraded,
@@ -684,7 +778,16 @@ fn build_health(
         render_sync_seq: ss.render_seq,
         render_sync_count: ss.render_count,
         config_version: ss.config_version,
+        input_hooks: hooks_up(),
     }
+}
+
+/// `inputHooks` 的唯一算法（hello_ack 与心跳共用，二者不能给出矛盾结论）：
+/// 鼠标与键盘两个低级钩子**都**在场才算接管。键盘钩子由总开关装卸，故总开关 off 时
+/// 该位自动转 false，Main 恢复 `globalShortcut`（协议里 health 带这位的理由见
+/// `gs-protocol/src/messages.rs::Health.input_hooks` 注释）。
+fn hooks_up() -> bool {
+    input::mouse_hook_up() && keyhook::key_hook_up()
 }
 
 /// 出站发送（自动分配头 seq，FLAG 透传；串行化由 Sink 互斥锁保证）。

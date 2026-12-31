@@ -39,4 +39,12 @@ export interface SupervisorEvents {
 	status: [SidecarSnapshot];
 	renderSync: [annotations: RenderAnnotation[]];
 	degrade: [feature: string, reason: string];
+	/**
+	 * 批 3：sidecar 低级键盘钩子解析出的快捷键动作（`input.shortcut`）。
+	 * `action` 是控制平面动作 id（与 shared `DEFAULT_HOTKEYS` 键名一致，漂移由
+	 * `tests/unit/hotkey-actions.test.ts` 钉住）；`pressed` 是**边沿标记**（true=按下、
+	 * false=抬起，Rust 按下与抬起都上报，抬起留着是为了让消费侧能配对状态）。「只在按下沿
+	 * 触发动作」是消费侧 `hotkeys.dispatchHotkeyAction` 的判断，本层不做语义裁决。
+	 */
+	inputShortcut: [action: string, pressed: boolean];
 }

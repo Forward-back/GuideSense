@@ -64,6 +64,8 @@ export interface CapabilitiesDto {
 	magnifier: boolean;
 	capture: boolean;
 	tracking: boolean;
+	// 批 3：输入钩子在场位（与主进程 Capabilities 同步，OCR 批 3 #12）
+	inputHooks: boolean;
 }
 
 export interface SidecarSnapshotDto {

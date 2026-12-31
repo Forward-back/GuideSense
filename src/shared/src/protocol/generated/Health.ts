@@ -35,4 +35,10 @@ renderSyncCount: number,
 /**
  * 已应用的 config.update 版本。
  */
-configVersion: number, };
+configVersion: number, 
+/**
+ * 输入钩子当前是否在位（批 3：随总开关装/摘，心跳回带用于控制平面回退决策）。
+ * 只靠 hello_ack 的能力位不够：装钩在运行期可成可败，控制平面需要持续知道现状，
+ * 否则会同时留着 `globalShortcut` 与 LL 钩子导致一次按键触发两次动作。
+ */
+inputHooks: boolean, };

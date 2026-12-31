@@ -5,4 +5,4 @@
 /**
  * 能力标识（degrade 的 feature 字段）。
  */
-export type CapabilityId = "mirrorZoom" | "magnifier" | "capture" | "tracking" | "overlay";
+export type CapabilityId = "mirrorZoom" | "magnifier" | "capture" | "tracking" | "overlay" | "inputHooks";

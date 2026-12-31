@@ -15,10 +15,12 @@ use gs_protocol::kind::MsgKind;
 use gs_protocol::messages::{
     CapabilityId, Degrade, ErrorCode, Fatal, SidecarOutbound, ViewState, ZoomState,
 };
+use gs_protocol::messages::{InputPassthrough, InputShortcut};
 use gs_win::spring::Vec2;
 use gs_win::state::{MachineEvent, ZoomMachine};
 
 use crate::input::{InputEvent, InputSource};
+use crate::keyhook::{KeyEvent, KeySource};
 use crate::stage::{StageControl, FLAG_STAGE_SOURCE_LOST};
 
 /// 共享写出端：任意 transport（管道/stdin-stdout）适配到 Arc<Mutex<dyn Write>>。
@@ -149,6 +151,10 @@ pub fn send_zoom_state(
 /// ③ 用 `src.cursor` 快照刷光标。tick 后反写
 /// `src.wheel_swallow`（state!=Idle）与 `src.enabled_flag`（stage.is_enabled()）供钩子
 /// 决定吞键。传 `None`（demo 或无钩子连接）时完全走旧路径（零输入事件 → 零帧）。
+///
+/// `key_input`（批 3）：键盘钩子产出的**已解析动作**，出网为 `input.shortcut` /
+/// `input.passthrough`。出网点选在 driver 而不是消息循环：消息循环阻塞在 `read_frame`，
+/// 没有周期性检查点，按键风暴时出网帧会无限积压；driver 每 tick 本就有界消费。
 pub fn start_driver(
     sink: Sink,
     view_state: SharedViewState,
@@ -157,6 +163,7 @@ pub fn start_driver(
     stage: Arc<StageControl>,
     demo: bool,
     mut input: Option<InputSource>,
+    key_input: Option<KeySource>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         let seq_alloc = Arc::new(AtomicU32::new(1));
@@ -237,6 +244,34 @@ pub fn start_driver(
                         x: x as f32,
                         y: y as f32,
                     });
+                }
+            }
+            // 批 3：键盘动作出网。刻意排在鼠标输入分支**之外**——鼠标钩子不在场
+            // （探测失败/未开 GS_INPUT_HOOK）时，快捷键仍要能出网。
+            // 有界消费（POLL_BUDGET/tick）沿用鼠标侧背压口径；写出失败不重试：
+            // 快捷键是一次性动作，隔了一 tick 再补发等于在用户没按的时候触发功能。
+            if let Some(ks) = key_input.as_ref() {
+                for ev in ks.poll_front() {
+                    let out = match ev {
+                        KeyEvent::Shortcut { action, pressed } => {
+                            SidecarOutbound::InputShortcut(InputShortcut {
+                                action: action.to_string(),
+                                pressed,
+                            })
+                        }
+                        KeyEvent::Passthrough { pressed } => {
+                            SidecarOutbound::InputPassthrough(InputPassthrough { pressed })
+                        }
+                    };
+                    let seq = seq_alloc.fetch_add(1, Ordering::Relaxed);
+                    match encode_json_frame(out.msg_kind(), 0, seq, &out) {
+                        Ok(bytes) => {
+                            if let Err(e) = write_bytes(&sink, &bytes) {
+                                eprintln!("[sidecar] driver 键盘动作帧写出失败: {e}");
+                            }
+                        }
+                        Err(e) => eprintln!("[sidecar] driver 键盘动作帧编码失败: {e}"),
+                    }
                 }
             }
             // 改触发键的兜底（批 4）：正按着旧键的那次按压再也等不到匹配按钮的 up

@@ -96,6 +96,47 @@ pub fn set_hold_button(id: u16) -> bool {
     true
 }
 
+/// 钩子侧两个门的单一真相源（批 3）：总开关与文字输入焦点。
+///
+/// 为什么放在本模块而不是各自一份：PRD §8.3/FR-15:267 要求「聚焦期间抑制**所有**
+/// GuideSense 快捷键（含临时穿透键、整屏缩放按住键）」——鼠标钩子与键盘钩子必须读到
+/// 同一个焦点结论，否则会出现「滚轮不缩放但 Ctrl+Alt+Z 仍生效」这类半抑制状态。
+/// `server.rs` 收到 `master.set` / `input.textFocus.set` 时写入（控制平面节奏，非热路径），
+/// 钩子回调每帧各读一次（relaxed：只做门判定，不参与跨原子的配对记账）。
+static MASTER_ON: AtomicBool = AtomicBool::new(false);
+static TEXT_FOCUS: AtomicBool = AtomicBool::new(false);
+
+/// 总开关当前值（钩子门；总开关关时钩子本应已摘，这里留作双保险：绝不吞键）。
+pub fn master_on() -> bool {
+    MASTER_ON.load(Ordering::Relaxed)
+}
+
+/// 设置总开关门（`master.set`）。
+pub fn set_master_on(on: bool) {
+    MASTER_ON.store(on, Ordering::Relaxed);
+}
+
+/// 文字输入焦点当前值（鼠标与键盘钩子共用）。
+pub fn text_focus() -> bool {
+    TEXT_FOCUS.load(Ordering::Relaxed)
+}
+
+/// 设置文字输入焦点门（`input.textFocus.set`）。
+pub fn set_text_focus(on: bool) {
+    TEXT_FOCUS.store(on, Ordering::Relaxed);
+}
+
+/// `WH_MOUSE_LL` 现在是否在场（批 3 能力位 `capabilities.inputHooks` / `health.inputHooks`
+/// 的鼠标那一半，与 `keyhook::key_hook_up()` 取与）。
+///
+/// 为什么要单独一个原子而不看 `InstalledHook` 是否存在：能力位的契约是「**此刻**可用」
+/// （三轮审查 高2 的口径），装过 ≠ 还在——泵线程超时自摘、连接收尾都会把它摘掉。
+pub fn mouse_hook_up() -> bool {
+    MOUSE_HOOK_UP.load(Ordering::SeqCst)
+}
+
+static MOUSE_HOOK_UP: AtomicBool = AtomicBool::new(false);
+
 /// 滚轮 `delta`（HIWORD(mouseData)，i16）→ 格数（±，0=无格）。
 /// 高 DPI / 精细滚轮可能单格 < 120，按符号归一到 ±1；普通滚动 |delta|=120·k → ±k。
 /// 结果钳制到 i8 域（避免异常 delta 造成溢出）。
@@ -156,6 +197,9 @@ const fn swallow_bit(hiword: u16) -> u8 {
 /// `enabled`=zoom.enabled 快照；
 /// `wheel_swallow`=machine.state!=Idle 快照；`send_ok`=调用侧 try_send 结果；
 /// `swallowed`=**已吞待配 up 的侧键位图**（[`SWALLOW_BIT_XBUTTON1`] / [`SWALLOW_BIT_XBUTTON2`]）。
+/// `suppressed`=文字输入焦点门（批 3，PRD §8.3）：true 时不劫持滚轮、不触发按住键，
+/// 但**已吞待配的 up 仍要补 `Release` 并吞掉**（否则浏览器拿到孤立 up＝A3 红线，
+/// 且机器卡在放大态）。
 ///
 /// 返回 `(应投递的事件, 是否吞键, 新的位图)`。规则：
 /// - X2 down：仅 enabled 发 `Press`；吞 = enabled && send_ok（记账失败必放行——
@@ -180,8 +224,17 @@ pub fn swallow_decision(
     wheel_swallow: bool,
     send_ok: bool,
     swallowed: u8,
+    suppressed: bool,
 ) -> (Option<InputEvent>, bool, u8) {
     let bit = swallow_bit(hiword);
+    if suppressed {
+        return match msg {
+            WM_XBUTTONUP if swallowed & bit != 0 => {
+                (Some(InputEvent::Release), true, swallowed & !bit)
+            }
+            _ => (None, false, swallowed),
+        };
+    }
     match msg {
         WM_XBUTTONDOWN => match xbutton_event(msg, hiword, want) {
             Some(InputEvent::Press) if enabled => {
@@ -339,9 +392,12 @@ struct MsLLHookStruct {
     dw_extra_info: usize,
 }
 
+// `pub(crate)`：`keyhook.rs` 的泵线程复用同一个 MSG 布局与本模块的
+// GetMessageW/TranslateMessage/DispatchMessageW 声明（同一 crate 里重复声明同名
+// user32 符号且类型不同，链接器会按其中一份的签名生成调用）。
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct Msg {
+pub(crate) struct Msg {
     hwnd: *mut c_void,
     message: u32,
     w_param: usize,
@@ -352,25 +408,25 @@ struct Msg {
 
 #[link(name = "user32")]
 extern "system" {
-    fn SetWindowsHookExW(
+    pub(crate) fn SetWindowsHookExW(
         id_hook: i32,
         lpfn: extern "system" fn(i32, usize, isize) -> isize,
         h_mod: *mut c_void,
         thread_id: u32,
     ) -> *mut c_void;
-    fn CallNextHookEx(hhk: *mut c_void, n_code: i32, w_param: usize, l_param: isize) -> isize;
-    fn UnhookWindowsHookEx(hhk: *mut c_void) -> i32;
-    fn GetMessageW(lp_msg: *mut Msg, hwnd: *mut c_void, min: u32, max: u32) -> i32;
-    fn TranslateMessage(lp_msg: *const Msg) -> i32;
-    fn DispatchMessageW(lp_msg: *const Msg) -> isize;
-    fn PostThreadMessageW(id_thread: u32, msg: u32, w_param: usize, l_param: isize) -> i32;
+    pub(crate) fn CallNextHookEx(hhk: *mut c_void, n_code: i32, w_param: usize, l_param: isize) -> isize;
+    pub(crate) fn UnhookWindowsHookEx(hhk: *mut c_void) -> i32;
+    pub(crate) fn GetMessageW(lp_msg: *mut Msg, hwnd: *mut c_void, min: u32, max: u32) -> i32;
+    pub(crate) fn TranslateMessage(lp_msg: *const Msg) -> i32;
+    pub(crate) fn DispatchMessageW(lp_msg: *const Msg) -> isize;
+    pub(crate) fn PostThreadMessageW(id_thread: u32, msg: u32, w_param: usize, l_param: isize) -> i32;
     fn GetCursorPos(lp_point: *mut Point) -> i32;
 }
 
 #[link(name = "kernel32")]
 extern "system" {
-    fn GetCurrentThreadId() -> u32;
-    fn GetModuleHandleW(lp_module_name: *const u16) -> *mut c_void;
+    pub(crate) fn GetCurrentThreadId() -> u32;
+    pub(crate) fn GetModuleHandleW(lp_module_name: *const u16) -> *mut c_void;
     fn GetLastError() -> u32;
 }
 
@@ -422,16 +478,29 @@ extern "system" fn hook_proc(n_code: i32, w_param: usize, l_param: isize) -> isi
             }
             let enabled = ctx.enabled_flag.load(Ordering::Relaxed);
             let ws = ctx.wheel_swallow.load(Ordering::Relaxed);
+            // 抑制门每帧读一次（批 3；OCR 批 3 #8 把总开关也并进来）：与 want 同理，
+            // 两次决策之间被改状态会让结论分叉。总开关 off 时鼠标钩子必须与键盘钩子
+            // 一样立刻停吞（`server.rs` 的 `master.set` 注释就是这么承诺的），否则
+            // `zoom.enabled.set(true)` 仍在场时侧键会被继续吞掉。
+            let suppressed = text_focus() || !master_on();
             // 事件候选与 send_ok 无关（表内 ev 只由 msg/enabled/ws 决定），先取候选再记账；
             // 第二次调用仅让 swallow/bit 消化 send_ok。
             let (cand, _, _) =
-                swallow_decision(msg, hiword, want, enabled, ws, false, ctx.swallowed);
+                swallow_decision(msg, hiword, want, enabled, ws, false, ctx.swallowed, suppressed);
             let send_ok = match cand {
                 Some(ev) => ctx.tx.try_send(ev).is_ok(),
                 None => false,
             };
-            let (_, swallow, bit) =
-                swallow_decision(msg, hiword, want, enabled, ws, send_ok, ctx.swallowed);
+            let (_, swallow, bit) = swallow_decision(
+                msg,
+                hiword,
+                want,
+                enabled,
+                ws,
+                send_ok,
+                ctx.swallowed,
+                suppressed,
+            );
             ctx.swallowed = bit;
             swallow
         })
@@ -604,6 +673,7 @@ pub fn install(sink: HookSink) -> Result<InstalledHook, HookError> {
             seed_cursor.set(pt.x, pt.y);
         }
         pump_state.status.store(ST_OK, Ordering::SeqCst);
+        MOUSE_HOOK_UP.store(true, Ordering::SeqCst);
 
         // H1 超时窗口：调用侧可能已放弃（`cancelled`）并已投递 WM_QUIT。此时不得进泵，
         // 直接走下方退出路径自摘——进程里不留悬挂的全局 LL 钩子。
@@ -642,6 +712,9 @@ pub fn install(sink: HookSink) -> Result<InstalledHook, HookError> {
             unsafe {
                 UnhookWindowsHookEx(hh_val as *mut c_void);
             }
+            // 只在本线程真的摘掉钩子时清零：所有权不匹配（晚醒泵）时 hh_val==0，
+            // 槽里是后来者的钩子，能力位必须仍报 true。
+            MOUSE_HOOK_UP.store(false, Ordering::SeqCst);
         }
         let _ = done_tx.send(());
     });

@@ -468,6 +468,7 @@ fn json_frame_throughput() {
         render_sync_seq: 42,
         render_sync_count: 1024,
         config_version: 7,
+        input_hooks: true,
     });
     // config.update：永远全量快照（ADR-0007-6），塞一个 1024 元素数组 ≈ 8KiB JSON
     let cfg = SidecarInbound::ConfigUpdate(ConfigUpdate {

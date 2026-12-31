@@ -35,6 +35,7 @@ export const MESSAGES = {
     "status.degraded.capture": "屏幕捕获不可用",
     "status.degraded.tracking": "锚点跟踪不可用",
     "status.degraded.overlay": "标注层不可用",
+    "status.degraded.inputHooks": "输入钩子未在场，快捷键改由应用内兜底（可能被其他程序占用）",
     "settings.section.zoom": "整屏放大",
     "settings.section.magnifier": "局部放大镜",
     "settings.section.fx": "光标特效",
@@ -112,6 +113,7 @@ export const MESSAGES = {
     "status.degraded.capture": "Screen capture unavailable",
     "status.degraded.tracking": "Anchor tracking unavailable",
     "status.degraded.overlay": "Annotation layer unavailable",
+    "status.degraded.inputHooks": "Input hooks inactive; shortcuts fall back to in-app hotkeys (may be taken by other apps)",
     "settings.section.zoom": "Screen zoom",
     "settings.section.magnifier": "Magnifier",
     "settings.section.fx": "Cursor effects",
@@ -184,7 +186,8 @@ const DEGRADE_KEYS: Record<CapabilityId, MessageKey> = {
   magnifier: "status.degraded.magnifier",
   capture: "status.degraded.capture",
   tracking: "status.degraded.tracking",
-  overlay: "status.degraded.overlay"
+  overlay: "status.degraded.overlay",
+  inputHooks: "status.degraded.inputHooks"
 };
 
 export function degradeLabel(locale: Locale, feature: string): string {

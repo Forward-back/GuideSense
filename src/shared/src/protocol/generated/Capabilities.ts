@@ -21,4 +21,9 @@ capture: boolean,
 /**
  * 模板跟踪可用（M2 起为真；M1 为 false）。
  */
-tracking: boolean, };
+tracking: boolean, 
+/**
+ * 输入钩子已装且可用（`WH_MOUSE_LL` + `WH_KEYBOARD_LL`，批 3：随总开关装/摘）。
+ * 为 false 时控制平面必须继续用 `globalShortcut` 兜底快捷键，避免两边都不生效。
+ */
+inputHooks: boolean, };

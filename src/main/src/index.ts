@@ -14,7 +14,7 @@
 import { app, Menu } from "electron";
 import { existsSync } from "node:fs";
 import { SETTING_DEFAULTS } from "@guidesense/shared";
-import { registerHotkeys, unregisterHotkeys } from "./hotkeys.js";
+import { dispatchHotkeyAction, registerHotkeys, unregisterHotkeys } from "./hotkeys.js";
 import { IPC_CHANNELS, registerIpc } from "./ipc.js";
 import { SettingsStore, loadSettingsFrom } from "./settings.js";
 import { SidecarSupervisor } from "./sidecar/supervisor.js";
@@ -83,6 +83,10 @@ function bootstrap(): void {
 		appState.toolbarUserVisible,
 	);
 
+	// 批 3：快捷键执行表。两条触发链路（Rust 钩子 → inputShortcut 帧 / globalShortcut）共用同一套，
+	// 且在 sidecar 构造之前就绪——订阅要挂在 start() 之前，否则启动竞态会丢掉最早的按键。
+	const hotkeyHandlers = buildHotkeyHandlers();
+
 	if (env.sidecarExe && existsSync(env.sidecarExe)) {
 		appState.sidecar = new SidecarSupervisor({
 			exePath: env.sidecarExe,
@@ -102,12 +106,18 @@ function bootstrap(): void {
 			if (snap.status === "online") onSettingsChanged(appState.store?.get() ?? SETTING_DEFAULTS);
 		});
 		appState.sidecar.on("degrade", () => emitState());
+		// 批 3：sidecar 键盘钩子的快捷键动作走同一套处理器（Rust 是触发源，本进程只执行）。
+		// 与 globalShortcut 不双触发：钩子在场时组合键在低级钩子里被吞，RegisterHotKey 收不到。
+		appState.sidecar.on("inputShortcut", (action, pressed) => {
+			dispatchHotkeyAction(hotkeyHandlers, action, pressed);
+		});
 		appState.sidecar.start();
 	} else {
 		console.warn(`[main] sidecar exe 不存在，跳过 spawn: ${env.sidecarExe || "(未设 GS_SIDECAR_EXE)"}`);
 	}
 
-	registerHotkeys(buildHotkeyHandlers());
+	registerHotkeys(hotkeyHandlers);
+	// exe 缺失时 sidecar 为 null（上面已 warn），globalShortcut 这条链路照旧要注册。
 	tray = createTray({
 		tr: t,
 		toggleMaster: () => updateSettings({ enabled: !(appState.store?.get().enabled ?? false) }),

@@ -2,6 +2,8 @@
 
 pub mod driver;
 pub mod input;
+pub mod keydecision;
+pub mod keyhook;
 pub mod server;
 pub mod snapshot;
 pub mod stage;
