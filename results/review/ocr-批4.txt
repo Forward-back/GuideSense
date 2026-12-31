@@ -1,0 +1,152 @@
+Review complete: 9 finding(s) across 13 selected item(s).
+
+─── native/crates/gs-sidecar/src/driver.rs:177-178 ───
+[test · low] The two new hot-path branches added here — pulling `zoom_params_if_changed` into
+`machine.set_params` and consuming `take_release()` into `MachineEvent::Release` — have no test
+coverage: `driver_tests.rs` only contains the pre-existing cases (demo/idle/backpressure/real-input
+sequences). Since this is the only place the config snapshot reaches the state machine and the only
+place the HOLD-stuck fallback actually fires, a driver-level test (e.g. `stage.set_zoom_params(1,
+...)` → assert emitted `zoom.state.target_zoom` uses the new default, and `stage.request_release()`
+while in Hold → assert transition to `ZoomOut`/`Idle`) would pin the handoff and would have surfaced
+the ordering issue above.
+
+
+
+─── native/crates/gs-sidecar/src/snapshot.rs:15-15 ───
+[test · low] `tests/settings-schema-drift.test.ts` 在仓库里不存在（已全仓搜索，仅本文件与 gs-win/src/state.rs 引用它），所以这
+5 个键名、4 组 `RANGE_*`、4 个默认值目前**没有任何自动化门**与 `src/shared/src/settings.ts`（`SETTING_DEFAULTS` /
+`SETTING_RANGES` / `SETTING_ENUMS`）比对；注释给的「漂移由测拦住」是空头支票，任一侧改值（例如把 `zoom.wheelStep` 下界从 0.01
+调走）会静默产生两套口径。建议二选一：补上该漂移测试（读 `settings.ts` 与这里的常量表逐项比对），或把注释改成「暂无双侧比对，改动需人工同步」。
+
+
+
+─── native/crates/gs-sidecar/src/stage.rs:311-313 ───
+[bug · low] `version == 0` doubles as the "never received a snapshot" sentinel
+(`StageConfig::default()`), which collides with a legitimate protocol value: `ConfigUpdate.version`
+is an unconstrained `u64` (protocol only says auto-incrementing), so a snapshot carrying `version:
+0` hits `0 <= 0` here and is silently dropped — and because the driver's `cfg_seen` also starts at
+0, `zoom_params_if_changed(0)` will never report it either. The result is that both the zoom params
+and the trigger key of that snapshot are lost for the lifetime of the process. Current Main starts
+at version 1, so this is not hit today, but it is a fragile encoding of "not yet applied" in a
+function that is explicitly the validation boundary for untrusted snapshots. Using `Option<u64>` (or
+a separate `applied: bool`) removes the ambiguity.
+
+
+
+─── native/crates/gs-sidecar/src/driver.rs:195-197 ───
+[bug · medium] The forced-Release is consumed **before** the input queue is drained in the same
+tick, which re-opens the exact HOLD-stuck window this fallback is meant to close.
+
+Scenario: the user presses the old trigger button (hook enqueues `InputEvent::Press`), then
+`config.update` switches the trigger key and `server` calls `request_release()`. If the driver's
+tick sees the flag first, `Release` is fed while the machine is still `Idle` (no-op, and the
+one-shot flag is cleared via `swap(false)`); then `src.poll_front(...)` drains the queued `Press`,
+moving the machine to `ZoomIn`/`Hold`. The old button's `WM_XBUTTONUP` is now ignored by the hook
+(it only recognizes the new key), so nothing ever releases that press — the machine stays zoomed-in
+with `wheel_swallow` set, which is precisely the state this batch wanted to prevent.
+
+Suggest applying the pending release **after** the input pump section (right before `machine.tick`),
+so a `Press` already sitting in the channel in that tick is released in the same iteration.
+
+```rust
+// ... demo / input poll: Press/Release/Wheel/Cursor ...
+if stage.take_release() {
+    machine.handle(MachineEvent::Release);
+}
+prev_ms = t_ms;
+machine.tick(...);
+```
+
+(Requires moving the block, not duplicating it — the current early position must not stay.)
+
+
+
+─── native/crates/gs-win/src/state.rs:153-157 ───
+[bug · medium] `session_target` is set to the raw `p.idle_target` without clamping into `[wheel_min,
+wheel_max]`, while the very next lines clamp the in-progress `target_zoom` into that range — the two
+branches contradict each other.
+
+This is reachable from a legitimate control-plane snapshot: `SETTING_RANGES` clamps
+`zoom.defaultScale` (1.25–2.5) and `zoom.minScale`/`zoom.maxScale` (1.05–2.5 / 1.05–4)
+**independently** (see `src/shared/src/settings.ts`), and `snapshot::parse_zoom` only reconciles
+`min > max`. So `defaultScale=2.0, maxScale=1.5` arrives as a valid `ZoomParams` (`is_valid()`
+doesn't relate `idle_target` to the wheel range). Consequences: `Press` drives `target_zoom` to 2.0,
+i.e. above `wheel_max`, and the first wheel notch then jumps straight down to ≤1.5+step because the
+wheel handler clamps.
+
+Suggest clamping the remembered target too (keeps the `wheel_min ≤ target ≤ wheel_max` invariant
+while in `ZoomIn`/`Hold`), or rejecting such params in `is_valid()`:
+
+```rust
+if !self.session_overridden {
+    self.session_target = p.idle_target.clamp(p.wheel_min, p.wheel_max);
+} else {
+    self.session_target = self.session_target.clamp(p.wheel_min, p.wheel_max);
+}
+```
+
+          if !self.session_overridden {
+-             self.session_target = p.idle_target;
++             self.session_target = p.idle_target.clamp(p.wheel_min, p.wheel_max);
+          } else {
+              self.session_target = self.session_target.clamp(p.wheel_min, p.wheel_max);
+          }
+
+
+─── native/crates/gs-sidecar/src/input.rs:161-161 ───
+[bug · medium] `swallow_decision` 现在每次调用都读进程级原子 `hold_button_id()`，而 `hook_proc`
+对同一帧消息会调用它两次（input.rs:395/401，先在 `send_ok=false` 下取候选、try_send 后再取吞放结论）。两次读之间若 `set_hold_button`
+改了键，两次结论会分叉：例如 hiword=XBUTTON2 的 down 先在 `want=XBUTTON2` 下判出 Press 并 try_send 成功，随后 `want` 变成
+XBUTTON1 → 第二次调用返回 `(None, false, _)`，结果**事件已投给 driver（开始放大）但键未吞、配对位也没置**，浏览器同时收到完整 X2
+down/up（触发前进，正是 H2 注释里的 A3 红线）。这也让本应是纯函数的决策表依赖全局状态（input_tests.rs 不得不加进程级锁串行化）。建议像 `xbutton_event`
+一样把 `want: u16` 作为参数传入，在 `hook_proc` 的回调里只读一次再传给两次 `swallow_decision`。
+
+
+
+─── native/crates/gs-sidecar/src/server.rs:429-429 ───
+[bug · medium] 改触发键只解了 machine 侧的一半，钩子侧的配对状态没有跟着走：
+1) 旧键的 `up` 现在不再匹配 `want`，`swallow_decision` 对它返回 `(None, false, _)` → 被吞过 down 的那次按压，其 up
+会放行到浏览器，形成孤立 up（正是本文件 H2 注释点明的「浏览器收到孤立 up 照样前进」A3 红线；`request_release` 只让 driver 喂
+Release，挡不住这条浏览器路径）。
+2) `HookCtx.x2_swallowed` 全仓只有 `hook_proc` 读写、没有任何清零点（已搜索确认），改键后它会带着旧键的置位继续存在，于是后面某次**新键**的 up（其
+down 可能根本没被吞）会被按旧位吞掉并发出一条无配对的 `Release`。
+建议在 `set_hold_button` 真正改键时同步复位钩子槽里的 `x2_swallowed`，并把「上一次被吞的按钮号」一并记住、继续吞它的 until up（或至少在改键后保持对旧键 up
+的吞），避免把吞放配对不变式交给运气。
+
+
+
+─── native/crates/gs-sidecar/src/snapshot.rs:66-66 ───
+[bug · medium] 这个收敛在 `wheel_max` ≤ 出厂下界（1.25）时会把区间压成**零宽度**，且 `ZoomParams::is_valid()` 只要求
+`wheel_min <= wheel_max`，因此不会被下面的整组回落兜住。例如 `minScale=2.5 / maxScale=1.05`（或 `minScale=1.5 /
+maxScale=1.5`——后者连 `>` 都进不去）会得到 `1.05..1.05`，`ZoomMachine::Wheel` 的 `clamp(wheel_min, wheel_max)`
+从此把每格滚轮都钉死在同一个值，滚轮缩放静默失效却没有任何告警。这条输入是可达的：TS 侧 `sanitizeSettings` 对 `zoom.minScale` / `zoom.maxScale`
+各自独立夹紧，不做交叉校验，用户在设置页填 1.5/1.5 就能原样下发。建议把判据收紧为 `wheel_min >= wheel_max`
+并按「区间不可用」整组回落出厂值（或按出厂边界向两侧撑开），保住注释里「区间可用」这条不变式。
+
+-     if params.wheel_min > params.wheel_max {
++     if params.wheel_min >= params.wheel_max {
++         eprintln!(
++             "[sidecar-config] {}({}) 不小于 {}({})，滚轮区间无宽度，整组回落出厂值",
++             KEY_MIN_SCALE, params.wheel_min, KEY_MAX_SCALE, params.wheel_max
++         );
++         params = DEFAULT_ZOOM_PARAMS;
++     }
+
+
+─── native/crates/gs-sidecar/src/server.rs:415-415 ───
+[bug · medium] 新加的版本闸门只拦住了“应用到热路径”，却没拦住下面的 Session 记账：`s.config = Some(msg.config); s.config_version
+= msg.version;`（本处理分支末尾）无条件执行。因此被拒绝的旧/重发快照仍会把 `Session.config_version` 覆写成那个**未应用**的版本，而
+`build_health` 把它原样塞进 `Health.config_version`——该字段在 `gs-protocol/src/messages.rs:434` 的契约是「已应用的
+config.update 版本」。后果：只要收到一份被忽略的快照（最典型的是 Main 进程重启后 sidecar 仍存活、outbox.version 从 1 重新起算的场景，此时所有快照都会被判
+`<= 已应用版本` 而忽略），health 就会一边报 `config_version=1` 一边继续跑 v7 的参数与触发键，控制面/集成测试按 `config_version`
+判「配置已生效」会得到假阳性。建议把 Session 记账收进接纳分支（或单独记 `applied_config_version` 供 health 使用），让健康报文的版本号与实际生效版本同源。
+
+-                     if !stage.set_zoom_params(msg.version, snap.params) {
++                     if stage.set_zoom_params(msg.version, snap.params) {
++                         // …（应用参数/触发键）…
++                         let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
++                         s.config = Some(msg.config.clone());
++                         s.config_version = msg.version;
++                     } else {
++                         // 被忽略的快照不影响已应用版本的观测面
+

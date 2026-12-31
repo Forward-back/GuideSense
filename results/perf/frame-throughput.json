@@ -5,15 +5,15 @@
     "cpus": 16,
     "os": "windows",
     "os_build": "Windows_NT",
-    "profile": "debug"
+    "profile": "release"
   },
   "name": "codec-frame-throughput",
   "pass": true,
   "samples": {
-    "avg_ms_per_frame": 11.414228333333336,
+    "avg_ms_per_frame": 10.466371666666669,
     "bytes_per_pixel": 4,
-    "encode_avg_us": 1335.05,
-    "enqueue_avg_ms": 4.558333333333334,
+    "encode_avg_us": 1290.4833333333333,
+    "enqueue_avg_ms": 4.191666666666666,
     "errors": 0,
     "frame_payload_bytes": 8294440,
     "frames_measured": 120,
@@ -22,11 +22,11 @@
     "io_packets_per_frame": 170.00833333333333,
     "io_packets_total": 20401,
     "max_io_packet_bytes": 65536,
-    "max_ms_per_frame": 13.8582,
-    "one_way_MBps": 667.3992932693035,
-    "p50_ms_per_frame": 11.460899999999999,
-    "p95_ms_per_frame": 12.993400000000001,
-    "profile": "debug",
+    "max_ms_per_frame": 13.423499999999999,
+    "one_way_MBps": 728.4151333478154,
+    "p50_ms_per_frame": 10.4787,
+    "p95_ms_per_frame": 11.9237,
+    "profile": "release",
     "record_bytes": 40,
     "spike_reference": {
       "io_packet_bytes": 65536,
@@ -34,7 +34,7 @@
       "source": "spikes/stage0/RESULTS.md 9.4 S-7"
     },
     "threshold_note": "20ms/帧 仅在 release 判定；debug 的 memcpy/边界检查会显著抬高",
-    "total_ms": 1422.272,
+    "total_ms": 1303.1351,
     "width": 1920
   },
   "thresholds": {
@@ -43,5 +43,5 @@
     "frames_min": 100,
     "max_io_packet_bytes": 65536
   },
-  "ts": "2026-12-31T17:31:32Z"
+  "ts": "2026-12-31T18:44:32Z"
 }

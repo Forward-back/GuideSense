@@ -44,11 +44,12 @@ pub enum InputEvent {
     CursorMove { x: i32, y: i32 },
 }
 
-/// WM_XBUTTONDOWN / WM_XBUTTONUP + HIWORD(xbutton) → 事件。非 X2（前进键）返回 None。
+/// WM_XBUTTONDOWN / WM_XBUTTONUP + HIWORD(xbutton) → 事件。按钮号不是 `want` 的返回 None。
 /// `msg` 为钩子 `wParam`（消息号）；`hiword` 为 `MSLLHOOKSTRUCT.mouseData` 高位
-/// （XBUTTON1=1 / XBUTTON2=2）。
-pub fn xbutton_event(msg: u32, hiword: u16) -> Option<InputEvent> {
-    if hiword != XBUTTON2 {
+/// （XBUTTON1=1 / XBUTTON2=2）；`want`= 当前生效的触发键（`zoom.holdButton`，
+/// 见 [`hold_button_id`]，默认 XBUTTON2＝出厂 [`HOLD_BUTTON_DEFAULT`]）。
+pub fn xbutton_event(msg: u32, hiword: u16, want: u16) -> Option<InputEvent> {
+    if hiword != want {
         return None;
     }
     match msg {
@@ -56,6 +57,43 @@ pub fn xbutton_event(msg: u32, hiword: u16) -> Option<InputEvent> {
         WM_XBUTTONUP => Some(InputEvent::Release),
         _ => None,
     }
+}
+
+/// 触发键的取值口径（与 TS 侧 `src/shared/src/settings.ts` 的
+/// `enums["zoom.holdButton"] = ["XBUTTON2","XBUTTON1"]` 对齐：值就是 Win32
+/// `MSLLHOOKSTRUCT.mouseData` 高 16 位的按钮号）。
+pub const HOLD_BUTTON_XBUTTON1: u16 = XBUTTON1;
+pub const HOLD_BUTTON_XBUTTON2: u16 = XBUTTON2;
+/// 出厂触发键＝鼠标前进键（PRD FR-05:「默认 XBUTTON2」，docs/01-产品需求文档.md）。
+pub const HOLD_BUTTON_DEFAULT: u16 = HOLD_BUTTON_XBUTTON2;
+
+/// 生效中的触发键按钮号（钩子每次回调读一次；`server.rs` 收到 `config.update`
+/// 快照时写）。用进程级原子而不是重装钩子：装/摘全局钩子要泵线程握手
+/// （见本文件头的生命周期说明），改一个键不值得。
+static HOLD_BUTTON: AtomicU32 = AtomicU32::new(HOLD_BUTTON_DEFAULT as u32);
+
+/// 当前触发键按钮号（钩子侧读取）。
+pub fn hold_button_id() -> u16 {
+    HOLD_BUTTON.load(Ordering::Relaxed) as u16
+}
+
+/// 进程级测试串行化锁：`HOLD_BUTTON` 与全局钩子槽都是进程级状态，任何改动它们的
+/// 用例（input 自己的、server 的 `config.update` 用例）都必须持有同一把锁，
+/// 否则并行用例互相踩。
+#[cfg(test)]
+pub(crate) fn global_state_test_lock() -> &'static std::sync::Mutex<()> {
+    static LK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    &LK
+}
+
+/// 设置触发键（`zoom.holdButton`）。只接受 XBUTTON1/XBUTTON2，其它值返回 false
+/// 且不改动现值。
+pub fn set_hold_button(id: u16) -> bool {
+    if id != HOLD_BUTTON_XBUTTON1 && id != HOLD_BUTTON_XBUTTON2 {
+        return false;
+    }
+    HOLD_BUTTON.store(id as u32, Ordering::Relaxed);
+    true
 }
 
 /// 滚轮 `delta`（HIWORD(mouseData)，i16）→ 格数（±，0=无格）。
@@ -91,6 +129,19 @@ const WHEEL_DELTA: i32 = 120;
 const WH_MOUSE_LL: i32 = 14;
 const HC_ACTION: i32 = 0;
 
+/// 「已吞待配 up」位图的槽位：每个侧键一位（决策表与 `HookCtx` 共用）。
+pub const SWALLOW_BIT_XBUTTON1: u8 = 1 << 0;
+pub const SWALLOW_BIT_XBUTTON2: u8 = 1 << 1;
+
+/// 侧键消息的按钮号 → 位图槽位。非 1/2（异常 mouseData）返回 0＝不占位。
+const fn swallow_bit(hiword: u16) -> u8 {
+    match hiword {
+        XBUTTON1 => SWALLOW_BIT_XBUTTON1,
+        XBUTTON2 => SWALLOW_BIT_XBUTTON2,
+        _ => 0,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 吞放决策表（纯函数，无真机可断言——审查 M4/H2）
 // ---------------------------------------------------------------------------
@@ -98,48 +149,64 @@ const HC_ACTION: i32 = 0;
 /// 钩子侧「发什么 / 吞不吞」决策表。
 ///
 /// 参数：`msg`=钩子 wParam 消息号；`hiword`=`MSLLHOOKSTRUCT.mouseData` 高 16 位
-/// （XBUTTON 消息=按钮号，WHEEL 消息=delta，按 i16 解释）；`enabled`=zoom.enabled 快照；
+/// （XBUTTON 消息=按钮号，WHEEL 消息=delta，按 i16 解释）；`want`=**本次消息用的触发键**
+/// （调用侧读一次 `hold_button_id()` 传进来：批 4 的触发键是进程级原子，
+/// 同一帧消息调两次决策表之间若被 `set_hold_button` 改了键，两次结论会分叉——
+/// 事件已投但键没吞，浏览器拿到完整 X2 down/up 就是 A3 红线）；
+/// `enabled`=zoom.enabled 快照；
 /// `wheel_swallow`=machine.state!=Idle 快照；`send_ok`=调用侧 try_send 结果；
-/// `x2_swallowed`=此前 X2 down 是否被本钩吞过。
+/// `swallowed`=**已吞待配 up 的侧键位图**（[`SWALLOW_BIT_XBUTTON1`] / [`SWALLOW_BIT_XBUTTON2`]）。
 ///
-/// 返回 `(应投递的事件, 是否吞键, 新的 x2_swallowed 位)`。规则：
+/// 返回 `(应投递的事件, 是否吞键, 新的位图)`。规则：
 /// - X2 down：仅 enabled 发 `Press`；吞 = enabled && send_ok（记账失败必放行——
-///   宁可不放大，也不吞浏览器导航）；置位 x2_swallowed。
+///   宁可不放大，也不吞浏览器导航）；按按钮号置位。
 /// - X2 up：**无条件发 `Release`**（enabled 中途翻转也必须释放，防卡放大态）；
-///   吞 = **只看 x2_swallowed 位，不看 enabled**（H2：down 吞了而 up 放行，浏览器
-///   收到孤立 up 照样前进）；位无条件清零。up 的放行/投递失败不回滚吞——保护
+///   吞 = **只看这个按钮号的位，不看 enabled**（H2：down 吞了而 up 放行，浏览器
+///   收到孤立 up 照样前进）；该位清零。up 的放行/投递失败不回滚吞——保护
 ///   “不触发前进”是 PRD A3 验收项，丢 Release 由 Enabled 边沿/下一次 down 兜底。
+/// - 位图按按钮号分槽（批 4，OCR 中危）：改触发键后旧键的 up 不再匹配 `want`，
+///   若只记一个 bool，旧键 up 会放行（孤立 up＝A3 红线），或反过来把新键的 up 当成
+///   旧键吞掉。位图让每个侧键各自配对：`want` 不匹配但自己的位还置着 ⇒ 照样吞 +
+///   补 `Release`；`want` 匹配而位没置（正常放行的按压）⇒ 发 `Release` 但不吞。
+///   因此 `set_hold_button` 改键时**不**清位图——清了就是把旧键那次已吞的按压
+///   的 up 放给浏览器。
 /// - WHEEL：仅 enabled && wheel_swallow && notch≠0 发 `WheelNotch`；吞 = send_ok。
 /// - 其他一切（X1/中键/左右键/移动/未知消息）：不吞不发——X1 留给 M3 标注。
 pub fn swallow_decision(
     msg: u32,
     hiword: u16,
+    want: u16,
     enabled: bool,
     wheel_swallow: bool,
     send_ok: bool,
-    x2_swallowed: bool,
-) -> (Option<InputEvent>, bool, bool) {
+    swallowed: u8,
+) -> (Option<InputEvent>, bool, u8) {
+    let bit = swallow_bit(hiword);
     match msg {
-        WM_XBUTTONDOWN => match xbutton_event(msg, hiword) {
-            Some(InputEvent::Press) if enabled => (Some(InputEvent::Press), send_ok, send_ok),
-            _ => (None, false, x2_swallowed),
+        WM_XBUTTONDOWN => match xbutton_event(msg, hiword, want) {
+            Some(InputEvent::Press) if enabled => {
+                let mask = if send_ok { swallowed | bit } else { swallowed };
+                (Some(InputEvent::Press), send_ok, mask)
+            }
+            _ => (None, false, swallowed),
         },
         WM_XBUTTONUP => {
-            if xbutton_event(msg, hiword).is_some() {
-                (Some(InputEvent::Release), x2_swallowed, false)
+            let pending = swallowed & bit;
+            if xbutton_event(msg, hiword, want).is_some() || pending != 0 {
+                (Some(InputEvent::Release), pending != 0, swallowed & !bit)
             } else {
-                (None, false, x2_swallowed)
+                (None, false, swallowed)
             }
         }
         WM_MOUSEWHEEL => {
             let notch = wheel_notch(hiword as i16);
             if enabled && wheel_swallow && notch != 0 {
-                (Some(InputEvent::WheelNotch(notch)), send_ok, x2_swallowed)
+                (Some(InputEvent::WheelNotch(notch)), send_ok, swallowed)
             } else {
-                (None, false, x2_swallowed)
+                (None, false, swallowed)
             }
         }
-        _ => (None, false, x2_swallowed),
+        _ => (None, false, swallowed),
     }
 }
 
@@ -322,7 +389,8 @@ struct HookCtx {
     /// 超时 detach 的僵尸泵晚醒后不会摘掉/清空后来者新装的钩子。
     owner_tid: u32,
     /// X2 down 是否被本钩吞过；up 的吞放只看这一位（不看 enabled），并即刻清零（H2 配对）。
-    x2_swallowed: bool,
+    /// 已吞待配 up 的侧键位图（见 `swallow_decision`）。
+    swallowed: u8,
 }
 
 static HOOK_CTX: Mutex<Option<HookCtx>> = Mutex::new(None);
@@ -342,6 +410,8 @@ extern "system" fn hook_proc(n_code: i32, w_param: usize, l_param: isize) -> isi
     let ms = unsafe { &*(l_param as *const MsLLHookStruct) };
     let hiword = ((ms.mouse_data >> 16) & 0xFFFF) as u16;
     let msg = w_param as u32;
+    // 触发键每帧只读一次（OCR 批4 中危：两次决策表调用之间被改键会让结论分叉）。
+    let want = hold_button_id();
 
     if let Some(swallow) = hook_slot(|slot| {
         slot.as_mut().map(|ctx| {
@@ -354,14 +424,15 @@ extern "system" fn hook_proc(n_code: i32, w_param: usize, l_param: isize) -> isi
             let ws = ctx.wheel_swallow.load(Ordering::Relaxed);
             // 事件候选与 send_ok 无关（表内 ev 只由 msg/enabled/ws 决定），先取候选再记账；
             // 第二次调用仅让 swallow/bit 消化 send_ok。
-            let (cand, _, _) = swallow_decision(msg, hiword, enabled, ws, false, ctx.x2_swallowed);
+            let (cand, _, _) =
+                swallow_decision(msg, hiword, want, enabled, ws, false, ctx.swallowed);
             let send_ok = match cand {
                 Some(ev) => ctx.tx.try_send(ev).is_ok(),
                 None => false,
             };
             let (_, swallow, bit) =
-                swallow_decision(msg, hiword, enabled, ws, send_ok, ctx.x2_swallowed);
-            ctx.x2_swallowed = bit;
+                swallow_decision(msg, hiword, want, enabled, ws, send_ok, ctx.swallowed);
+            ctx.swallowed = bit;
             swallow
         })
     }) {
@@ -522,7 +593,7 @@ pub fn install(sink: HookSink) -> Result<InstalledHook, HookError> {
                 wheel_swallow: sink.wheel_swallow,
                 hh: AtomicIsize::new(hh as isize),
                 owner_tid: tid,
-                x2_swallowed: false,
+                swallowed: 0,
             })
         });
         // L2：泵起来先种子一次当前真实光标，driver 第一 tick 就有合法坐标，
@@ -623,251 +694,5 @@ const _: u16 = XBUTTON1;
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn xbutton_only_forward() {
-        assert_eq!(
-            xbutton_event(WM_XBUTTONDOWN, XBUTTON2),
-            Some(InputEvent::Press)
-        );
-        assert_eq!(
-            xbutton_event(WM_XBUTTONUP, XBUTTON2),
-            Some(InputEvent::Release)
-        );
-        // 后退键 X1 一律忽略（不产事件，也不吞）
-        assert_eq!(xbutton_event(WM_XBUTTONDOWN, XBUTTON1), None);
-        assert_eq!(xbutton_event(WM_XBUTTONUP, XBUTTON1), None);
-        // 其他消息号即便 hiword=XBUTTON2 也不产事件
-        assert_eq!(xbutton_event(WM_MOUSEWHEEL, XBUTTON2), None);
-        assert_eq!(xbutton_event(WM_MOUSEMOVE, XBUTTON2), None);
-    }
-
-    #[test]
-    fn wheel_notch_step_and_sign() {
-        assert_eq!(wheel_notch(0), 0);
-        assert_eq!(wheel_notch(120), 1);
-        assert_eq!(wheel_notch(-120), -1);
-        assert_eq!(wheel_notch(240), 2);
-        assert_eq!(wheel_notch(-360), -3);
-        // 精细滚轮单格 < 120 归一到 ±1
-        assert_eq!(wheel_notch(60), 1);
-        assert_eq!(wheel_notch(-30), -1);
-        // 异常大 delta 钳到 i8 域，不溢出
-        assert_eq!(wheel_notch(32760), 127);
-        assert_eq!(wheel_notch(-32760), -127);
-    }
-
-    #[test]
-    fn cursor_snapshot_roundtrip() {
-        let c = InputCursor::new();
-        assert_eq!(c.get(), None, "未收到移动前不得报坐标");
-        c.set(1920, 1080);
-        assert_eq!(c.get(), Some((1920, 1080)));
-        // 负坐标（副显左）无损回读
-        c.set(-640, 120);
-        assert_eq!(c.get(), Some((-640, 120)));
-        c.set(0, 0);
-        assert_eq!(c.get(), Some((0, 0)), "present 后 (0,0) 也是合法值");
-    }
-
-    /// M4/H2：吞放决策表全组合钉。核心回归：X2 up 的吞**只看 x2_swallowed 位、不看
-    /// enabled**——「down 被吞 → 中途 enabled 翻 false → up 放行」正是浏览器收到孤立
-    /// up 触发前进的事故窗口（审查 H2 窗口 b）。
-    #[test]
-    fn swallow_decision_table() {
-        use InputEvent::*;
-        const UP_D: u16 = 120u16; // wheel delta = +120
-        const DN_D: u16 = (-120i16) as u16; // delta = -120
-
-        // —— X2 down ——
-        // 启用 + 记账成功：发 Press、吞、置位
-        assert_eq!(
-            swallow_decision(WM_XBUTTONDOWN, XBUTTON2, true, false, true, false),
-            (Some(Press), true, true)
-        );
-        // 启用 + 通道满（send_ok=false）：放行，绝不吞（红线：丢事件不得吞键）
-        assert_eq!(
-            swallow_decision(WM_XBUTTONDOWN, XBUTTON2, true, true, false, false),
-            (Some(Press), false, false)
-        );
-        // 未启用：不发不吞，位不动
-        assert_eq!(
-            swallow_decision(WM_XBUTTONDOWN, XBUTTON2, false, false, false, false),
-            (None, false, false)
-        );
-
-        // —— X2 up：吞只看位 ——
-        // 窗口 b：down 曾吞、enabled 已翻 false → up 仍必须吞 + 发 Release + 清位
-        assert_eq!(
-            swallow_decision(WM_XBUTTONUP, XBUTTON2, false, false, true, true),
-            (Some(Release), true, false)
-        );
-        // 正常配对：enabled 仍 true
-        assert_eq!(
-            swallow_decision(WM_XBUTTONUP, XBUTTON2, true, true, true, true),
-            (Some(Release), true, false)
-        );
-        // 窗口 a：down 没吞（未启用或通道满）→ up 放行（浏览器自成对，不误伤导航）
-        assert_eq!(
-            swallow_decision(WM_XBUTTONUP, XBUTTON2, true, true, true, false),
-            (Some(Release), false, false)
-        );
-        // 窗口 c 之外：up 即便 try_send 失败也照吞——PRD A3「不触发前进」优先，
-        // 丢掉的 Release 由 Enabled 边沿/下一次 down 兜底
-        assert_eq!(
-            swallow_decision(WM_XBUTTONUP, XBUTTON2, true, false, false, true),
-            (Some(Release), true, false)
-        );
-
-        // —— X1 / 其他按钮：永不吞、不影响配对位 ——
-        assert_eq!(
-            swallow_decision(WM_XBUTTONDOWN, XBUTTON1, true, true, true, true),
-            (None, false, true)
-        );
-        assert_eq!(
-            swallow_decision(WM_XBUTTONUP, XBUTTON1, true, true, true, true),
-            (None, false, true)
-        );
-        // 非 XBUTTON 消息号（中键按下 0x0207）即便 hiword=2 也不算侧键
-        assert_eq!(
-            swallow_decision(0x0207, XBUTTON2, true, true, true, true),
-            (None, false, true)
-        );
-        // 横向滚轮 WM_MOUSEHWHEEL(0x020E) 不在消费面：绝不吞（PRD 只劫持纵向滚轮）
-        assert_eq!(
-            swallow_decision(0x020E, UP_D, true, true, true, false),
-            (None, false, false)
-        );
-        // 移动/未知消息一律放行
-        assert_eq!(
-            swallow_decision(WM_MOUSEMOVE, 0, true, true, true, true),
-            (None, false, true)
-        );
-
-        // —— WHEEL ——
-        // 激活 + 记账成功：发 notch、吞
-        assert_eq!(
-            swallow_decision(WM_MOUSEWHEEL, UP_D, true, true, true, false),
-            (Some(WheelNotch(1)), true, false)
-        );
-        assert_eq!(
-            swallow_decision(WM_MOUSEWHEEL, DN_D, true, true, true, false),
-            (Some(WheelNotch(-1)), true, false)
-        );
-        // 记账失败 → 放行（不吞页面滚动）
-        assert_eq!(
-            swallow_decision(WM_MOUSEWHEEL, UP_D, true, true, false, false),
-            (Some(WheelNotch(1)), false, false)
-        );
-        // 机器 Idle（wheel_swallow=false）：滚轮照常滚页面，不发不吞
-        assert_eq!(
-            swallow_decision(WM_MOUSEWHEEL, UP_D, true, false, true, false),
-            (None, false, false)
-        );
-        // enabled=false：即便 wheel_swallow 残留也不劫持
-        assert_eq!(
-            swallow_decision(WM_MOUSEWHEEL, UP_D, false, true, true, false),
-            (None, false, false)
-        );
-        // delta=0（精细滚轮的微动帧）：无格 → 不发不吞
-        assert_eq!(
-            swallow_decision(WM_MOUSEWHEEL, 0, true, true, true, false),
-            (None, false, false)
-        );
-    }
-
-    /// H3：`poll_front` 有界 + FIFO——单 tick 封顶 POLL_BUDGET，余量留到下一包，
-    /// 顺序不错位，空通道不阻塞。
-    #[test]
-    fn poll_front_is_bounded_and_fifo() {
-        let (mut src, sink) = new_input_pump(CHANNEL_CAP);
-        let tx = sink.sender();
-        // POLL_BUDGET+3 格滚轮，最后压一条 Press（队尾=最新）
-        for i in 0..(POLL_BUDGET + 3) {
-            let n = if i % 2 == 0 { 1 } else { -1 };
-            tx.try_send(InputEvent::WheelNotch(n)).unwrap();
-        }
-        tx.try_send(InputEvent::Press).unwrap();
-
-        let first = src.poll_front(POLL_BUDGET);
-        assert_eq!(first.len(), POLL_BUDGET, "单包必须封顶");
-        assert_eq!(first[0], InputEvent::WheelNotch(1), "FIFO：首条是最早的");
-        assert!(
-            !first.contains(&InputEvent::Press),
-            "封顶时最新队尾应留到下一包"
-        );
-
-        let second = src.poll_front(POLL_BUDGET);
-        assert_eq!(
-            second,
-            vec![
-                InputEvent::WheelNotch(1),
-                InputEvent::WheelNotch(-1),
-                InputEvent::WheelNotch(1),
-                InputEvent::Press
-            ],
-            "剩余按原序出队"
-        );
-        let third = src.poll_front(POLL_BUDGET);
-        assert!(third.is_empty(), "空通道立即返回，不阻塞 tick");
-    }
-
-    /// H1：`InstalledHook` 被 drop（忘记 stop / panic 展开）时同样收敛：泵线程退出、
-    /// 摘钩、清槽——证据是随后再次 install 能拿到槽（Busy 守卫会拦住未清的槽）。
-    /// 无交互桌面（install 失败）时跳过并打印原因。两个真机测试共享进程级单槽，
-    /// 用本地锁串行化，避免并行互踩造成假失败。
-    #[test]
-    fn dropped_hook_converges_and_frees_slot() {
-        let _g = hook_test_lock()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let (_src, sink) = new_input_pump(CHANNEL_CAP);
-        let h = match install(sink) {
-            Ok(h) => h,
-            Err(e) => {
-                eprintln!("[input] 无交互桌面（{e}），跳过 drop 收敛断言");
-                return;
-            }
-        };
-        drop(h); // 不走 stop()
-        let (_src2, sink2) = new_input_pump(CHANNEL_CAP);
-        match install(sink2) {
-            Ok(h2) => h2.stop(), // stop 与 Drop 双路径再各走一遍（幂等性顺带覆盖）
-            Err(e) => panic!("drop 后槽位未释放（{e:?}）——InstalledHook::Drop 未收敛泵"),
-        }
-    }
-
-    /// M5/L5：槽位被活钩持有时，第二个 install 必须 Busy 失败而不是覆盖/互踩。
-    /// 第一个句柄仍在作用域内 → 泵必然存活。无交互桌面时跳过。
-    #[test]
-    fn second_install_busy_guard() {
-        let _g = hook_test_lock()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let (_src, sink) = new_input_pump(CHANNEL_CAP);
-        let _h = match install(sink) {
-            Ok(h) => h,
-            Err(e) => {
-                eprintln!("[input] 无交互桌面（{e}），跳过 Busy 守卫断言");
-                return;
-            }
-        };
-        let (_src2, sink2) = new_input_pump(CHANNEL_CAP);
-        match install(sink2) {
-            Err(HookError::Busy) => {}
-            Err(other) => panic!("第二个 install 应报 Busy，实得 {other:?}"),
-            Ok(dup) => {
-                dup.stop();
-                panic!("Busy 守卫失效：两个钩子同槽");
-            }
-        }
-    }
-
-    /// 真机钩子测试串行化锁（进程级；两个用例都会装全局钩子，不能并行）。
-    fn hook_test_lock() -> &'static std::sync::Mutex<()> {
-        static LK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        &LK
-    }
-}
+#[path = "input_tests.rs"]
+mod tests;

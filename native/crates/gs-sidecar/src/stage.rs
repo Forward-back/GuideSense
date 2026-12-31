@@ -88,6 +88,15 @@ fn foreground_ptr() -> *mut c_void {
     unsafe { GetForegroundWindow() }
 }
 
+/// 当前前台窗口句柄（0 = 没有前台窗口）。
+///
+/// 公开给集成测试做环境前置判断：无人值守 / 锁屏 / 后台会话里 `GetForegroundWindow`
+/// 恒为 0，舞台拿不到可被 WGC 捕获的宿主，真机用例的会话永远建不起来——
+/// 那是环境条件而非代码缺陷，测试据此干净跳过。
+pub fn foreground_hwnd() -> i64 {
+    foreground_ptr() as i64
+}
+
 fn post_quit(hwnd: i64) {
     if hwnd != 0 {
         // SAFETY: hwnd 来自本线程创建的 StageWindow（存活至 WM_QUIT 处理或窗口销毁）；
@@ -222,6 +231,28 @@ pub struct StageStatus {
 /// 滞留/苏醒的旧代线程不得再写任何共享状态（含 teardown 收尾段）。
 pub type StageLauncher = fn(&StageRuntime, u64);
 
+/// 生效中的缩放参数（批 4：`config.update` 快照 → `snapshot::parse_zoom` → 这里）。
+/// 放在 runtime 而不是直接改 machine：driver 独占 `ZoomMachine`，跨线程只能靠这里
+/// 交接（与 `note_machine` 的反向 16ms 通道同构）。
+#[derive(Debug, Clone, Copy)]
+struct StageConfig {
+    /// 已应用的快照 version（`None`＝从未收到 `config.update`，用出厂参数）。
+    /// 用 `Option` 而不是拿 `0` 当哨兵（OCR 批4 低危）：协议只说 `ConfigUpdate.version`
+    /// 自增，没排除 0，一份 `version: 0` 的快照会撞上 `0 <= 0` 被静默丢掉，
+    /// 而 driver 的 `seen` 也从 0 起步 ⇒ 整份快照（含触发键）永久丢失。
+    version: Option<u64>,
+    params: gs_win::state::ZoomParams,
+}
+
+impl Default for StageConfig {
+    fn default() -> Self {
+        Self {
+            version: None,
+            params: gs_win::state::DEFAULT_ZOOM_PARAMS,
+        }
+    }
+}
+
 /// 舞台线程与外部的共享端。所有锁中毒后继续（服务代码零 panic 外溢）。
 pub struct StageRuntime {
     quit: AtomicBool,
@@ -239,6 +270,11 @@ pub struct StageRuntime {
     frame_h: AtomicI64,
     frame_ox: AtomicI64,
     frame_oy: AtomicI64,
+    cfg: Mutex<StageConfig>,
+    /// 强制 Release 请求（批 4）：改触发键时，正按着旧键的那次按压再也等不到
+    /// 匹配按钮的 up（钩子只认当前触发键），machine 会卡在 HOLD。server 改键时置位，
+    /// driver 下个 tick 喂一次 `MachineEvent::Release` 解开放大。
+    release_req: AtomicBool,
 }
 
 impl StageRuntime {
@@ -255,7 +291,45 @@ impl StageRuntime {
             frame_h: AtomicI64::new(0),
             frame_ox: AtomicI64::new(0),
             frame_oy: AtomicI64::new(0),
+            cfg: Mutex::new(StageConfig::default()),
+            release_req: AtomicBool::new(false),
         }
+    }
+
+    /// 请求 driver 强制解开放大（改触发键时用）。
+    pub fn request_release(&self) {
+        self.release_req.store(true, Ordering::SeqCst);
+    }
+
+    /// 取走并清除强制 Release 请求（driver 每 tick 调）。
+    pub fn take_release(&self) -> bool {
+        self.release_req.swap(false, Ordering::SeqCst)
+    }
+
+    /// 记录快照里的缩放参数。返回是否**接纳**了这份快照：版本号必须比已记录的大
+    /// （Main 单调递增；`None`＝还没应用过任何快照，任何版本都接纳）。重连/重发同
+    /// version 或更旧版本一律不接纳——否则重发的「只带部分键」快照会把已生效的参数
+    /// 覆盖成出厂值。
+    pub fn set_zoom_params(&self, version: u64, params: gs_win::state::ZoomParams) -> bool {
+        let mut c = self.cfg.lock().unwrap_or_else(PoisonError::into_inner);
+        if c.version.is_some_and(|v| version <= v) {
+            return false;
+        }
+        c.version = Some(version);
+        c.params = params;
+        true
+    }
+
+    /// driver 侧拉取：`seen` 是它上次应用的 version（`None`＝还没应用过）。
+    /// 判定用**不等**而非 `>`：store 的版本若回退（进程重启、重放旧快照），
+    /// `>` 会让 driver 永远不再拉取；不等即重应用，与 `set_zoom_params` 的接纳规则配套。
+    /// 每 tick 一次锁竞争，代价与既有 `note_machine` 同量级。
+    pub fn zoom_params_if_changed(
+        &self,
+        seen: Option<u64>,
+    ) -> Option<(u64, gs_win::state::ZoomParams)> {
+        let c = self.cfg.lock().unwrap_or_else(PoisonError::into_inner);
+        c.version.filter(|v| Some(*v) != seen).map(|v| (v, c.params))
     }
 
     pub fn quit_requested(&self) -> bool {
@@ -482,6 +556,30 @@ impl StageControl {
 
     pub fn status_snapshot(&self) -> StageStatus {
         self.rt.status_snapshot()
+    }
+
+    /// 落一份 `config.update` 快照里的缩放参数（批 4；server.rs 收到快照时调）。
+    /// 返回 version 是否变化——同 version 的重连补发不重复打日志。
+    pub fn set_zoom_params(&self, version: u64, params: gs_win::state::ZoomParams) -> bool {
+        self.rt.set_zoom_params(version, params)
+    }
+
+    /// driver 每 tick 调用：拿到「自己还没应用过」的参数版本与值（批 4）。
+    pub fn zoom_params_if_changed(
+        &self,
+        seen: Option<u64>,
+    ) -> Option<(u64, gs_win::state::ZoomParams)> {
+        self.rt.zoom_params_if_changed(seen)
+    }
+
+    /// 改触发键后请求强制解开放大（server 调；driver 下 tick 消费）。
+    pub fn request_release(&self) {
+        self.rt.request_release();
+    }
+
+    /// driver 每 tick 取走强制 Release 请求。
+    pub fn take_release(&self) -> bool {
+        self.rt.take_release()
     }
 
     /// driver tick 每帧调用：把 ZoomMachine 现态推入共享请求。
@@ -822,184 +920,5 @@ fn source_lost(
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// P1 后布局桥全灭（transmute 清零，跨边界走 raw usize API）。钉 raw 入口的
-    /// 无效值契约：0 必须在触碰 COM 之前被拒（无需 GPU/COM 即可跑）。
-    #[test]
-    fn raw_hwnd_zero_is_rejected() {
-        assert!(matches!(
-            CaptureItem::create_for_raw_hwnd(0),
-            Err(gs_win::capture::CaptureError::Invalid(_))
-        ));
-        let p = CapturePipeline::probe_raw(0);
-        assert!(!p.supported, "probe_raw(0) 不得判可用");
-    }
-
-    /// 无 GPU/无会话副作用的 launcher 替身：轮询 quit、计数启动次数。
-    fn counting_quit_launcher(rt: &StageRuntime, _g: u64) {
-        LAUNCH_COUNT.fetch_add(1, Ordering::SeqCst);
-        while !rt.quit_requested() {
-            std::thread::sleep(Duration::from_millis(2));
-        }
-    }
-
-    fn hang_launcher(_rt: &StageRuntime, _g: u64) {
-        std::thread::sleep(Duration::from_secs(3600));
-    }
-
-    static LAUNCH_COUNT: AtomicU64 = AtomicU64::new(0);
-
-    /// set_enabled_is_idempotent 专属计数 launcher（独立静态计数，避免并行测试串扰）。
-    static IDEM_LAUNCHES: AtomicU64 = AtomicU64::new(0);
-    fn idem_launcher(rt: &StageRuntime, _g: u64) {
-        IDEM_LAUNCHES.fetch_add(1, Ordering::SeqCst);
-        while !rt.quit_requested() {
-            std::thread::sleep(Duration::from_millis(2));
-        }
-    }
-
-    fn wait_until(cond: impl Fn() -> bool, budget: Duration) {
-        let t = Instant::now();
-        while !cond() && t.elapsed() < budget {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    #[test]
-    fn set_enabled_is_idempotent() {
-        let before = IDEM_LAUNCHES.load(Ordering::SeqCst);
-        let ctl = StageControl::with_launcher(idem_launcher);
-        assert!(ctl.set_enabled(true), "首个 true 是边沿");
-        assert!(!ctl.set_enabled(true), "重复 true 不再建线程");
-        assert_eq!(ctl.generation(), 1);
-        wait_until(
-            || IDEM_LAUNCHES.load(Ordering::SeqCst) >= before + 1,
-            Duration::from_secs(2),
-        );
-        assert_eq!(IDEM_LAUNCHES.load(Ordering::SeqCst), before + 1);
-        assert!(ctl.is_enabled());
-
-        assert!(ctl.set_enabled(false), "首个 false 是边沿");
-        assert!(!ctl.set_enabled(false), "重复 false 无害");
-        assert_eq!(ctl.generation(), 1);
-        assert!(!ctl.is_enabled());
-
-        // 再 enable：新代线程。
-        assert!(ctl.set_enabled(true));
-        assert_eq!(ctl.generation(), 2);
-        wait_until(
-            || IDEM_LAUNCHES.load(Ordering::SeqCst) >= before + 2,
-            Duration::from_secs(2),
-        );
-        assert_eq!(IDEM_LAUNCHES.load(Ordering::SeqCst), before + 2);
-        ctl.shutdown();
-        assert_eq!(IDEM_LAUNCHES.load(Ordering::SeqCst), before + 2);
-    }
-
-    #[test]
-    fn teardown_join_timeout_does_not_hang() {
-        let ctl = StageControl::with_launcher(hang_launcher);
-        ctl.set_enabled(true);
-        let t0 = Instant::now();
-        ctl.set_enabled(false);
-        let elapsed = t0.elapsed();
-        // 必须走超时 detach 路径返回（≈JOIN_TIMEOUT），而不是永久 join；且不 panic。
-        assert!(
-            elapsed >= JOIN_TIMEOUT && elapsed < JOIN_TIMEOUT + Duration::from_millis(800),
-            "join 超时 detach 实测 {elapsed:?}"
-        );
-        // Drop 兜底不得再等（running 已 false）。
-        let t1 = Instant::now();
-        drop(ctl);
-        assert!(t1.elapsed() < Duration::from_millis(100));
-    }
-
-    #[test]
-    fn zoom_in_without_enable_is_a_noop() {
-        let ctl = StageControl::with_launcher(counting_quit_launcher);
-        // 未 enable：driver 推 ZOOM_IN 也不得产生建会话意图。
-        ctl.note_machine(ViewState::ZoomIn, 2.0, Vec2 { x: 1.0, y: 2.0 });
-        assert!(!ctl.session_desired());
-        assert_eq!(ctl.generation(), 0);
-        // enable 后 driver 下一 tick 重推 → 意图出现。
-        ctl.set_enabled(true);
-        ctl.note_machine(ViewState::ZoomIn, 2.0, Vec2 { x: 1.0, y: 2.0 });
-        assert!(ctl.session_desired());
-        let st = ctl.status_snapshot();
-        assert_eq!(st.first_frame_ms, None);
-        // → Idle：意图清除。
-        ctl.note_machine(ViewState::Idle, 1.0, Vec2 { x: 0.0, y: 0.0 });
-        assert!(!ctl.session_desired());
-        ctl.shutdown();
-    }
-
-    #[test]
-    fn zoom_in_at_stamped_only_on_edge() {
-        let ctl = StageControl::with_launcher(counting_quit_launcher);
-        ctl.set_enabled(true);
-        ctl.note_machine(ViewState::ZoomIn, 1.5, Vec2 { x: 0.0, y: 0.0 });
-        let first = ctl.rt.snapshot().zoom_in_at;
-        assert!(first.is_some());
-        std::thread::sleep(Duration::from_millis(5));
-        ctl.note_machine(ViewState::Hold, 2.0, Vec2 { x: 0.0, y: 0.0 });
-        assert_eq!(ctl.rt.snapshot().zoom_in_at, first, "非边沿不得刷新首按戳");
-        ctl.note_machine(ViewState::Idle, 1.0, Vec2 { x: 0.0, y: 0.0 });
-        assert_eq!(ctl.rt.snapshot().zoom_in_at, None);
-        ctl.shutdown();
-    }
-
-    #[test]
-    fn drop_control_joins_worker() {
-        let ctl = StageControl::with_launcher(counting_quit_launcher);
-        ctl.set_enabled(true);
-        let t0 = Instant::now();
-        drop(ctl); // Drop→set_enabled(false)→WM_QUIT→join
-        assert!(t0.elapsed() < JOIN_TIMEOUT, "正常线程应在 join 预算内退出");
-    }
-
-    /// 世代闸门：begin_generation 后旧代立即失效；wait_done 按代判定。
-    #[test]
-    fn generation_gate_semantics() {
-        let rt = StageRuntime::new();
-        let (g1, _tx1) = rt.begin_generation();
-        let (g2, _tx2) = rt.begin_generation();
-        assert_eq!((g1, g2), (1, 2));
-        assert!(!rt.is_current(g1));
-        assert!(rt.is_current(g2));
-        // g1 已被取代：收尾不再等它的信号（true=可安全 join）。
-        assert!(rt.wait_done(g1, Duration::from_millis(20)));
-        // g2 无人发信号：超时 false（调用侧走 detach 路径）。
-        assert!(!rt.wait_done(g2, Duration::from_millis(20)));
-    }
-
-    /// 纹理几何登记（§8.2 坐标换算的数据面）。
-    #[test]
-    fn frame_geom_roundtrip_and_clear() {
-        let rt = StageRuntime::new();
-        assert_eq!(rt.frame_geom(), None);
-        rt.set_frame_geom(1280, 720, (-640, 120));
-        assert_eq!(rt.frame_geom(), Some((1280, 720, -640, 120)));
-        rt.clear_frame_geom();
-        assert_eq!(rt.frame_geom(), None);
-    }
-
-    /// @369：enable 从未起线程的纯状态面，set_enabled(false) 必须清残留 status。
-    #[test]
-    fn idempotent_disable_resets_status() {
-        let ctl = StageControl::with_launcher(counting_quit_launcher);
-        // 手工污染 status 面（模拟上代残留），不经过 enable。
-        ctl.rt.edit_status(|s| {
-            s.ready = true;
-            s.source_lost = true;
-            s.reason = Some("上代残留".to_string());
-        });
-        assert!(!ctl.set_enabled(false), "running 已 false = 非边沿");
-        let st = ctl.status_snapshot();
-        assert!(
-            !st.ready && !st.source_lost && st.reason.is_none(),
-            "残留应被清: {st:?}"
-        );
-    }
-}
+#[path = "stage_tests.rs"]
+mod tests;

@@ -103,9 +103,59 @@ impl Drop for ChildGuard {
     }
 }
 
+/// 光标下命中自己（覆盖层）时返回命中描述，否则 None。
+///
+/// 覆盖层是 `WS_EX_LAYERED` 且不在透明点击穿透样式集内，`WindowFromPoint` 会命中它，
+/// 于是 WGC 拿不到可捕获宿主、会话永远建不起来——这是环境条件（光标停在哪），
+/// 不是代码缺陷。跑真机冒烟前先用 winprobe 判一次，命中就干净退出并把话说清楚。
+fn self_hit_under_cursor() -> Option<String> {
+    // 集成测试二进制可能被 cargo 挪到 build/…/out/ 下跑，不能靠 current_exe 反推 target；
+    // 用编译期的 crate 目录去找 workspace 的 target/debug/examples/。
+    let exe = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/debug/examples/winprobe.exe");
+    assert!(
+        exe.exists(),
+        "缺少探针 {}：先跑 cargo build --manifest-path native/Cargo.toml -p gs-win --example winprobe",
+        exe.display()
+    );
+    let out = Command::new(&exe)
+        .args(["--json", "--forever", "--interval", "200", "--limit", "1"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?
+        .wait_with_output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    if !text.contains(r#""self_hit":true"#) {
+        return None;
+    }
+    Some(
+        text
+            .lines()
+            .find(|l| l.contains(r#""point""#))
+            .unwrap_or("self_hit")
+            .trim()
+            .to_string(),
+    )
+}
+
 #[test]
 #[ignore = "需要交互桌面 + 前台窗口可被 WGC 捕获（WP3b 真机冒烟，见模块注释）"]
 fn stage_e2e_first_frame_budget() {
+    // 前置门 1：有没有可聚焦的前台窗口。无人值守 / 锁屏 / 后台会话里恒为 0，
+    // 舞台会「静默重试 500ms×N 到超时」，报出来的错像代码缺陷，其实是环境。
+    if gs_sidecar::stage::foreground_hwnd() == 0 {
+        eprintln!("[stage_e2e] 环境不满足，跳过：本会话没有前台窗口（GetForegroundWindow=0），WGC 无宿主可捕获");
+        return;
+    }
+    // 前置门 2：光标下别是自己的覆盖层（覆盖层不在透明点击穿透样式集内）。
+    if let Some(hit) = self_hit_under_cursor() {
+        eprintln!(
+            "[stage_e2e] 环境不满足，跳过：光标下命中自己的覆盖层 {hit}——把光标移到桌面空白/浏览器上重跑"
+        );
+        return;
+    }
     let name = test_pipe_name();
     let token: u64 = 0x5EED_BEEF_0000_0001;
     let exe = env!("CARGO_BIN_EXE_gs-sidecar");

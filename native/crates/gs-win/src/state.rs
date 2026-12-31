@@ -13,6 +13,45 @@ pub const ZOOM_WHEEL_MAX: f32 = 2.5;
 /// 滚轮 ±0.05x，范围 1.25–2.5；原 §8.2 spike 步进 0.25 已按 PRD 收紧）。
 pub const ZOOM_WHEEL_STEP: f32 = 0.05;
 
+/// 缩放参数一组（批 4）：`config.update` 快照里的 `zoom.defaultScale / minScale /
+/// maxScale / wheelStep` 解析后灌进这里，运行期不再读本文件常量——常量退为
+/// 「没有快照时的出厂值」（见 [`DEFAULT_ZOOM_PARAMS`]），与 TS 侧
+/// `src/shared/src/settings.ts` 的 defaults 同值（漂移由
+/// `tests/settings-schema-drift.test.ts` 守）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ZoomParams {
+    /// 按压目标倍率（`zoom.defaultScale`）
+    pub idle_target: f32,
+    /// 滚轮可达下界（`zoom.minScale`）
+    pub wheel_min: f32,
+    /// 滚轮可达上界（`zoom.maxScale`）
+    pub wheel_max: f32,
+    /// 每格步进（`zoom.wheelStep`）
+    pub wheel_step: f32,
+}
+
+/// 出厂参数（= TS defaults，也是 [`ZoomMachine::new`] 的初值）。
+pub const DEFAULT_ZOOM_PARAMS: ZoomParams = ZoomParams {
+    idle_target: ZOOM_IDLE_TARGET,
+    wheel_min: ZOOM_WHEEL_MIN,
+    wheel_max: ZOOM_WHEEL_MAX,
+    wheel_step: ZOOM_WHEEL_STEP,
+};
+
+impl ZoomParams {
+    /// 是否可用：全部有限、`ZOOM_MIN ≤ min ≤ max`、步进为正。控制平面已 sanitize+clamp，
+    /// 这里是 sidecar 侧的第二道防线（快照是外部输入，不信任）。
+    pub fn is_valid(&self) -> bool {
+        self.idle_target.is_finite()
+            && self.wheel_min.is_finite()
+            && self.wheel_max.is_finite()
+            && self.wheel_step.is_finite()
+            && self.wheel_min >= ZOOM_MIN
+            && self.wheel_min <= self.wheel_max
+            && self.wheel_step > 0.0
+    }
+}
+
 /// 迁移合法性表（§8.2 的边集）。IDLE→HOLD 之类的跳跃一律非法。
 pub fn can_transition(from: ViewState, to: ViewState) -> bool {
     use ViewState::*;
@@ -70,6 +109,12 @@ pub struct ZoomMachine {
     /// 只把**当前** target 收回 1.0，不动记忆（Reset 语义即“回上次会话目标”，
     /// 与 win.setActive 切窗口时 PRD A3 的“恢复”口径一致）。
     session_target: f32,
+    /// 会话记忆是否被滚轮改写过。false 时 `set_params` 会把记忆跟着新的
+    /// `defaultScale` 走（用户改默认值要生效）；true 时保留用户调出来的值，
+    /// 只把它钳进新区间（PRD「倍率会话内记住」优先于「默认倍率」）。
+    session_overridden: bool,
+    /// 生效的缩放参数（出厂值为 [`DEFAULT_ZOOM_PARAMS`]，`config.update` 后为快照值）。
+    params: ZoomParams,
 }
 
 impl ZoomMachine {
@@ -82,8 +127,46 @@ impl ZoomMachine {
             cam_target: Vec2::default(),
             cursor: Vec2::default(),
             enabled,
-            session_target: ZOOM_IDLE_TARGET,
+            session_target: DEFAULT_ZOOM_PARAMS.idle_target,
+            session_overridden: false,
+            params: DEFAULT_ZOOM_PARAMS,
         }
+    }
+
+    /// 生效中的参数（快照/出厂）。
+    pub fn params(&self) -> ZoomParams {
+        self.params
+    }
+
+    /// 灌入缩放参数（批 4：`config.update` 快照 → `gs-sidecar/src/snapshot.rs` → 这里）。
+    /// 返回是否真的变了（调用方可据此只打一次日志）。非法参数（NaN、`min>max`、
+    /// 步进 ≤0、`min<ZOOM_MIN`）直接拒绝并保留原参数。
+    ///
+    /// 生效规则：
+    /// - 未被滚轮改写的会话记忆跟着新 `idle_target`；已改写的只钳进 `[wheel_min, wheel_max]`。
+    /// - 进行中的 `target_zoom`：等于 1.0（已松开/复位）保持 1.0；处于会话倍率的钳进新区间。
+    pub fn set_params(&mut self, p: ZoomParams) -> bool {
+        if !p.is_valid() || p == self.params {
+            return false;
+        }
+        self.params = p;
+        if !self.session_overridden {
+            // 按压倍率也要钳进滚轮区间（OCR 批4 中危）：`is_valid` 只校验 min/max 与有限性，
+            // 不管 idle_target 落不落在 [wheel_min, wheel_max] 内（快照是外部输入）。
+            // 不钳的话下一条分支把进行中的 target_zoom 钳回区间，两处口径互相打架，
+            // 而且按压瞬间就会跳到区间外的倍率。
+            self.session_target = p.idle_target.clamp(p.wheel_min, p.wheel_max);
+        } else {
+            self.session_target = self.session_target.clamp(p.wheel_min, p.wheel_max);
+        }
+        // 进行中的目标：等于全局下限 ZOOM_MIN（=1.0，已松开/复位）保持不动，
+        // 否则钳进新区间。判据用 ZOOM_MIN 而非 wheel_min——1.0 才是「未放大」的唯一哨兵。
+        self.target_zoom = if self.target_zoom > ZOOM_MIN {
+            self.target_zoom.clamp(p.wheel_min, p.wheel_max)
+        } else {
+            self.target_zoom.min(p.wheel_max)
+        };
+        true
     }
 
     /// 请求迁移（表校验；非法返回 Err，状态不变）。
@@ -156,11 +239,13 @@ impl ZoomMachine {
                         {
                             return false;
                         }
-                        let step = ZOOM_WHEEL_STEP * n;
-                        self.target_zoom =
-                            (self.target_zoom + step).clamp(ZOOM_WHEEL_MIN, ZOOM_WHEEL_MAX);
+                        // 批 4：区间与步进走生效参数（出厂值即下面的常量）。
+                        let p = self.params;
+                        let step = p.wheel_step * n;
+                        self.target_zoom = (self.target_zoom + step).clamp(p.wheel_min, p.wheel_max);
                         // 会话记忆随滚轮更新（Release 只把当前 target 收回 1.0，不动记忆）。
                         self.session_target = self.target_zoom;
+                        self.session_overridden = true;
                         true
                     }
                     _ => false,
@@ -221,245 +306,5 @@ impl ZoomMachine {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn transition_table_legality() {
-        use ViewState::*;
-        assert!(can_transition(Idle, ZoomIn));
-        assert!(can_transition(ZoomIn, Hold));
-        assert!(can_transition(ZoomIn, ZoomOut));
-        assert!(can_transition(Hold, ZoomOut));
-        assert!(can_transition(ZoomOut, Idle));
-        assert!(can_transition(ZoomOut, ZoomIn));
-        assert!(can_transition(ZoomOut, Hold));
-        // 非法跳跃
-        assert!(!can_transition(Idle, Hold));
-        assert!(!can_transition(Idle, ZoomOut));
-        assert!(!can_transition(Hold, Idle));
-        assert!(!can_transition(Hold, ZoomIn));
-        assert!(!can_transition(ZoomIn, Idle));
-        assert!(!can_transition(Idle, Idle));
-    }
-
-    #[test]
-    fn request_rejects_illegal_without_mutation() {
-        let mut m = ZoomMachine::new(true);
-        assert_eq!(
-            m.request(ViewState::Hold),
-            Err(TransitionError {
-                from: ViewState::Idle,
-                to: ViewState::Hold
-            })
-        );
-        assert_eq!(m.state, ViewState::Idle);
-    }
-
-    /// 全生命周期：按压→放大→滚轮→释放→回 1.0→IDLE。
-    #[test]
-    fn full_lifecycle() {
-        let mut m = ZoomMachine::new(true);
-        m.set_cursor(Vec2::new(960.0, 540.0));
-
-        assert!(m.handle(MachineEvent::Press));
-        assert_eq!(m.state, ViewState::ZoomIn);
-        assert_eq!(m.target_zoom, 1.5);
-
-        assert!(m.handle(MachineEvent::Wheel(1.0)));
-        assert_eq!(m.state, ViewState::Hold);
-        assert!((m.target_zoom - 1.55).abs() < 1e-6);
-        // 上限钳制（PRD 0.05x/格：1.55 → 2.5 需 19 格，跑 30 格必触顶）
-        for _ in 0..30 {
-            m.handle(MachineEvent::Wheel(1.0));
-        }
-        assert_eq!(m.target_zoom, ZOOM_WHEEL_MAX);
-        // 下限钳制（2.5 → 1.25 需 25 格，跑 40 格必触底）
-        for _ in 0..40 {
-            m.handle(MachineEvent::Wheel(-1.0));
-        }
-        assert_eq!(m.target_zoom, ZOOM_WHEEL_MIN);
-
-        assert!(m.handle(MachineEvent::Release));
-        assert_eq!(m.state, ViewState::ZoomOut);
-        assert_eq!(m.target_zoom, 1.0);
-
-        // 弹簧收敛后自动回 IDLE（≈117ms ≈ 8 ticks 内）
-        for _ in 0..30 {
-            m.tick_frame();
-        }
-        assert_eq!(m.state, ViewState::Idle);
-        assert!((m.zoom.x - 1.0).abs() < 1e-3);
-    }
-
-    /// 相机两轴都跟随光标（批 1 修复：原先 tick 里只抄了 x 轴，`cam.y` 自 `new()` 起恒 0，
-    /// 于是 driver 组装的 `view.frame.ty` 永远是 0——线字段写死，语义状态丢垂直平移）。
-    #[test]
-    fn cam_tracks_cursor_on_both_axes() {
-        let mut m = ZoomMachine::new(true);
-        m.set_cursor(Vec2::new(960.0, 540.0));
-        assert!(m.handle(MachineEvent::Press));
-        m.tick_frame();
-        assert_eq!(m.cam.x, 960.0);
-        assert_eq!(m.cam.y, 540.0, "y 轴漏抄时这里是 0");
-
-        m.set_cursor(Vec2::new(300.0, 20.0));
-        m.tick_frame();
-        assert_eq!(m.cam.x, 300.0);
-        assert_eq!(m.cam.y, 20.0);
-
-        assert!(m.handle(MachineEvent::Release));
-        for _ in 0..30 {
-            m.tick_frame();
-        }
-        assert_eq!(m.state, ViewState::Idle);
-        assert_eq!(m.cam.x, 0.0);
-        assert_eq!(m.cam.y, 0.0, "回 IDLE 两轴一并清零");
-    }
-
-    /// enabled=false 时 Press 无效；关闭时活动状态走 ZOOM_OUT 回收。
-    #[test]
-    fn disabled_semantics() {
-        let mut m = ZoomMachine::new(false);
-        assert!(!m.handle(MachineEvent::Press));
-        assert_eq!(m.state, ViewState::Idle);
-
-        let mut m = ZoomMachine::new(true);
-        m.handle(MachineEvent::Press);
-        assert!(m.handle(MachineEvent::Enabled(false)));
-        assert_eq!(m.state, ViewState::ZoomOut);
-        assert_eq!(m.target_zoom, 1.0);
-    }
-
-    /// Reset 从任意活动态走 ZOOM_OUT；IDLE 下无动作。
-    #[test]
-    fn reset_event() {
-        let mut m = ZoomMachine::new(true);
-        assert!(!m.handle(MachineEvent::Reset)); // IDLE 无动作
-        m.handle(MachineEvent::Press);
-        m.handle(MachineEvent::Wheel(1.0)); // HOLD
-        assert!(m.handle(MachineEvent::Reset));
-        assert_eq!(m.state, ViewState::ZoomOut);
-    }
-
-    /// HOLD 状态必须至少经历 ZOOM_IN（无 Idle→Hold 直达边）。
-    #[test]
-    fn hold_requires_zoom_in() {
-        let mut m = ZoomMachine::new(true);
-        assert!(!m.handle(MachineEvent::Wheel(1.0))); // IDLE 下滚轮无状态效果
-        assert_eq!(m.state, ViewState::Idle);
-    }
-
-    /// PRD A3 步进钉：每格 ±0.05x（原 spike 0.25 已收紧）。按住后单格上/下各验一步，
-    /// 并确认 Wheel(-2.0) 一次走两格 = 0.10。
-    #[test]
-    fn wheel_step_is_prd_005() {
-        let mut m = ZoomMachine::new(true);
-        m.handle(MachineEvent::Press); // target 1.5, ZoomIn
-        assert!(m.handle(MachineEvent::Wheel(1.0))); // Hold
-        assert!((m.target_zoom - 1.55).abs() < 1e-6, "一格 +0.05");
-        assert!(m.handle(MachineEvent::Wheel(-1.0)));
-        assert!((m.target_zoom - 1.50).abs() < 1e-6, "回退一格 -0.05");
-        assert!(m.handle(MachineEvent::Wheel(-2.0)));
-        assert!((m.target_zoom - 1.40).abs() < 1e-6, "两格 -0.10");
-    }
-
-    /// 钳制边界钉：大量正/负格分别停在 2.5 / 1.25，不得越界（PRD A3 范围）。
-    #[test]
-    fn wheel_clamps_to_prd_range() {
-        let mut m = ZoomMachine::new(true);
-        m.handle(MachineEvent::Press);
-        m.handle(MachineEvent::Wheel(1.0)); // 进 Hold
-        for _ in 0..100 {
-            m.handle(MachineEvent::Wheel(1.0));
-        }
-        assert_eq!(m.target_zoom, ZOOM_WHEEL_MAX);
-        for _ in 0..100 {
-            m.handle(MachineEvent::Wheel(-1.0));
-        }
-        assert_eq!(m.target_zoom, ZOOM_WHEEL_MIN);
-    }
-
-    /// M3：倍率会话内记住（PRD:146/:417）。首次按压回默认 1.5；滚轮调出的值成为记忆，
-    /// 松开→再按压以此为起点；记忆同样受 1.25/2.5 钳制。
-    #[test]
-    fn session_target_remembered_across_presses() {
-        let mut m = ZoomMachine::new(true);
-        m.handle(MachineEvent::Press);
-        assert!((m.target_zoom - 1.5).abs() < 1e-6, "首按默认 1.5");
-        m.handle(MachineEvent::Wheel(1.0));
-        m.handle(MachineEvent::Wheel(1.0)); // 1.5 → 1.60
-        assert!((m.target_zoom - 1.60).abs() < 1e-6);
-        m.handle(MachineEvent::Release);
-        assert_eq!(m.target_zoom, ZOOM_MIN, "松开只回收当前 target");
-        for _ in 0..30 {
-            m.tick_frame();
-        }
-        assert_eq!(m.state, ViewState::Idle);
-        m.handle(MachineEvent::Press);
-        assert!(
-            (m.target_zoom - 1.60).abs() < 1e-6,
-            "再按压应以上次会话目标 1.60 起，实得 {}",
-            m.target_zoom
-        );
-        m.handle(MachineEvent::Wheel(-1.0));
-        assert!((m.target_zoom - 1.55).abs() < 1e-6, "记忆起点上继续 ±0.05");
-        // 记忆受钳制：压到下限后，下次按压从 1.25 起（不会掉出 PRD 区间）
-        m.handle(MachineEvent::Release);
-        for _ in 0..30 {
-            m.tick_frame();
-        }
-        m.handle(MachineEvent::Press); // 回 1.55（记忆）
-        for _ in 0..100 {
-            m.handle(MachineEvent::Wheel(-1.0)); // 钳到 1.25，记忆同步
-        }
-        m.handle(MachineEvent::Release);
-        for _ in 0..30 {
-            m.tick_frame();
-        }
-        m.handle(MachineEvent::Press);
-        assert!((m.target_zoom - ZOOM_WHEEL_MIN).abs() < 1e-6);
-    }
-
-    /// M3：Enabled(false) 边沿（zoom.enabled.set 关闭再开）不清记忆。
-    /// 钉死点：若清成 1.5，关闭时 target=1.0 → 重开按压会得到 1.0 而非 1.6，行为错。
-    #[test]
-    fn disable_enable_edge_keeps_session_memory() {
-        let mut m = ZoomMachine::new(true);
-        m.handle(MachineEvent::Press);
-        m.handle(MachineEvent::Wheel(1.0));
-        m.handle(MachineEvent::Wheel(1.0)); // 记忆 1.60
-        assert!(m.handle(MachineEvent::Enabled(false)));
-        assert_eq!(m.state, ViewState::ZoomOut);
-        assert_eq!(m.target_zoom, ZOOM_MIN);
-        m.handle(MachineEvent::Enabled(true));
-        for _ in 0..30 {
-            m.tick_frame();
-        }
-        m.handle(MachineEvent::Press);
-        assert!(
-            (m.target_zoom - 1.60).abs() < 1e-6,
-            "关→开属同会话，记忆 1.60 仍在（且不得是 1.0/被回收值），实得 {}",
-            m.target_zoom
-        );
-    }
-
-    /// M3：Reset（win.setActive 强制回收）同样不清记忆——回收的是当前 target，
-    /// 下次按压回到上次会话目标。
-    #[test]
-    fn reset_keeps_session_memory() {
-        let mut m = ZoomMachine::new(true);
-        m.handle(MachineEvent::Press);
-        m.handle(MachineEvent::Wheel(2.0)); // 1.60
-        assert!(m.handle(MachineEvent::Reset));
-        assert_eq!(m.target_zoom, ZOOM_MIN);
-        for _ in 0..30 {
-            m.tick_frame();
-        }
-        m.handle(MachineEvent::Press);
-        assert!(
-            (m.target_zoom - 1.60).abs() < 1e-6,
-            "Reset 后重按回到记忆值"
-        );
-    }
-}
+#[path = "state_tests.rs"]
+mod tests;

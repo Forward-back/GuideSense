@@ -3,6 +3,7 @@
 pub mod driver;
 pub mod input;
 pub mod server;
+pub mod snapshot;
 pub mod stage;
 
 pub use server::{ServeError, Server, ServerConfig};
