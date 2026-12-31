@@ -524,6 +524,10 @@ const POLL: Duration = Duration::from_millis(2);
 const JOIN_TIMEOUT: Duration = Duration::from_millis(1500);
 /// 会话失败（源丢失/无前台/start_session 错误）后的重建重试间隔。
 const RETRY_DELAY: Duration = Duration::from_millis(500);
+/// 「无前台窗口」这条降级原因的文案。OCR（批 2 预备）：日志的「同因只打一次」
+/// 前判与 `status.reason` 赋值必须同源——改文案时若只改一处，前判失配，
+/// 这条日志就退回每 `RETRY_DELAY`（500ms）刷一遍。
+const REASON_NO_FOREGROUND: &str = "源丢失：无前台窗口";
 const FRAME_POOL_BUFFERS: u32 = 2;
 const STAGE_TITLE: &str = "GuideSense Stage";
 /// view.frame.flags bit0（WP3b）：捕获源丢失，舞台会话已回隐藏 IDLE。
@@ -727,10 +731,25 @@ fn try_start(
 ) {
     let fg = foreground_ptr();
     if fg.is_null() {
+        // 批 2 预备：失败不静默（批 1 OCR 同款口径）。这条原先只写 status 不打日志，
+        // `GetForegroundWindow=0`（无交互桌面）时表现为「静默重试 500ms×N 直到超时」，
+        // 冒烟/验收只看到 stage_e2e「10s 内未见 start_session_ms 日志」，查不到原因。
+        // 同因只打一次：status.reason 已写过就不重复，避免 500ms 重试刷屏。
+        let announced = rt
+            .status_snapshot()
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.starts_with(REASON_NO_FOREGROUND));
+        if !announced {
+            eprintln!(
+                "[sidecar] stage 无前台窗口（GetForegroundWindow=0）：{RETRY_DELAY:?} 后重试建会话。\
+                 交互桌面缺失属环境限制；真机若持续出现请查总开关/前台窗可否被 WGC 捕获"
+            );
+        }
         *retry_at = Some(Instant::now() + RETRY_DELAY);
         rt.edit_status(|s| {
             s.source_lost = true;
-            s.reason = Some("源丢失：无前台窗口".to_string());
+            s.reason = Some(REASON_NO_FOREGROUND.to_string());
         });
         return;
     }
