@@ -14,17 +14,17 @@
     "calls": 400,
     "frame_bytes": 262198,
     "frame_cost_ms_at_gate": 0.833,
-    "frame_cost_ms_measured": 0.146,
-    "fresh_buffer_MBps": 2554.492,
-    "fresh_ns_per_call": 97881,
+    "frame_cost_ms_measured": 0.009,
+    "fresh_buffer_MBps": 23321.191,
+    "fresh_ns_per_call": 10721,
     "header_bytes": 14,
     "height": 256,
     "payload_bytes": 262184,
     "record_bytes": 40,
-    "record_only_MBps": 157.77,
-    "record_only_ns_per_call": 241,
-    "reused_buffer_MBps": 1713.605,
-    "reused_ns_per_call": 145913,
+    "record_only_MBps": 243.599,
+    "record_only_ns_per_call": 156,
+    "reused_buffer_MBps": 27129.403,
+    "reused_ns_per_call": 9216,
     "spike_reference": {
       "io_packet_bytes": 65536,
       "raw_pipe_MBps": 2103.4,
@@ -37,5 +37,5 @@
     "payload_MBps_min": 300.0,
     "profile": "debug"
   },
-  "ts": "2026-12-31T19:45:35Z"
+  "ts": "2027-01-01T05:05:00Z"
 }
