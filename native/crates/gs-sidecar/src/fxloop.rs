@@ -18,6 +18,24 @@ use crate::fxctl::{
 };
 use crate::fxspot::{SpotPainter, SpotTick};
 
+/// `fx.spot.shown` 的代际计数器（批 5C C2.5）。**进程级**而非线程局部：`FxCtl`/`FxShared` 每
+/// 连接新建、特效线程 panic 后由控制面重拉，局部计数会归 0，于是同一进程内出现两条 `true:1`，
+/// 主进程按 `shown:gen` 去重就会把第二条真边沿丢掉（OCR 批 5C C2.5 中危 8）。进程重启仍会归 0，
+/// 那一段由主进程 `resetSpotEdgeState()` 在上线时清去重键兜住（`src/main/src/state.ts`）。
+static SPOT_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn next_spot_gen() -> u64 {
+    SPOT_GEN.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+/// 边沿上报的状态：`reported` = 上次**成功送达**的态（`None` = 还没报过），`gen` = 最近一次
+/// 上屏沿使用的代际（灭沿沿用同一个，控制面按 `shown:gen` 去重）。
+#[derive(Default)]
+pub(crate) struct SpotEdgeState {
+    pub(crate) reported: Option<bool>,
+    pub(crate) gen: u64,
+}
+
 /// 「隐藏系统光标」的 RAII 持有者：`Drop` 归还引用计数，线程 panic 也不会把
 /// 用户的光标永久藏掉（`acquire_cursor_hide` 是进程级开关，漏还一次就没人恢复）。
 pub(crate) struct CursorHold;
@@ -55,6 +73,10 @@ pub fn run_fx_loop(shared: &Arc<FxShared>) {
     // 压暗层带内落位失败的诊断是否已经报过（同一句话每 16–33ms 刷会把别的真错误挤掉，
     // 见 `fxspot::SpotPainter::should_note_skip` 的同款口径）。落位成功时重置。
     let mut band_fail_noted = false;
+    // 压暗层「亮了/灭了」的上报状态（批 5C C2.5，`fx.spot.shown`）。代际走进程级
+    // [`SPOT_GEN`]，本结构只记「上次送达到哪了」——写失败的边沿会留在 `reported: None` 上，
+    // 下一拍重试。
+    let mut spot_edge = SpotEdgeState::default();
     let t0 = std::time::Instant::now();
 
     while !shared.stop.load(Ordering::SeqCst) {
@@ -69,6 +91,7 @@ pub fn run_fx_loop(shared: &Arc<FxShared>) {
                 l.close();
             }
             spot.close();
+            report_spot_edge(shared, &spot, &mut spot_edge);
             holding_cursor.take();
             ripples.clear();
             prev_down = false;
@@ -153,7 +176,11 @@ pub fn run_fx_loop(shared: &Arc<FxShared>) {
 
         let down = left_button_down();
         if click_edge(prev_down, down, req.ripple) {
-            ripples.spawn(Ripple { x_phys: c.0, y_phys: c.1, born_ms: now_ms });
+            ripples.spawn(Ripple {
+                x_phys: c.0,
+                y_phys: c.1,
+                born_ms: now_ms,
+            });
         }
         prev_down = down;
 
@@ -229,6 +256,9 @@ pub fn run_fx_loop(shared: &Arc<FxShared>) {
             spot.close();
             band_fail_noted = false;
         }
+        // 边沿上报（灭→亮 / 亮→灭 各一条，静止时每拍只是比一个 bool）。放在两层处理完
+        // 之后：此刻 `spot` 的层状态才是本拍结束时的真相（建层、退避、关闭都发生在上头）。
+        report_spot_edge(shared, &spot, &mut spot_edge);
         // 环层这一拍不可用且没有聚光要画时退回 IDLE_TICK，别按帧率空转重试建层。
         let pace = if ring_ready || req.spotlight {
             tick_pause(&req, live.len())
@@ -242,6 +272,40 @@ pub fn run_fx_loop(shared: &Arc<FxShared>) {
         l.close();
     }
     spot.close();
+    // 线程退出前把灭沿送出去，否则控制面会一直以为压暗层还在屏上（置顶带一直重排）。
+    report_spot_edge(shared, &spot, &mut spot_edge);
     holding_cursor.take();
     shared.note_hidden();
+}
+
+/// 判据：给定上次报出去的态与当前是否在屏，返回该报的边沿（`None` = 本拍不发）。
+/// 纯函数、抽出来只为可测——`SpotPainter` 的层状态要真窗口才能变，单测里造不出「刚亮起来」。
+/// 代际不在这里算：上屏沿取 [`next_spot_gen()`]，下屏沿沿用最后一次上屏的代际（控制面按
+/// `shown:gen` 去重，同一对重复到达才会被丢掉）。
+/// 口径：`None`（还没报过）+ 灭 → 不发；灭→亮 → 报 `true`；亮→灭 → 报 `false`。
+pub(crate) fn spot_edge_action(prev: Option<bool>, now: bool) -> Option<bool> {
+    match prev {
+        Some(p) if p == now => None,
+        // 首拍就没亮：不发灭沿（控制面的初始态本来就是灭的，发一条只会让它白撤一次待办）。
+        None if !now => None,
+        Some(true) => Some(false),
+        Some(false) | None => Some(true),
+    }
+}
+
+pub(crate) fn report_spot_edge(shared: &FxShared, spot: &SpotPainter, st: &mut SpotEdgeState) {
+    let Some(shown) = spot_edge_action(st.reported, spot.is_live()) else {
+        return; // 一致就不发：特效线程 16–33ms 一拍，逐拍发等于每秒 30 条控制帧
+    };
+    let gen = if shown {
+        st.gen = next_spot_gen();
+        st.gen
+    } else {
+        st.gen
+    };
+    // 只有真写进上行队列才算送达：`write_bytes` 会因泵队列满（2048 条）或泵已死而失败，
+    // 那时保留边沿、下一拍重试（OCR 批 5C C2.5 中危 3）。
+    if shared.report_spot_shown(shown, gen) {
+        st.reported = Some(shown);
+    }
 }

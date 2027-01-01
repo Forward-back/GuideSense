@@ -29,6 +29,8 @@ import {
 	emitState,
 	onAnnotationsChanged,
 	onSettingsChanged,
+	onSpotShownEdge,
+	resetSpotEdgeState,
 	t,
 	updateSettings,
 } from "./state.js";
@@ -104,7 +106,12 @@ function bootstrap(): void {
 			// 上线（首连或重连）即回放一次当前设置：否则 sidecar 保持默认态，
 			// 持久化的 mirror/magnifier 开关联在用户下次改设置前根本不会下发——
 			// 表现为工具条按钮“没反应”（stage 不出现）。push 幂等，重连安全。
-			if (snap.status === "online") onSettingsChanged(appState.store?.get() ?? SETTING_DEFAULTS);
+			if (snap.status === "online") {
+				// 新连接（或新进程）的 `fx.spot.shown` 代际从头计，先清掉上一轮的去重键，
+				// 否则第一条边沿会被当成重复丢掉（见 `state.ts` 的 `resetSpotEdgeState`）。
+				resetSpotEdgeState();
+				onSettingsChanged(appState.store?.get() ?? SETTING_DEFAULTS);
+			}
 		});
 		appState.sidecar.on("degrade", () => emitState());
 		// 批 3：sidecar 键盘钩子的快捷键动作走同一套处理器（Rust 是触发源，本进程只执行）。
@@ -112,6 +119,10 @@ function bootstrap(): void {
 		appState.sidecar.on("inputShortcut", (action, pressed) => {
 			dispatchHotkeyAction(hotkeyHandlers, action, pressed);
 		});
+		// 批 5C C2.5：压暗层的「亮了/灭了」边沿。特效层与压暗层都在 sidecar 线程里排，
+		// 只有它自己知道层是否真建起来了；本进程据此重排 Electron 的置顶带（理由见
+		// `state.ts` 的 `onSpotShownEdge`）。重连后层重建会再发一条边沿，不必另设补发。
+		appState.sidecar.on("fxSpotShown", (shown, gen) => onSpotShownEdge(shown, gen));
 		appState.sidecar.start();
 	} else {
 		console.warn(`[main] sidecar exe 不存在，跳过 spawn: ${env.sidecarExe || "(未设 GS_SIDECAR_EXE)"}`);

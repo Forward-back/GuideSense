@@ -131,8 +131,7 @@ fn self_hit_under_cursor() -> Option<String> {
         return None;
     }
     Some(
-        text
-            .lines()
+        text.lines()
             .find(|l| l.contains(r#""point""#))
             .unwrap_or("self_hit")
             .trim()

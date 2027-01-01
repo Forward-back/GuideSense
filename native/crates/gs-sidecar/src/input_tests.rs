@@ -33,8 +33,14 @@ fn xbutton_only_forward() {
         None
     );
     // 其他消息号即便 hiword=XBUTTON2 也不产事件
-    assert_eq!(xbutton_event(WM_MOUSEWHEEL, XBUTTON2, HOLD_BUTTON_XBUTTON2), None);
-    assert_eq!(xbutton_event(WM_MOUSEMOVE, XBUTTON2, HOLD_BUTTON_XBUTTON2), None);
+    assert_eq!(
+        xbutton_event(WM_MOUSEWHEEL, XBUTTON2, HOLD_BUTTON_XBUTTON2),
+        None
+    );
+    assert_eq!(
+        xbutton_event(WM_MOUSEMOVE, XBUTTON2, HOLD_BUTTON_XBUTTON2),
+        None
+    );
 }
 
 #[test]
@@ -329,7 +335,15 @@ fn hold_button_switch_takes_effect_without_reinstall() {
     // 非触发键的 up 依旧不吞不发（X1 留给标注；改键卡 HOLD 不由这里兜，
     // 而是 server 改键时 stage.request_release() → driver 喂 Release）
     assert_eq!(
-        dec(WM_XBUTTONUP, XBUTTON2, XBUTTON1, true, true, true, SWALLOW_BIT_XBUTTON1),
+        dec(
+            WM_XBUTTONUP,
+            XBUTTON2,
+            XBUTTON1,
+            true,
+            true,
+            true,
+            SWALLOW_BIT_XBUTTON1
+        ),
         (None, false, SWALLOW_BIT_XBUTTON1)
     );
     // 位没置位时的孤立 X2 up 不动作（X2 已不是触发键）
@@ -356,7 +370,16 @@ fn dec(
     send_ok: bool,
     swallowed: u8,
 ) -> (Option<InputEvent>, bool, u8) {
-    swallow_decision(msg, hiword, want, enabled, wheel_swallow, send_ok, swallowed, false)
+    swallow_decision(
+        msg,
+        hiword,
+        want,
+        enabled,
+        wheel_swallow,
+        send_ok,
+        swallowed,
+        false,
+    )
 }
 
 /// 批 3 文字焦点门（PRD §8.3 / FR-15:267）：聚焦期间不触发按住键、不劫持滚轮，
@@ -367,7 +390,16 @@ fn text_focus_gate_keeps_release_pairing_but_drops_new_presses() {
     let b2 = SWALLOW_BIT_XBUTTON2;
     // 聚焦中按下：不发 Press、不吞、不置位（页面照常收到侧键，用户此刻在打字）
     assert_eq!(
-        swallow_decision(WM_XBUTTONDOWN, XBUTTON2, XBUTTON2, true, false, true, 0, true),
+        swallow_decision(
+            WM_XBUTTONDOWN,
+            XBUTTON2,
+            XBUTTON2,
+            true,
+            false,
+            true,
+            0,
+            true
+        ),
         (None, false, 0)
     );
     // 聚焦前的按压遗留：up 仍补 Release + 吞 + 清位
@@ -381,7 +413,9 @@ fn text_focus_gate_keeps_release_pairing_but_drops_new_presses() {
         (None, false, 0)
     );
     // 门快照读写往返（server 写、钩子读的同一对原子）
-    let _g = global_state_test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let _g = global_state_test_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     set_text_focus(true);
     assert!(text_focus());
     set_text_focus(false);

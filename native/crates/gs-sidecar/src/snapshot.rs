@@ -15,7 +15,7 @@
 //! 范围三者与 `settings.ts` 的漂移由 `tests/settings-schema-drift.test.ts` 拦住。
 
 use crate::input::{HOLD_BUTTON_DEFAULT, HOLD_BUTTON_XBUTTON1, HOLD_BUTTON_XBUTTON2};
-use gs_win::state::{DEFAULT_ZOOM_PARAMS, ZoomParams};
+use gs_win::state::{ZoomParams, DEFAULT_ZOOM_PARAMS};
 use serde_json::{Map, Value};
 
 /// 快照键名（与 `settings.ts` 的 `SettingKey` 一一对应；漂移由测拦住）。
@@ -56,7 +56,12 @@ pub fn parse_zoom(config: &Value) -> ZoomSnapshot {
         return factory();
     };
     let mut params = ZoomParams {
-        idle_target: number(map, KEY_DEFAULT_SCALE, DEF_DEFAULT_SCALE, RANGE_DEFAULT_SCALE),
+        idle_target: number(
+            map,
+            KEY_DEFAULT_SCALE,
+            DEF_DEFAULT_SCALE,
+            RANGE_DEFAULT_SCALE,
+        ),
         wheel_min: number(map, KEY_MIN_SCALE, DEF_MIN_SCALE, RANGE_MIN_SCALE),
         wheel_max: number(map, KEY_MAX_SCALE, DEF_MAX_SCALE, RANGE_MAX_SCALE),
         wheel_step: number(map, KEY_WHEEL_STEP, DEF_WHEEL_STEP, RANGE_WHEEL_STEP),
@@ -182,7 +187,10 @@ mod tests {
         assert_eq!(got.params, DEFAULT_ZOOM_PARAMS);
         assert_eq!(got.hold_button, HOLD_BUTTON_XBUTTON2);
         // 非对象同样回落（全量快照语义：读不出来就用出厂值，不保留私有状态）
-        assert_eq!(parse_zoom(&Value::Array(vec![])).params, DEFAULT_ZOOM_PARAMS);
+        assert_eq!(
+            parse_zoom(&Value::Array(vec![])).params,
+            DEFAULT_ZOOM_PARAMS
+        );
         assert_eq!(parse_zoom(&Value::Null).hold_button, HOLD_BUTTON_XBUTTON2);
     }
 
@@ -236,7 +244,10 @@ mod tests {
             (KEY_MIN_SCALE, num(1.5)),
             (KEY_MAX_SCALE, num(1.5)),
         ]));
-        assert_eq!(zero_width.params, DEFAULT_ZOOM_PARAMS, "min==max 同样无宽度");
+        assert_eq!(
+            zero_width.params, DEFAULT_ZOOM_PARAMS,
+            "min==max 同样无宽度"
+        );
         assert!(zero_width.params.is_valid());
     }
 

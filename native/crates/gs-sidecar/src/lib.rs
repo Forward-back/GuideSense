@@ -11,6 +11,11 @@ pub mod keyhook;
 pub mod lensctl;
 pub mod lensgeom;
 pub mod server;
+pub mod server_conn;
+pub mod server_degrade;
+pub mod server_fx;
+pub mod server_lens;
+pub mod server_zoom;
 pub mod snapshot;
 pub mod stage;
 

@@ -39,9 +39,9 @@ use std::time::{Duration, Instant};
 // 块重复声明时链接器按其中一份生成调用（原先正是这里触发
 // 「redeclared with a different signature」警告）。
 use crate::input::{
-    text_focus, CallNextHookEx, DispatchMessageW, GetMessageW, GetModuleHandleW,
-    GetCurrentThreadId, HookError, Msg, PostThreadMessageW, SetWindowsHookExW,
-    UnhookWindowsHookEx, TranslateMessage,
+    text_focus, CallNextHookEx, DispatchMessageW, GetCurrentThreadId, GetMessageW,
+    GetModuleHandleW, HookError, Msg, PostThreadMessageW, SetWindowsHookExW, TranslateMessage,
+    UnhookWindowsHookEx,
 };
 
 // ---------------------------------------------------------------------------
@@ -50,15 +50,15 @@ use crate::input::{
 // （`crate::keyhook::…`）在拆分后不变。
 // ---------------------------------------------------------------------------
 
+/// 决策表用例（本模块与 `server_tests` 两处）用同一份「放行」常量比对结论。
+/// `#[cfg(test)]`：产品代码不引用它，非测试构建会报 unused。
+#[cfg(test)]
+pub(crate) use crate::keydecision::IGNORE;
 pub use crate::keydecision::{
     chord_action, is_key_down, key_decision, should_swallow, KeyDecision, KeyEvent, Mark,
     LLKHF_ALTDOWN, VK_CONTROL, VK_ESCAPE, VK_SHIFT, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN,
     WM_SYSKEYUP,
 };
-/// 决策表用例（本模块与 `server_tests` 两处）用同一份「放行」常量比对结论。
-/// `#[cfg(test)]`：产品代码不引用它，非测试构建会报 unused。
-#[cfg(test)]
-pub(crate) use crate::keydecision::IGNORE;
 
 /// 按下位图（OCR 批 3 #2/#7）：`KBDLLHOOKSTRUCT` 不带 auto-repeat 标志，抬起时的修饰键
 /// 又可能与按下时不同，所以「这个 vk 此刻是不是被我们按住着」必须由钩子自己记。
@@ -451,7 +451,11 @@ pub struct KeyCtl {
 
 impl KeyCtl {
     pub fn new(sink: KeySink) -> Self {
-        Self { held: None, sink, permitted: true }
+        Self {
+            held: None,
+            sink,
+            permitted: true,
+        }
     }
 
     /// 「永不装钩」的空控制器：stdio 兜底路径与单测用（没有 driver 线程消费通道时，
@@ -459,7 +463,11 @@ impl KeyCtl {
     /// 即便误调 `enable()` 也不会往空通道里堆事件。
     pub fn detached() -> Self {
         let (_src, sink) = new_key_pump();
-        Self { held: None, sink, permitted: false }
+        Self {
+            held: None,
+            sink,
+            permitted: false,
+        }
     }
 
     /// 装钩（已在场则 no-op）。失败原样返回给调用侧转 degrade。

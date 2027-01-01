@@ -15,8 +15,8 @@
     "height": 256,
     "note": "read_frame 每帧 vec![0u8;len]（分配+清零）再 read_exact 填充；无 CRC（帧头无校验字段）",
     "payload_bytes": 262184,
-    "read_frame_MBps": 20527.741,
-    "read_frame_ns_per_call": 12180,
+    "read_frame_MBps": 21111.846,
+    "read_frame_ns_per_call": 11843,
     "spike_reference": {
       "raw_pipe_MBps": 2103.4,
       "source": "spikes/stage0/RESULTS.md 9.4 S-7"
@@ -29,5 +29,5 @@
     "payload_MBps_min": 150.0,
     "profile": "debug"
   },
-  "ts": "2027-01-01T12:45:21Z"
+  "ts": "2027-01-01T16:35:48Z"
 }

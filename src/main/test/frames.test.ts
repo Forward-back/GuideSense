@@ -17,6 +17,7 @@ import {
 	encodeFrame,
 	nextSeq,
 	wireName,
+	spotShownFromPayload,
 } from "../src/sidecar/frames.js";
 
 describe("帧头布局（§9.2，小端）", () => {
@@ -43,11 +44,11 @@ describe("帧头布局（§9.2，小端）", () => {
 });
 
 describe("kind 码表（镜像 native kind.rs）", () => {
-	it("上行 0x01..0x12、下行 0x80..0x89，值唯一", () => {
+	it("上行 0x01..0x12、下行 0x80..0x8A，值唯一", () => {
 		const codes = Object.values(MessageType);
-		expect(new Set(codes).size).toBe(28);
+		expect(new Set(codes).size).toBe(29);
 		expect(codes.filter((c) => c >= 0x01 && c <= 0x12).length).toBe(18);
-		expect(codes.filter((c) => c >= 0x80).length).toBe(10);
+		expect(codes.filter((c) => c >= 0x80).length).toBe(11);
 	});
 
 	it("wireName 点号消息名与 §9.3 表格抽查一致，未分配值为 undefined", () => {
@@ -60,6 +61,8 @@ describe("kind 码表（镜像 native kind.rs）", () => {
 		expect(wireName(0x80)).toBe("hello_ack");
 		expect(wireName(0x84)).toBe("view.frame");
 		expect(wireName(0x88)).toBe("health");
+		// 批 5C C2.5：特效线程的聚光上屏/下屏事件（主进程据此重排置顶带）
+		expect(wireName(0x8a)).toBe("fx.spot.shown");
 		expect(wireName(0x00)).toBeUndefined();
 		expect(wireName(0x40)).toBeUndefined();
 		expect(wireName(0xfe)).toBeUndefined();
@@ -186,5 +189,33 @@ describe("形状枚举的 Rust 真相源与 TS 手写镜像一致", () => {
 			"roundRect",
 			"star",
 		]);
+	});
+});
+
+/**
+ * `fx.spot.shown` 载荷解析（批 5C C2.5，OCR 高危 1）。协议字段是 `{shown, gen: u64}`；
+ * 旧写法 `s.shown === true` 会把「字段漂移」当成灭沿发出去——那条假灭沿会撤掉正在兜底的
+ * 一次性重排，置顶带既不重排也无后备。判据：`shown` 必须是布尔，否则整帧丢弃。
+ */
+describe("fx.spot.shown 载荷解析", () => {
+	it("正常载荷取到 shown 与 gen", () => {
+		expect(spotShownFromPayload({ shown: true, gen: 7 })).toEqual({ shown: true, gen: 7 });
+		expect(spotShownFromPayload({ shown: false, gen: 0 })).toEqual({ shown: false, gen: 0 });
+	});
+
+	it("shown 缺失或非布尔 → null（宁可不重排，也不凭空造灭沿）", () => {
+		expect(spotShownFromPayload({})).toBeNull();
+		expect(spotShownFromPayload({ shown: "true", gen: 1 })).toBeNull();
+		expect(spotShownFromPayload({ shown: 1, gen: 1 })).toBeNull();
+		expect(spotShownFromPayload({ gen: 3 })).toBeNull();
+	});
+
+	it("gen 缺失或非有限数 → 0（去重键不能毒化成 NaN）", () => {
+		expect(spotShownFromPayload({ shown: true })).toEqual({ shown: true, gen: 0 });
+		expect(spotShownFromPayload({ shown: true, gen: "9" })).toEqual({ shown: true, gen: 0 });
+		expect(spotShownFromPayload({ shown: true, gen: Number.NaN })).toEqual({
+			shown: true,
+			gen: 0,
+		});
 	});
 });

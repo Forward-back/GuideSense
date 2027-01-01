@@ -515,6 +515,22 @@ pub struct Fatal {
     pub message: String,
 }
 
+/// fx.spot.shown：聚光压暗层的上屏/下屏**边沿**通知（批 5C C2.5）。
+///
+/// 存在理由：压暗层是 Rust 侧建的带顶分层窗，主进程必须在它真的上屏之后把标注层与
+/// 工具条重排到置顶带顶部（`src/main/src/state.ts` 的 `scheduleBandReassert`）。只靠
+/// 设置提交时机不够——建层要等特效线程下一拍、失败还带退避重试，控制面看不到「亮了」；
+/// 而特效线程 16–33ms 一拍，也不能逐拍发。故只在状态**变化**时各发一条。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FxSpotShown {
+    /// true = 压暗层已上屏并开始绘制；false = 层已关闭或隐藏。
+    pub shown: bool,
+    /// 上屏代际：每次「由不亮到亮」+1。控制面据此丢弃迟到的旧边沿（断线重连后
+    /// 旧连接上的 shown=false 不得把新连接的亮态判成灭态）。
+    pub gen: u64,
+}
+
 // ---------------------------------------------------------------------------
 // tagged 联合：JSON 载荷的整体形状
 // ---------------------------------------------------------------------------
@@ -584,6 +600,8 @@ pub enum SidecarOutbound {
     Health(Health),
     #[serde(rename = "fatal")]
     Fatal(Fatal),
+    #[serde(rename = "fx.spot.shown")]
+    FxSpotShown(FxSpotShown),
 }
 
 impl SidecarInbound {
@@ -624,6 +642,7 @@ impl SidecarOutbound {
             SidecarOutbound::Degrade(_) => MsgKind::Degrade,
             SidecarOutbound::Health(_) => MsgKind::Health,
             SidecarOutbound::Fatal(_) => MsgKind::Fatal,
+            SidecarOutbound::FxSpotShown(_) => MsgKind::FxSpotShown,
         }
     }
 }
@@ -830,6 +849,16 @@ mod tests {
         assert_eq!(v["inputHooks"].as_bool(), Some(true));
         let back: SidecarOutbound = serde_json::from_value(v).unwrap();
         assert_eq!(back, h);
+
+        // 批 5C C2.5：聚光层上屏边沿（线名/tag 与 MsgKind 表一致，Main 侧按 shown/gen 消费）
+        let s = SidecarOutbound::FxSpotShown(FxSpotShown { shown: true, gen: 7 });
+        assert_eq!(s.msg_kind(), MsgKind::FxSpotShown);
+        assert_eq!(MsgKind::FxSpotShown.code(), 0x8A);
+        let sv: serde_json::Value = serde_json::to_value(&s).unwrap();
+        assert_eq!(sv["kind"].as_str(), Some("fx.spot.shown"));
+        assert_eq!(sv["shown"].as_bool(), Some(true));
+        assert_eq!(sv["gen"].as_u64(), Some(7));
+        assert_eq!(serde_json::from_value::<SidecarOutbound>(sv).unwrap(), s);
 
         // §9.3 zoom.state 的四个取值必须逐字出现
         let names = [

@@ -8,10 +8,10 @@
 use super::*;
 use std::io::Cursor;
 
+use crate::fxctl::FxReq;
 use crate::server::tests::{
     cfg_with, drain_outbound, fx_ctl, hello_msg, idle_launcher, inbound_stream, lens_ctl, probe_ok,
 };
-use crate::fxctl::FxReq;
 use gs_protocol::messages::{FxSet, FxStyleParams, MasterSet};
 
 /// 批 5B：`fx.set` / `fx.style.params` 已被真消费——总开关关着时只记参数、不起线程，
@@ -54,8 +54,16 @@ fn fx_messages_are_consumed_and_gated_by_master() {
         }),
         SidecarInbound::MasterSet(MasterSet { enabled: false }),
     ]);
-    srv.message_loop(&mut rx, &tx, &session, &stage, &lens, &fx, &mut crate::keyhook::KeyCtl::detached())
-        .unwrap();
+    srv.message_loop(
+        &mut rx,
+        &tx,
+        &session,
+        &stage,
+        &lens,
+        &fx,
+        &mut crate::keyhook::KeyCtl::detached(),
+    )
+    .unwrap();
     let outs = drain_outbound(&buf);
     let degr: Vec<_> = outs
         .iter()
@@ -64,7 +72,11 @@ fn fx_messages_are_consumed_and_gated_by_master() {
             _ => None,
         })
         .collect();
-    assert_eq!(degr.len(), 2, "只剩「脏半径」与「脚本失败」两条降级说明（聚光已实装），得到 {outs:?}");
+    assert_eq!(
+        degr.len(),
+        2,
+        "只剩「脏半径」与「脚本失败」两条降级说明（聚光已实装），得到 {outs:?}"
+    );
     for d in &degr {
         assert_eq!(
             d.feature,
@@ -73,22 +85,38 @@ fn fx_messages_are_consumed_and_gated_by_master() {
             d.detail
         );
     }
-    assert!(degr.iter().any(|d| d.detail.contains("innerRadiusLogicalPx")), "越界键要点名：{degr:?}");
+    assert!(
+        degr.iter()
+            .any(|d| d.detail.contains("innerRadiusLogicalPx")),
+        "越界键要点名：{degr:?}"
+    );
     assert!(
         !degr.iter().any(|d| d.detail.contains("聚光")),
         "批 5C C2 起聚光已实装，不该再为它降级：{degr:?}"
     );
-    assert!(degr.iter().any(|d| d.detail.contains("脚本失败")), "脚本失败要点名：{degr:?}");
+    assert!(
+        degr.iter().any(|d| d.detail.contains("脚本失败")),
+        "脚本失败要点名：{degr:?}"
+    );
     // 每条消息都得有回音（Health 或带 replyTo 的 Degrade），静默等于控制平面挂死等超时
     let healths = outs
         .iter()
         .filter(|m| matches!(m, SidecarOutbound::Health(_)))
         .count();
-    assert!(healths >= 4, "fx.set×2 + master.set×2 都要回 Health，得到 {outs:?}");
+    assert!(
+        healths >= 4,
+        "fx.set×2 + master.set×2 都要回 Health，得到 {outs:?}"
+    );
     let req = fx.request();
     assert!(!req.enabled, "关总开关后请求位要落地（线程下一拍自己隐身）");
-    assert!(req.ring && req.spotlight, "最后一次 fx.set 的开关态要留住：{req:?}");
-    assert!(!req.ripple, "第三次 fx.set 关了 ripple，状态要跟着：{req:?}");
+    assert!(
+        req.ring && req.spotlight,
+        "最后一次 fx.set 的开关态要留住：{req:?}"
+    );
+    assert!(
+        !req.ripple,
+        "第三次 fx.set 关了 ripple，状态要跟着：{req:?}"
+    );
     assert_eq!(
         req.spot,
         gs_win::spotmask::SpotStyle::default(),
@@ -114,11 +142,16 @@ fn fx_effective_only_gates_enabled() {
         ..FxReq::default()
     };
     let on = fx_effective(&base, true);
-    assert!(on.enabled && on.ring && on.hide_system_cursor, "开总开关要整份照搬");
+    assert!(
+        on.enabled && on.ring && on.hide_system_cursor,
+        "开总开关要整份照搬"
+    );
     let off = fx_effective(&base, false);
     assert!(!off.enabled, "总开关 off 必须压住特效");
-    assert!(off.ring && off.ripple == base.ripple && off.hide_system_cursor,
-        "关总开关只清 enabled，用户开关不能跟着丢");
+    assert!(
+        off.ring && off.ripple == base.ripple && off.hide_system_cursor,
+        "关总开关只清 enabled，用户开关不能跟着丢"
+    );
     assert!(!off.visible(), "总开关关 ⇒ 不该画");
     // base 本身不能被改（下发的是副本，否则下次合成读到的是被压住的态）
     assert!(base.enabled, "fx_effective 不得改动作废基线");
@@ -127,9 +160,21 @@ fn fx_effective_only_gates_enabled() {
 #[test]
 /// 边沿判定的三种「不该报」：没要求显示、已经显示、以及要求了但没有失败原因
 fn fx_degrade_detail_never_fires_without_a_cause() {
-    assert_eq!(fx_degrade_detail(false, false, Some("建窗失败")), None, "没要求显示就不算故障");
-    assert_eq!(fx_degrade_detail(true, true, Some("历史错误")), None, "已经画出来了就别再报");
-    assert_eq!(fx_degrade_detail(true, false, None), None, "刚下发还没轮到下一拍，不是故障");
+    assert_eq!(
+        fx_degrade_detail(false, false, Some("建窗失败")),
+        None,
+        "没要求显示就不算故障"
+    );
+    assert_eq!(
+        fx_degrade_detail(true, true, Some("历史错误")),
+        None,
+        "已经画出来了就别再报"
+    );
+    assert_eq!(
+        fx_degrade_detail(true, false, None),
+        None,
+        "刚下发还没轮到下一拍，不是故障"
+    );
     assert_eq!(
         fx_degrade_detail(true, false, Some("CreateDIBSection 失败(87)")).as_deref(),
         Some("CreateDIBSection 失败(87)"),

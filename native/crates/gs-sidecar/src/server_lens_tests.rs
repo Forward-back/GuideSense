@@ -192,7 +192,11 @@ fn shape_set_for_magnifier_lands_and_answers_health() {
         &mut crate::keyhook::KeyCtl::detached(),
     )
     .unwrap();
-    assert_eq!(lens.shape().as_ref(), Some(&star), "形状要原样交到放大镜控制面");
+    assert_eq!(
+        lens.shape().as_ref(),
+        Some(&star),
+        "形状要原样交到放大镜控制面"
+    );
     let outs = drain_outbound(&buf);
     assert!(
         outs.iter()
@@ -256,7 +260,11 @@ fn shape_set_rejects_unusable_polygon_and_keeps_previous() {
                 && d.reason == gs_protocol::messages::ErrorCode::InvalidJson)),
         "少于 3 个顶点应回 Magnifier/InvalidJson degrade，得到 {outs:?}"
     );
-    assert_eq!(lens.shape().as_ref(), Some(&keep), "被拒绝的形状不得覆盖上一份");
+    assert_eq!(
+        lens.shape().as_ref(),
+        Some(&keep),
+        "被拒绝的形状不得覆盖上一份"
+    );
     lens.shutdown();
 }
 
@@ -280,19 +288,41 @@ fn shape_set_for_spotlight_lands_in_fx_slot() {
     };
     let mut rx = inbound_stream(&[
         hello_msg(),
-        SidecarInbound::ShapeSet(ShapeSet { target: ShapeTarget::Magnifier, shape: Some(circle.clone()) }),
-        SidecarInbound::ShapeSet(ShapeSet { target: ShapeTarget::Spotlight, shape: Some(circle.clone()) }),
+        SidecarInbound::ShapeSet(ShapeSet {
+            target: ShapeTarget::Magnifier,
+            shape: Some(circle.clone()),
+        }),
+        SidecarInbound::ShapeSet(ShapeSet {
+            target: ShapeTarget::Spotlight,
+            shape: Some(circle.clone()),
+        }),
     ]);
-    srv.message_loop(&mut rx, &tx, &session, &stage, &lens, &fx, &mut crate::keyhook::KeyCtl::detached())
-        .unwrap();
+    srv.message_loop(
+        &mut rx,
+        &tx,
+        &session,
+        &stage,
+        &lens,
+        &fx,
+        &mut crate::keyhook::KeyCtl::detached(),
+    )
+    .unwrap();
     let outs = drain_outbound(&buf);
     assert!(
         !outs.iter().any(|m| matches!(m, SidecarOutbound::Degrade(d)
             if d.feature == gs_protocol::messages::CapabilityId::Overlay)),
         "聚光形状已实装，不该再回 degrade，得到 {outs:?}"
     );
-    assert_eq!(fx.spot_shape(), (Some(circle), 1), "聚光形状应落线程槽并换代际");
-    assert_eq!(lens.shape().as_ref().map(|s| s.kind), Some(ShapeKind::Circle), "放大镜槽不受影响");
+    assert_eq!(
+        fx.spot_shape(),
+        (Some(circle), 1),
+        "聚光形状应落线程槽并换代际"
+    );
+    assert_eq!(
+        lens.shape().as_ref().map(|s| s.kind),
+        Some(ShapeKind::Circle),
+        "放大镜槽不受影响"
+    );
     lens.shutdown();
 }
 
@@ -327,8 +357,16 @@ fn shape_set_for_spotlight_rejects_unusable_polygon() {
             }),
         }),
     ]);
-    srv.message_loop(&mut rx, &tx, &session, &stage, &lens, &fx, &mut crate::keyhook::KeyCtl::detached())
-        .unwrap();
+    srv.message_loop(
+        &mut rx,
+        &tx,
+        &session,
+        &stage,
+        &lens,
+        &fx,
+        &mut crate::keyhook::KeyCtl::detached(),
+    )
+    .unwrap();
     let outs = drain_outbound(&buf);
     assert!(
         outs.iter().any(|m| matches!(m, SidecarOutbound::Degrade(d)

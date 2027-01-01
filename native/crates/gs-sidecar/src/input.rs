@@ -414,12 +414,22 @@ extern "system" {
         h_mod: *mut c_void,
         thread_id: u32,
     ) -> *mut c_void;
-    pub(crate) fn CallNextHookEx(hhk: *mut c_void, n_code: i32, w_param: usize, l_param: isize) -> isize;
+    pub(crate) fn CallNextHookEx(
+        hhk: *mut c_void,
+        n_code: i32,
+        w_param: usize,
+        l_param: isize,
+    ) -> isize;
     pub(crate) fn UnhookWindowsHookEx(hhk: *mut c_void) -> i32;
     pub(crate) fn GetMessageW(lp_msg: *mut Msg, hwnd: *mut c_void, min: u32, max: u32) -> i32;
     pub(crate) fn TranslateMessage(lp_msg: *const Msg) -> i32;
     pub(crate) fn DispatchMessageW(lp_msg: *const Msg) -> isize;
-    pub(crate) fn PostThreadMessageW(id_thread: u32, msg: u32, w_param: usize, l_param: isize) -> i32;
+    pub(crate) fn PostThreadMessageW(
+        id_thread: u32,
+        msg: u32,
+        w_param: usize,
+        l_param: isize,
+    ) -> i32;
     fn GetCursorPos(lp_point: *mut Point) -> i32;
 }
 
@@ -485,8 +495,16 @@ extern "system" fn hook_proc(n_code: i32, w_param: usize, l_param: isize) -> isi
             let suppressed = text_focus() || !master_on();
             // 事件候选与 send_ok 无关（表内 ev 只由 msg/enabled/ws 决定），先取候选再记账；
             // 第二次调用仅让 swallow/bit 消化 send_ok。
-            let (cand, _, _) =
-                swallow_decision(msg, hiword, want, enabled, ws, false, ctx.swallowed, suppressed);
+            let (cand, _, _) = swallow_decision(
+                msg,
+                hiword,
+                want,
+                enabled,
+                ws,
+                false,
+                ctx.swallowed,
+                suppressed,
+            );
             let send_ok = match cand {
                 Some(ev) => ctx.tx.try_send(ev).is_ok(),
                 None => false,

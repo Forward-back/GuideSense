@@ -55,8 +55,8 @@ pub use crate::lensgeom::{
 // `lensctl_state.rs`（AGENTS.md 文件上限 500）。`pub use` 再导出，对外路径不变。
 #[path = "lensctl_state.rs"]
 mod state;
-pub use state::{LensLauncher, LensShared, LensStatus};
 use state::close_lens;
+pub use state::{LensLauncher, LensShared, LensStatus};
 
 /// 放大镜 UI 线程主循环：泵消息 → 按请求开/关/跟随。
 ///
@@ -103,8 +103,8 @@ pub fn run_lens_loop(shared: &Arc<LensShared>) {
             continue;
         };
         // bounds 每拍算一次：既用于把透镜夹进当前显示器，也直接喂给 `update`。
-        let bounds = cursor
-            .and_then(|c| monitor_bounds(c).map(|(work, mon)| pick_bounds(work, mon, c)));
+        let bounds =
+            cursor.and_then(|c| monitor_bounds(c).map(|(work, mon)| pick_bounds(work, mon, c)));
         let (want, over_monitor) = clamp_to_monitor(planned, bounds);
         if over_monitor {
             // 只在真的夹了时留诊断（否则每拍分配字符串）。
@@ -280,13 +280,20 @@ impl LensCtl {
 
     /// 设定放大镜参数（`magnifier.set` 的真消费点）。宽高越界在此夹紧。
     /// 返回 `true` = 本次调用启动了放大镜线程（关→开边沿）。
-    pub fn set_params(&self, enabled: bool, zoom: f32, width_logical: f32, height_logical: f32) -> bool {
+    pub fn set_params(
+        &self,
+        enabled: bool,
+        zoom: f32,
+        width_logical: f32,
+        height_logical: f32,
+    ) -> bool {
         let (w, h, clamped) = clamp_size(width_logical, height_logical);
         // 控制面显式下发即重新起算建窗重试：放弃态只压住自动重试，不该挡住用户的下一次请求。
         self.shared.set_giveup(None);
         if clamped {
-            self.shared
-                .note_error(format!("magnifier 尺寸 {width_logical}×{height_logical} 越界，已夹到 {w}×{h}"));
+            self.shared.note_error(format!(
+                "magnifier 尺寸 {width_logical}×{height_logical} 越界，已夹到 {w}×{h}"
+            ));
         }
         let prev = self.shared.set_request(LensReq {
             enabled,
@@ -350,7 +357,11 @@ impl LensCtl {
     /// 停止线程并 join（超时 detach）。幂等。
     pub fn shutdown(&self) {
         self.shared.stop.store(true, Ordering::SeqCst);
-        let handle = self.thread.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let handle = self
+            .thread
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         let Some(h) = handle else { return };
         let deadline = std::time::Instant::now() + JOIN_TIMEOUT;
         while !h.is_finished() && std::time::Instant::now() < deadline {

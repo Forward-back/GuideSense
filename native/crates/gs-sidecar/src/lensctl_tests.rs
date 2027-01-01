@@ -223,7 +223,11 @@ fn monitor_span_clamps_oversized_lens() {
     let (c2, _) = clamp_to_monitor(want, Some([0, 0, 800, 600]));
     assert_eq!((c2.width_px, c2.height_px), (800, 600));
     // 无 bounds（cursor==0 / Enum 失败）或非法跨度：原样返回
-    assert_eq!(clamp_to_monitor(want, None), (want, false), "无跨度信息不改计划");
+    assert_eq!(
+        clamp_to_monitor(want, None),
+        (want, false),
+        "无跨度信息不改计划"
+    );
     assert_eq!(
         clamp_to_monitor(want, Some([0, 0, 0, 0])),
         (want, false),

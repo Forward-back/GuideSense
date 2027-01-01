@@ -30,12 +30,51 @@ fn fingerprint_tracks_every_visible_input() {
         shape_gen: 3,
     };
     assert_eq!(base, base);
-    assert_ne!(Fingerprint { cursor: (301, 400), ..base }, base, "光标移动要重画");
-    assert_ne!(Fingerprint { radius_phys: 201, ..base }, base);
-    assert_ne!(Fingerprint { feather_phys: 39, ..base }, base);
-    assert_ne!(Fingerprint { dim_alpha: 141, ..base }, base);
-    assert_ne!(Fingerprint { shape_gen: 4, ..base }, base, "换形状必须重画");
-    assert_ne!(Fingerprint { monitor: [0, 0, 2560, 1440], ..base }, base, "换显示器要重画");
+    assert_ne!(
+        Fingerprint {
+            cursor: (301, 400),
+            ..base
+        },
+        base,
+        "光标移动要重画"
+    );
+    assert_ne!(
+        Fingerprint {
+            radius_phys: 201,
+            ..base
+        },
+        base
+    );
+    assert_ne!(
+        Fingerprint {
+            feather_phys: 39,
+            ..base
+        },
+        base
+    );
+    assert_ne!(
+        Fingerprint {
+            dim_alpha: 141,
+            ..base
+        },
+        base
+    );
+    assert_ne!(
+        Fingerprint {
+            shape_gen: 4,
+            ..base
+        },
+        base,
+        "换形状必须重画"
+    );
+    assert_ne!(
+        Fingerprint {
+            monitor: [0, 0, 2560, 1440],
+            ..base
+        },
+        base,
+        "换显示器要重画"
+    );
 }
 
 #[test]
@@ -79,10 +118,17 @@ fn vertex_cache_keyed_by_shape_and_radius() {
     // 同一形状换算两次结果必须一致（缓存命中路径与未命中路径同值，否则尺寸变化时会跳形）。
     let first = painter.local.clone();
     painter.rebuild_local(Some(&spec(ShapeKind::Heart, Vec::new())), 400, 96);
-    assert_eq!(painter.local.len(), first.len(), "半径变化只缩放坐标，点数不该变");
+    assert_eq!(
+        painter.local.len(),
+        first.len(),
+        "半径变化只缩放坐标，点数不该变"
+    );
     // `rebuild_local` 收的是**半径**，外接方边长 = 2r：这里 r=400 ⇒ 顶点落在 0..=800。
     assert!(
-        painter.local.iter().all(|(x, y)| (0.0..=800.0).contains(x) && (0.0..=800.0).contains(y)),
+        painter
+            .local
+            .iter()
+            .all(|(x, y)| (0.0..=800.0).contains(x) && (0.0..=800.0).contains(y)),
         "顶点必须落在 2r 外接方内"
     );
     assert!(
@@ -96,11 +142,24 @@ fn vertex_cache_keyed_by_shape_and_radius() {
 /// 用户看到圆却以为自己画的是多边形。必须有一条 `take_note` 可取的诊断。
 fn degenerate_shape_reports_a_note_and_falls_back_to_circle() {
     let mut painter = SpotPainter::default();
-    painter.rebuild_local(Some(&spec(ShapeKind::Polygon, vec![0.0, 0.0, 1.0, 1.0])), 200, 96);
-    assert!(painter.local.is_empty(), "退化多边形应回空表（由 spotmask 画圆）");
+    painter.rebuild_local(
+        Some(&spec(ShapeKind::Polygon, vec![0.0, 0.0, 1.0, 1.0])),
+        200,
+        96,
+    );
+    assert!(
+        painter.local.is_empty(),
+        "退化多边形应回空表（由 spotmask 画圆）"
+    );
     let note = painter.take_note().expect("退化必须有诊断");
-    assert!(painter.take_note().is_none(), "一条诊断只取一次，不得每帧重复刷");
-    assert!(note.contains("顶点") || note.contains("失败"), "文案不贴合：{note}");
+    assert!(
+        painter.take_note().is_none(),
+        "一条诊断只取一次，不得每帧重复刷"
+    );
+    assert!(
+        note.contains("顶点") || note.contains("失败"),
+        "文案不贴合：{note}"
+    );
 }
 
 #[test]
@@ -110,7 +169,10 @@ fn null_shape_means_default_circle() {
     painter.rebuild_local(Some(&spec(ShapeKind::Star, Vec::new())), 200, 96);
     assert!(!painter.local.is_empty());
     painter.rebuild_local(None, 200, 96);
-    assert!(painter.local.is_empty(), "回默认圆走 spotmask 的圆分支，不该留旧顶点");
+    assert!(
+        painter.local.is_empty(),
+        "回默认圆走 spotmask 的圆分支，不该留旧顶点"
+    );
     assert!(painter.take_note().is_none(), "回默认是正常语义，不是错误");
 }
 
@@ -118,7 +180,8 @@ fn null_shape_means_default_circle() {
 /// 限频常量落在「≤30fps」这一档：太短等于没限，太长会被肉眼看出拖影。
 fn submit_interval_is_capped_at_30fps() {
     assert!(
-        SPOT_MIN_SUBMIT >= Duration::from_millis(30) && SPOT_MIN_SUBMIT <= Duration::from_millis(40),
+        SPOT_MIN_SUBMIT >= Duration::from_millis(30)
+            && SPOT_MIN_SUBMIT <= Duration::from_millis(40),
         "聚光限频应约 33ms，实际 {SPOT_MIN_SUBMIT:?}"
     );
 }
@@ -129,7 +192,11 @@ fn submit_interval_is_capped_at_30fps() {
 fn style_defaults_are_within_clamp_band() {
     let d = SpotStyle::default();
     assert_eq!(d, SpotStyle::default().clamped());
-    let nan = SpotStyle { radius_logical: f32::NAN, dim: f32::NAN, feather_logical: f32::NAN };
+    let nan = SpotStyle {
+        radius_logical: f32::NAN,
+        dim: f32::NAN,
+        feather_logical: f32::NAN,
+    };
     assert_eq!(nan.clamped(), d, "NaN 应整体回落默认");
 }
 
@@ -141,7 +208,10 @@ fn band_stays_pending_until_placement_succeeds() {
     let mut painter = SpotPainter::default();
     painter.fresh = true;
     assert!(painter.band_pending());
-    assert!(!painter.place_below(HWND(std::ptr::null_mut())), "没有层就谈不上落位");
+    assert!(
+        !painter.place_below(HWND(std::ptr::null_mut())),
+        "没有层就谈不上落位"
+    );
     assert!(painter.band_pending(), "落位没成功不得清待办");
     painter.mark_placed();
     assert!(!painter.band_pending());
@@ -176,7 +246,11 @@ fn spot_shape_and_generation_are_never_torn() {
         for _ in 0..6000 {
             let (shape, gen) = reader_shared.spot_shape();
             if shape != expected(gen) {
-                bad = Some(format!("gen={gen} 期望 {:?}，实到 {:?}", expected(gen).map(|s| s.kind), shape.map(|s| s.kind)));
+                bad = Some(format!(
+                    "gen={gen} 期望 {:?}，实到 {:?}",
+                    expected(gen).map(|s| s.kind),
+                    shape.map(|s| s.kind)
+                ));
                 break;
             }
         }

@@ -5,6 +5,7 @@ import type { AnchorCreated } from "./AnchorCreated.js";
 import type { AnchorUpdate } from "./AnchorUpdate.js";
 import type { Degrade } from "./Degrade.js";
 import type { Fatal } from "./Fatal.js";
+import type { FxSpotShown } from "./FxSpotShown.js";
 import type { Health } from "./Health.js";
 import type { HelloAck } from "./HelloAck.js";
 import type { InputPassthrough } from "./InputPassthrough.js";
@@ -15,4 +16,4 @@ import type { ZoomState } from "./ZoomState.js";
  * 下行联合。`ViewFrame` 不在这里——它只有二进制载荷（frame_record），
  * 出现在 JSON 联合里属于协议违例。
  */
-export type SidecarOutbound = { "kind": "hello_ack" } & HelloAck | { "kind": "input.shortcut" } & InputShortcut | { "kind": "input.passthrough" } & InputPassthrough | { "kind": "zoom.state" } & ZoomState | { "kind": "anchor.created" } & AnchorCreated | { "kind": "anchor.update" } & AnchorUpdate | { "kind": "degrade" } & Degrade | { "kind": "health" } & Health | { "kind": "fatal" } & Fatal;
+export type SidecarOutbound = { "kind": "hello_ack" } & HelloAck | { "kind": "input.shortcut" } & InputShortcut | { "kind": "input.passthrough" } & InputPassthrough | { "kind": "zoom.state" } & ZoomState | { "kind": "anchor.created" } & AnchorCreated | { "kind": "anchor.update" } & AnchorUpdate | { "kind": "degrade" } & Degrade | { "kind": "health" } & Health | { "kind": "fatal" } & Fatal | { "kind": "fx.spot.shown" } & FxSpotShown;

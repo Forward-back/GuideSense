@@ -68,6 +68,8 @@ pub enum MsgKind {
     Health,
     /// fatal（0x89）
     Fatal,
+    /// fx.spot.shown（下行 0x8A，聚光压暗层上屏/下屏边沿）
+    FxSpotShown,
 }
 
 impl MsgKind {
@@ -102,6 +104,7 @@ impl MsgKind {
             MsgKind::Degrade => 0x87,
             MsgKind::Health => 0x88,
             MsgKind::Fatal => 0x89,
+            MsgKind::FxSpotShown => 0x8A,
         }
     }
 
@@ -136,6 +139,7 @@ impl MsgKind {
             0x87 => MsgKind::Degrade,
             0x88 => MsgKind::Health,
             0x89 => MsgKind::Fatal,
+            0x8A => MsgKind::FxSpotShown,
             _ => return None,
         })
     }
@@ -171,6 +175,7 @@ impl MsgKind {
             MsgKind::Degrade => "degrade",
             MsgKind::Health => "health",
             MsgKind::Fatal => "fatal",
+            MsgKind::FxSpotShown => "fx.spot.shown",
         }
     }
 
@@ -184,7 +189,7 @@ impl MsgKind {
 mod tests {
     use super::*;
 
-    const ALL: [MsgKind; 28] = [
+    const ALL: [MsgKind; 29] = [
         MsgKind::Hello,
         MsgKind::ConfigUpdate,
         MsgKind::MasterSet,
@@ -213,6 +218,7 @@ mod tests {
         MsgKind::Degrade,
         MsgKind::Health,
         MsgKind::Fatal,
+        MsgKind::FxSpotShown,
     ];
 
     /// code ↔ from_code 双射，且上行/下行段不许串门。

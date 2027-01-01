@@ -13,7 +13,7 @@ import { EventEmitter } from "node:events";
 import { spawn, type ChildProcess } from "node:child_process";
 import { PROTOCOL_VERSION } from "@guidesense/shared";
 import { SidecarClient } from "./client.js";
-import { FrameCodecError, MessageType, shortcutFromPayload } from "./frames.js";
+import { FrameCodecError, MessageType, shortcutFromPayload, spotShownFromPayload } from "./frames.js";
 import { ReconnectBudget } from "./backoff.js";
 import { Outbox } from "./outbox.js";
 import { tokenToU64 } from "./token.js";
@@ -190,6 +190,14 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 				const info = degradeFromMessage(msg as unknown as Record<string, unknown>);
 				this.liveDegrades = upsertDegrade(this.liveDegrades, info);
 				this.emit("degrade", info.feature, info.reason);
+			} else if (msg.kind === "fx.spot.shown") {
+				// 批 5C C2.5：聚光压暗层的上屏/下屏边沿。压暗层是特效线程建的 Rust 分层窗，
+				// 控制面光看设置提交时机不知道「亮了没有」（建层在下一拍，失败还退避重试），
+				// 故由 sidecar 在边沿上发一条。本层不判层序，只收口字段并转发（消费侧
+				// `state.onSpotShownEdge`）。放在 `client !== this.client` 守卫之后：
+				// 旧连接的迟到边沿不得重排新连接的层序。
+				const ev = spotShownFromPayload(msg as unknown as Record<string, unknown>);
+				if (ev) this.emit("fxSpotShown", ev.shown, ev.gen);
 			} else if (msg.kind === "input.shortcut") {
 				// 批 3：钩子解析出的快捷键动作（Rust 是真相源，动作表漂移由单测钉住）。
 				// 抬起沿也转发：是否只在按下沿触发由消费侧（hotkeys.dispatchHotkeyAction）决定，

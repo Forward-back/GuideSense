@@ -71,13 +71,21 @@ fn chord_table_covers_every_default_binding() {
 #[test]
 fn chord_requires_modifiers_and_shift_only_for_clear_layer() {
     assert_eq!(chord_action(0x58, false), None, "Ctrl+Alt+X 未绑任何动作");
-    assert_eq!(chord_action(0x47, true), None, "Ctrl+Alt+Shift+G 未绑任何动作");
+    assert_eq!(
+        chord_action(0x47, true),
+        None,
+        "Ctrl+Alt+Shift+G 未绑任何动作"
+    );
     // 按住 Shift 改大小写不改变其它绑定
     assert_eq!(dec(DOWN, 0x50, true, true, true), sc("togglePen", true));
     // 少一个修饰键就放行（Ctrl+Z 撤销、Alt+F4 都不该被吞）
     assert_eq!(dec(DOWN, 0x5A, true, false, false), IGNORE);
     assert_eq!(dec(DOWN, 0x5A, false, true, false), IGNORE);
-    assert_eq!(dec(DOWN, VK_C, true, true, false), IGNORE, "Ctrl+Alt+C 未绑定：放行");
+    assert_eq!(
+        dec(DOWN, VK_C, true, true, false),
+        IGNORE,
+        "Ctrl+Alt+C 未绑定：放行"
+    );
 }
 
 /// `Esc`：只报按下、不吞（PRD FR-03:118 仅标注态有效，是否生效由控制平面判定）。
@@ -95,7 +103,10 @@ fn escape_reports_down_only_and_never_swallows() {
         }
     );
     assert_eq!(dec(UP, VK_ESCAPE, false, false, false), IGNORE);
-    assert_eq!(dec(SYS_DOWN, VK_ESCAPE, false, false, false), dec(DOWN, VK_ESCAPE, false, false, false));
+    assert_eq!(
+        dec(SYS_DOWN, VK_ESCAPE, false, false, false),
+        dec(DOWN, VK_ESCAPE, false, false, false)
+    );
 }
 
 /// OCR 批 3 #1/#6 的形状回归：吞键结论由 [`should_swallow`] 给出——有事件必须投成功才吞，
@@ -132,7 +143,11 @@ fn auto_repeat_swallows_without_emitting() {
         let again = dec_down(DOWN, 0x50, true, true, false);
         assert_eq!(
             again,
-            KeyDecision { emit: None, swallow: true, mark: Mark::Keep },
+            KeyDecision {
+                emit: None,
+                swallow: true,
+                mark: Mark::Keep
+            },
             "连发：继续吞、不再产出事件"
         );
     }
@@ -145,7 +160,11 @@ fn orphan_up_of_swallowed_chord_is_swallowed_by_the_down_bit() {
     let up = dec_down(UP, 0x50, false, false, false);
     assert_eq!(
         up,
-        KeyDecision { emit: None, swallow: true, mark: Mark::Clear },
+        KeyDecision {
+            emit: None,
+            swallow: true,
+            mark: Mark::Clear
+        },
         "曾被吞的抬起：吞掉并清按下位"
     );
     // 没被吞过的抬起（正常打字）仍然放行

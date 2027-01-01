@@ -76,13 +76,19 @@ impl LensShared {
 
     /// 记最近一次失败原因（后写覆盖前写；诊断用，不做累加）。
     pub fn note_error(&self, msg: impl Into<String>) {
-        *self.last_error.lock().unwrap_or_else(PoisonError::into_inner) = Some(msg.into());
+        *self
+            .last_error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(msg.into());
     }
 
     /// 清掉陈旧诊断（OCR 批 5A：一次瞬时失败若永不清理，之后健康的透镜也会一直被
     /// 报成「有错误」）。只在建窗成功后调用。
     pub fn clear_error(&self) {
-        *self.last_error.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self
+            .last_error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// 当前被放弃重试的键（None = 未放弃）。
@@ -110,7 +116,10 @@ impl LensShared {
 
     /// 取当前形状（建窗与换代时贴区域用）。
     pub fn shape_snapshot(&self) -> Option<ShapeSpec> {
-        self.shape.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.shape
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     pub fn shape_gen(&self) -> u64 {
@@ -128,7 +137,11 @@ impl LensShared {
             open: self.open.load(Ordering::SeqCst),
             updates: self.updates.load(Ordering::Relaxed),
             applied: *self.applied.lock().unwrap_or_else(PoisonError::into_inner),
-            last_error: self.last_error.lock().unwrap_or_else(PoisonError::into_inner).clone(),
+            last_error: self
+                .last_error
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
         }
     }
 }

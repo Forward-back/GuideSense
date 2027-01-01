@@ -13,7 +13,11 @@
 /** 重排的延时（ms）。特效线程最长 33ms 一拍（`fxspot.rs` 的 `SPOT_MIN_SUBMIT`），
  * 压暗层要等下一拍才建出来；立即重排会跑在建层之前而白做，故留两拍以上余量。
  * 只做一次性延时、不周期运行——关掉聚光时压暗层已销毁，层序自然回来。
- * 定时器由 `state.ts` 的 `scheduleBandReassert` 持有并合并连发（每次设置提交都会判一次）。 */
+ * 定时器由 `state.ts` 的 `scheduleBandReassert` 持有并合并连发（每次设置提交都会判一次）。
+ *
+ * 批 5C C2.5 起这是**兜底**而非唯一触发：真触发源是 sidecar 的 `fx.spot.shown` 边沿
+ * （`state.onSpotShownEdge`）。设置提交那一刻层还没建起来，且建层失败会退避重试，
+ * 单靠延时要么排早（压暗层随后又站到顶部）要么白排；两条路都留着，谁先到都只重排一次。 */
 export const SPOT_BAND_REASSERT_MS = 120;
 
 /**
@@ -23,4 +27,14 @@ export const SPOT_BAND_REASSERT_MS = 120;
  */
 export function needsTopmostBandReassert(enabled: boolean, spotlight: boolean): boolean {
 	return enabled && spotlight;
+}
+
+/**
+ * `fx.spot.shown` 边沿的去重键（批 5C C2.5）。
+ *
+ * 键 = `shown:gen`，判据是**相等即重复**，不是「代际小即迟到」：`gen` 只在 sidecar 进程内
+ * 单调递增，sidecar 重启后归 1，按大小过滤会把重启之后所有真边沿全部丢掉（层序从此再不重排）。
+ */
+export function spotEdgeKey(shown: boolean, gen: number): string {
+	return `${shown}:${gen}`;
 }

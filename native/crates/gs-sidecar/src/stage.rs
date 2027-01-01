@@ -329,7 +329,9 @@ impl StageRuntime {
         seen: Option<u64>,
     ) -> Option<(u64, gs_win::state::ZoomParams)> {
         let c = self.cfg.lock().unwrap_or_else(PoisonError::into_inner);
-        c.version.filter(|v| Some(*v) != seen).map(|v| (v, c.params))
+        c.version
+            .filter(|v| Some(*v) != seen)
+            .map(|v| (v, c.params))
     }
 
     pub fn quit_requested(&self) -> bool {

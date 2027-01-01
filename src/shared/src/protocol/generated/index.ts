@@ -17,6 +17,7 @@ export * from "./DegradeInfo.js";
 export * from "./ErrorCode.js";
 export * from "./Fatal.js";
 export * from "./FxSet.js";
+export * from "./FxSpotShown.js";
 export * from "./FxStyleParams.js";
 export * from "./GeometryKind.js";
 export * from "./Health.js";

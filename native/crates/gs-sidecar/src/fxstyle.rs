@@ -40,8 +40,12 @@ pub const KEY_HIDE_SYSTEM_CURSOR: &str = "hideSystemCursor";
 /// 单独读隐藏系统光标位（它不是样式，折进 `style_from_json` 会让「样式」函数名不副实）。
 /// 缺键返回 `None` = 保持现状；类型不符返回 `Some(false)` 并让调用方记诊断。
 pub fn hide_flag_from_json(v: &Value) -> (Option<bool>, Option<String>) {
-    let Some(obj) = v.as_object() else { return (None, None) };
-    let Some(raw) = obj.get(KEY_HIDE_SYSTEM_CURSOR) else { return (None, None) };
+    let Some(obj) = v.as_object() else {
+        return (None, None);
+    };
+    let Some(raw) = obj.get(KEY_HIDE_SYSTEM_CURSOR) else {
+        return (None, None);
+    };
     match raw.as_bool() {
         Some(b) => (Some(b), None),
         None => (
@@ -70,14 +74,42 @@ pub fn style_from_json(v: &Value) -> (RingStyle, RippleStyle, Vec<String>) {
     // 逻辑像素，最坏组合（内径 160 → 中心线 161、环宽 40 取半 20、幅度 0.5 → +80.5、呼吸 2、
     // 抗锯齿余量约 3）约 266，仍装得下。放到 200/1.0 时最坏要 380+，环会被缓冲边缘切成
     // 直线弧，而且**没有任何诊断**——用户只看到一个被切平的环。
-    read_clamped(obj, KEY_INNER_RADIUS, 0.0, 160.0, &mut ring.inner_radius_logical, &mut notes);
-    read_clamped(obj, KEY_THICKNESS, 1.0, 40.0, &mut ring.thickness_logical, &mut notes);
-    read_clamped(obj, KEY_AMPLITUDE, 0.0, 0.5, &mut ring.amplitude, &mut notes);
+    read_clamped(
+        obj,
+        KEY_INNER_RADIUS,
+        0.0,
+        160.0,
+        &mut ring.inner_radius_logical,
+        &mut notes,
+    );
+    read_clamped(
+        obj,
+        KEY_THICKNESS,
+        1.0,
+        40.0,
+        &mut ring.thickness_logical,
+        &mut notes,
+    );
+    read_clamped(
+        obj,
+        KEY_AMPLITUDE,
+        0.0,
+        0.5,
+        &mut ring.amplitude,
+        &mut notes,
+    );
     read_clamped(obj, KEY_LOBES, 0.0, 24.0, &mut ring.lobes, &mut notes);
     read_clamped(obj, KEY_FREQUENCY, 0.0, 24.0, &mut ring.lobes, &mut notes);
     // 设置页（settings.ts:56）与 PRD:159 用的是 frequency，所以它必须排在 lobes 之后：
     // 同帧两者都在时以 frequency 为准，别让别名把用户改的值盖掉。
-    read_clamped(obj, KEY_SMOOTHNESS, 0.0, 1.0, &mut ring.smoothness, &mut notes);
+    read_clamped(
+        obj,
+        KEY_SMOOTHNESS,
+        0.0,
+        1.0,
+        &mut ring.smoothness,
+        &mut notes,
+    );
     if let Some(v) = obj.get(KEY_COLOR) {
         // 类型不符也要留话（OCR 批 5B 低危 11）：静默走默认色会让控制面收到「样式已生效」
         // 的 Health，画出来却是另一个颜色。
@@ -141,7 +173,9 @@ pub fn spot_style_from_json(v: &Value) -> (Option<SpotStyle>, Vec<String>) {
     let Some(sp) = raw.as_object() else {
         return (
             Some(SpotStyle::default()),
-            vec![format!("{KEY_SPOT} 不是对象（{raw}），已用内置默认聚光样式")],
+            vec![format!(
+                "{KEY_SPOT} 不是对象（{raw}），已用内置默认聚光样式"
+            )],
         );
     };
     let mut spot = SpotStyle::default();
@@ -156,7 +190,14 @@ pub fn spot_style_from_json(v: &Value) -> (Option<SpotStyle>, Vec<String>) {
         &mut spot.radius_logical,
         &mut notes,
     );
-    read_clamped(sp, KEY_SPOT_DIM, SPOT_DIM_MIN, SPOT_DIM_MAX, &mut spot.dim, &mut notes);
+    read_clamped(
+        sp,
+        KEY_SPOT_DIM,
+        SPOT_DIM_MIN,
+        SPOT_DIM_MAX,
+        &mut spot.dim,
+        &mut notes,
+    );
     read_clamped(
         sp,
         KEY_SPOT_FEATHER,

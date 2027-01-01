@@ -1,0 +1,149 @@
+Review complete: 8 finding(s) across 34 selected item(s).
+
+─── src/main/src/sidecar/supervisor.ts:199-200 ───
+[maintainability · low] The payload is coerced inline with an unchecked cast instead of the
+typed-mirror + payload-parser convention used by the other control kinds (`shortcutFromPayload` in
+`frames.ts`, `DegradeMsg`/`InputShortcutMsg` in `types.ts`; `ControlIn` has no `FxSpotShownMsg`
+variant). Two concrete consequences:
+- `Number(s.gen ?? 0)` returns `NaN` for a non-numeric `gen`; `NaN` then enters the dedupe key in
+`state.ts` (`true:NaN`), so every subsequent edge with a drifted payload compares equal and is
+silently dropped.
+- `s.shown === true` treats a missing `shown` as `false`, which emits a bogus down-edge and cancels
+`state.ts`'s pending band reassert on a malformed frame.
+
+Suggest收口 into a `spotShownFromPayload` helper (like `shortcutFromPayload`) that returns `null` on
+drift and validates both fields before emitting.
+
+- 				const s = msg as { shown?: boolean; gen?: number };
+- 				this.emit("fxSpotShown", s.shown === true, Number(s.gen ?? 0));
++ 				const s = msg as { shown?: unknown; gen?: unknown };
++ 				if (typeof s.shown !== "boolean") return; // 协议漂移：不猜边沿方向
++ 				const gen = typeof s.gen === "number" && Number.isFinite(s.gen) ? s.gen : 0;
++ 				this.emit("fxSpotShown", s.shown, gen);
+
+
+─── native/crates/gs-sidecar/src/fxspot.rs:106-108 ───
+[bug · low] `is_live` returns `layer.is_some()`, but the field is set as soon as `SpotLayer::open`
+succeeds — before any `UpdateLayeredWindow` submit has succeeded. If `paint` keeps failing (submit
+denied / non-interactive session), `spot_edge_action` reports `shown = true` for a layer that never
+appears on screen, and the off-edge never comes; that is exactly the case the message doc says the
+judge must exclude ("判据不能是 `req.spotlight`——建层失败或退避中那一层并不存在", plus "true = 压暗层已上屏并开始绘制").
+`SpotPainter::is_up()` (backed by `SpotLayer::is_shown()`, i.e. a successful `submit`) already
+expresses "really on screen"; use it here so the edge reflects the visible state rather than window
+creation.
+
+      pub fn is_live(&self) -> bool {
+-         self.layer.is_some()
++         self.is_up()
+      }
+
+
+─── native/crates/gs-sidecar/src/fxloop.rs:286-288 ───
+[bug · low] The edge is consumed (`*reported = Some(shown)`) *before* knowing whether
+`fx.spot.shown` was actually written. `report_spot_shown` swallows a write failure
+(`PumpWriter::write` returns `WouldBlock` when the 2048-entry pump queue is full, `BrokenPipe` when
+the pump is already dead) and only records an error, so the edge is lost for good: the state machine
+now believes the control plane knows `shown = true`, so it will never re-send it until the next
+hide/show transition. The documented fallback (`onSettingsChanged` → `SPOT_BAND_REASSERT_MS`) only
+runs on a settings submit, so a dropped up-edge leaves the Electron annotation layer / toolbar
+sitting under the dark overdrive until the user happens to re-submit settings — which is exactly the
+layer-order defect this feature is meant to fix. Suggest making `report_spot_shown` report success
+and only consume the edge when the frame went out (optionally rate-limiting the retry so a
+backpressured pipe isn't hammered every tick).
+
++         // 只有真的写出去了才吃掉边沿：写失败（pump 队列满 / 管道已断）时保留状态下一拍重试，
++         // 否则控制面永远收不到这次上屏沿，层序要等到下一次设置提交才被兜底重排。
++         if shared.report_spot_shown(shown, g) {
+-         *reported = Some(shown);
++             *reported = Some(shown);
+-         *gen = g;
++             *gen = g;
+-         shared.report_spot_shown(shown, g);
++         }
+
+
+─── native/crates/gs-sidecar/src/fxctl.rs:177-179 ───
+[maintainability · low] `note_error` writes into the single `FxShared::last_error` slot, which is
+the *layer*-failure diagnostic: `server_degrade.rs::fx_degrade_detail(want_visible, visible,
+last_error)` turns it into a user-facing `Degrade(Overlay)` ("光标特效未生效" + suggestion "关掉再打开任一特效可重试"),
+and the slot is sticky — nothing clears it except `clear_error()` on a ring `FxLayer::open` success
+(`fxloop.rs:114`). So a transient transport failure (pump queue full → `WouldBlock`) would persist
+and later be reported as a spotlight/overlay degrade whose detail and advice have nothing to do with
+the real cause, while also clobbering a genuine layer error such as "聚光上屏失败…". A pipe write failure
+is a transport problem, not an FX-layer fault — log it with `eprintln!` (or keep it out of the
+degrade slot) so `last_error` stays truthful.
+
+          if let Err(e) = write_bytes(&sink, &framed) {
+-             self.note_error(format!("fx.spot.shown 上行失败：{e}"));
++             // 传输层失败不计入 `last_error`（那是图层故障槽，会被心跳升成用户可见 Degrade）。
++             eprintln!("[fx] fx.spot.shown 上行失败：{e}");
+          }
+
+
+─── src/main/src/spotlight-policy.ts:38-40 ───
+[maintainability · medium] `spotEdgeKey` is exported here but has zero callers (`state.ts` inlines
+the identical `` `${shown}:${gen}` `` key). The edge-key format now lives in two places while the
+module header claims this file is the single source of truth for spotlight band policy, and the
+exported helper also has no test although it was clearly factored out for testability. Suggest
+having `onSpotShownEdge` import `spotEdgeKey` (or delete the unused export) and add a small unit
+test asserting the key is `shown:gen` and that `gen` resets do not collide with monotonic
+assumptions.
+
+
+
+─── src/main/src/state.ts:158-159 ───
+[bug · medium] `lastSpotEdge` is module-level and never reset when the sidecar reconnects/restarts,
+while `gen` restarts at 1 in every new sidecar process (`fxloop.rs`: `spot_gen` starts at 0, first
+off→on edge reports `gen = 1`). If the previous process died while the dim layer was on screen, the
+last consumed key is `true:1`, and the first edge after restart is also `true:1` → it is dropped as
+a duplicate, so the event-driven reassert never fires (only the 120ms fallback in
+`onSettingsChanged` masks it). Equality-only dedup is safe within one connection but not across
+process boundaries; either reset the key on connection change (e.g. when `status === "online"`
+replays settings in `index.ts`) or include a connection epoch in the key. Also prefer reusing
+`spotEdgeKey` from `spotlight-policy.ts` instead of re-building the key inline.
+
+- +	const key = `${shown}:${gen}`;
++ +	const key = spotEdgeKey(shown, gen);
+  +	if (key === lastSpotEdge) return; // 同一边沿重复到达（重连补发/帧重放）
+
+
+─── src/main/src/state.ts:161-162 ───
+[bug · medium] The edge path still goes through `scheduleBandReassert()`, which does `clearTimeout`
++ a fresh 120 ms `setTimeout`. So (a) the doc above says "上屏沿立即重排本进程置顶带", but the reassert actually
+lands ~120 ms after the layer is already on screen (annotation layer/toolbar stay dimmed that long),
+and (b) `spotlight-policy.ts` claims "两条路都留着，谁先到都只重排一次", yet an edge arriving at t=30 ms *restarts*
+the fallback timer scheduled at t=0 and pushes it to t=150 ms — the primary trigger ends up slower
+than the guess timeout it was meant to replace.
+
+The 120 ms rationale in `spotlight-policy.ts` ("压暗层要等下一拍才建出来") does not apply here: `fxloop.rs`
+emits the edge after `spot.tick()` has already created/painted the layer, so reasserting at edge
+time is safe. Suggest reasserting directly on the `shown` edge and cancelling the pending fallback
+timer.
+
+- 	if (shown) scheduleBandReassert();
+- 	else cancelBandReassert();
++ 	if (shown) {
++ 		cancelBandReassert(); // 边沿已是「层已上屏」的真相，不必再等 120ms 兜底；也避免把待办往后推
++ 		appState.windows?.reassertTopmostBand();
++ 	} else cancelBandReassert();
+
+
+─── native/crates/gs-sidecar/src/fxloop.rs:61-61 ───
+[bug · medium] `spot_gen` is a local of `run_fx_loop`, and `FxCtl`/`FxShared` is created per
+connection (`server_conn.rs::serve_conn`, `serve_stdio`), so `gen` restarts at 0 on every
+connection, on every fx-thread respawn (after a panic), and on process restart. That contradicts the
+contract the message is documented with (`FxSpotShown`: "每次由不亮到亮 +1，控制面据此丢弃迟到的旧边沿", and `status.ts`
+says "sidecar 进程内单调"), and it defeats the consumer's de-dup: `state.onSpotShownEdge` keys on
+`${shown}:${gen}` with "equal = duplicate", so a stale `true:1` left behind when the previous
+connection's off-edge write failed (pipe already broken) makes the new connection's first `true:1`
+be dropped as a duplicate — the band reassert is then never scheduled and the dim layer keeps
+covering the annotation/toolbar windows until some unrelated settings change.
+
+Move the counter into shared state that outlives a single loop/connection (e.g. an `AtomicU64` on
+`FxShared`, or a process-level counter) so that a repeated key can never be produced while the
+process is alive.
+
+-     let mut spot_gen: u64 = 0;
++     // gen 取进程级单调计数器（FxShared 上的 AtomicU64 / static），跨界重连/线程重启后不复用旧值
++     let mut spot_gen: u64 = shared.next_spot_gen();
+

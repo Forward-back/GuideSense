@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use gs_win::lens::release_cursor_hide;
 use gs_win::spotmask::SPOT_DIM_DEFAULT;
 
+use crate::fxloop::spot_edge_action;
 use crate::fxloop::CursorHold;
 
 use super::*;
@@ -22,20 +23,52 @@ fn fake_loop(shared: &Arc<FxShared>) {
 }
 
 fn on() -> FxReq {
-    FxReq { enabled: true, ring: true, ripple: true, ..FxReq::default() }
+    FxReq {
+        enabled: true,
+        ring: true,
+        ripple: true,
+        ..FxReq::default()
+    }
 }
 
 #[test]
 /// 可见位真值表：总开关 off 或两个特效都 off 都不该有层
 fn req_visible_matrix() {
     assert!(!FxReq::default().visible(), "默认全关");
-    assert!(!FxReq { enabled: true, ..FxReq::default() }.visible(), "开着总开关但没勾任何特效");
-    assert!(FxReq { enabled: true, ring: true, ..FxReq::default() }.visible());
-    assert!(FxReq { enabled: true, ripple: true, ..FxReq::default() }.visible());
-    // 批 5C C2：聚光真绘制了，单独勾它也要跑线程（PRD:158 三者可分别开关）
-    assert!(FxReq { enabled: true, spotlight: true, ..FxReq::default() }.visible());
     assert!(
-        !FxReq { enabled: false, spotlight: true, ..FxReq::default() }.visible(),
+        !FxReq {
+            enabled: true,
+            ..FxReq::default()
+        }
+        .visible(),
+        "开着总开关但没勾任何特效"
+    );
+    assert!(FxReq {
+        enabled: true,
+        ring: true,
+        ..FxReq::default()
+    }
+    .visible());
+    assert!(FxReq {
+        enabled: true,
+        ripple: true,
+        ..FxReq::default()
+    }
+    .visible());
+    // 批 5C C2：聚光真绘制了，单独勾它也要跑线程（PRD:158 三者可分别开关）
+    assert!(FxReq {
+        enabled: true,
+        spotlight: true,
+        ..FxReq::default()
+    }
+    .visible());
+    assert!(
+        !FxReq {
+            enabled: false,
+            spotlight: true,
+            ..FxReq::default()
+        }
+        .visible(),
         "总开关 off 时任何特效都不该有层"
     );
 }
@@ -45,15 +78,38 @@ fn req_visible_matrix() {
 /// 涟漪那条是修正项（OCR 批 5B 中危 4）：按下沿靠采样发现，只开涟漪时若按 50ms 空闲档走，
 /// 一次短点击会被整拍跳过，直接顶到 FR-06 的 ≤50ms 延迟上限。
 fn tick_pause_prefers_follow_rate() {
-    let ring_on = FxReq { enabled: true, ring: true, ..FxReq::default() };
+    let ring_on = FxReq {
+        enabled: true,
+        ring: true,
+        ..FxReq::default()
+    };
     assert_eq!(tick_pause(&ring_on, 0), TICK);
-    let ripple_only = FxReq { enabled: true, ripple: true, ..FxReq::default() };
-    assert_eq!(tick_pause(&ripple_only, 0), TICK, "涟漪开着就得保持 16ms 采样，否则漏按下沿");
-    assert_eq!(tick_pause(&ripple_only, 2), TICK, "波纹还在扩散就得按 16ms 走");
-    let off = FxReq { enabled: true, ..FxReq::default() };
+    let ripple_only = FxReq {
+        enabled: true,
+        ripple: true,
+        ..FxReq::default()
+    };
+    assert_eq!(
+        tick_pause(&ripple_only, 0),
+        TICK,
+        "涟漪开着就得保持 16ms 采样，否则漏按下沿"
+    );
+    assert_eq!(
+        tick_pause(&ripple_only, 2),
+        TICK,
+        "波纹还在扩散就得按 16ms 走"
+    );
+    let off = FxReq {
+        enabled: true,
+        ..FxReq::default()
+    };
     assert_eq!(tick_pause(&off, 0), IDLE_TICK, "三样都没开才该降档");
     // 只开聚光：整幅上传按 16ms 是白烧 CPU，降到 SPOT_TICK（≤30fps，owner 第七轮问答卡）。
-    let spot_only = FxReq { enabled: true, spotlight: true, ..FxReq::default() };
+    let spot_only = FxReq {
+        enabled: true,
+        spotlight: true,
+        ..FxReq::default()
+    };
     assert_eq!(tick_pause(&spot_only, 0), SPOT_TICK);
     assert_eq!(
         tick_pause(&spot_only, 2),
@@ -66,7 +122,10 @@ fn tick_pause_prefers_follow_rate() {
 /// 按下沿：只有「松开→按下」放一条，且波纹开关必须开着；按住不放不连发
 fn click_edge_only_on_rising_edge() {
     assert!(click_edge(false, true, true));
-    assert!(!click_edge(true, true, true), "按住持续为 down，不得每拍放波纹");
+    assert!(
+        !click_edge(true, true, true),
+        "按住持续为 down，不得每拍放波纹"
+    );
     assert!(!click_edge(false, false, true));
     assert!(!click_edge(true, false, true));
     assert!(!click_edge(false, true, false), "波纹开关关掉就不该放");
@@ -75,12 +134,27 @@ fn click_edge_only_on_rising_edge() {
 #[test]
 /// 层边长要同时装下环与波纹；关掉波纹后不需要那么大的层
 fn needed_side_covers_both_effects() {
-    let both = FxReq { enabled: true, ring: true, ripple: true, ..FxReq::default() };
-    let ring_only = FxReq { enabled: true, ring: true, ..FxReq::default() };
+    let both = FxReq {
+        enabled: true,
+        ring: true,
+        ripple: true,
+        ..FxReq::default()
+    };
+    let ring_only = FxReq {
+        enabled: true,
+        ring: true,
+        ..FxReq::default()
+    };
     let ring_side = gs_win::fxpaint::side_logical(&both.style, None);
-    assert!(needed_side(&both) > ring_side, "波纹最大 96 逻辑像素半径必须被层装下");
+    assert!(
+        needed_side(&both) > ring_side,
+        "波纹最大 96 逻辑像素半径必须被层装下"
+    );
     assert_eq!(needed_side(&ring_only), ring_side);
-    assert!(needed_side(&both) <= gs_win::fxpaint::SIDE_MAX_LOGICAL, "别把层开到画不动的尺寸");
+    assert!(
+        needed_side(&both) <= gs_win::fxpaint::SIDE_MAX_LOGICAL,
+        "别把层开到画不动的尺寸"
+    );
 }
 
 #[test]
@@ -94,7 +168,10 @@ fn style_json_clamps_and_notes() {
         "ripple": { "durationMs": 100, "distanceLogicalPx": 30, "color": "red" },
     }));
     let def = RingStyle::default();
-    assert_eq!(ring.inner_radius_logical, 160.0, "500 应夹到上限（上界与层尺寸对齐，见 fxstyle.rs 注释）");
+    assert_eq!(
+        ring.inner_radius_logical, 160.0,
+        "500 应夹到上限（上界与层尺寸对齐，见 fxstyle.rs 注释）"
+    );
     assert_eq!(ring.thickness_logical, 2.0, "范围内的值照收");
     assert_eq!(ring.amplitude, def.amplitude, "非数字保留默认");
     assert_eq!(ring.color, [0xFF, 0x00, 0x00, 0xFF]);
@@ -116,10 +193,20 @@ fn style_json_names_type_mismatches() {
         "color": 123,
         "ripple": "整段是字符串",
     }));
-    assert_eq!(ring.color, RingStyle::default().color, "非字符串颜色不得改色");
+    assert_eq!(
+        ring.color,
+        RingStyle::default().color,
+        "非字符串颜色不得改色"
+    );
     assert_eq!(ripple.duration_ms, RippleStyle::default().duration_ms);
-    assert!(notes.iter().any(|n| n.contains("环颜色不是字符串")), "{notes:?}");
-    assert!(notes.iter().any(|n| n.contains("波纹参数不是对象")), "{notes:?}");
+    assert!(
+        notes.iter().any(|n| n.contains("环颜色不是字符串")),
+        "{notes:?}"
+    );
+    assert!(
+        notes.iter().any(|n| n.contains("波纹参数不是对象")),
+        "{notes:?}"
+    );
 }
 
 #[test]
@@ -154,7 +241,10 @@ fn ctl_spawns_once_and_stop_keeps_thread() {
     assert!(!ctl.set(FxReq::default()), "全关不返回 spawn");
     assert!(ctl.is_running(), "关特效只关层，线程留着等下一次");
     ctl.shutdown();
-    assert!(!ctl.is_running(), "shutdown 后 running 必须落地（否则再也起不来）");
+    assert!(
+        !ctl.is_running(),
+        "shutdown 后 running 必须落地（否则再也起不来）"
+    );
     assert!(!ctl.is_visible());
     assert!(ctl.set(on()), "shutdown 后可以重新起线程");
     ctl.shutdown();
@@ -164,12 +254,19 @@ fn ctl_spawns_once_and_stop_keeps_thread() {
 #[test]
 fn spotlight_only_spawns() {
     let ctl = FxCtl::with_launcher(fake_loop);
-    let spawned = ctl.set(FxReq { enabled: true, spotlight: true, ..FxReq::default() });
+    let spawned = ctl.set(FxReq {
+        enabled: true,
+        spotlight: true,
+        ..FxReq::default()
+    });
     assert!(spawned, "聚光单独开启也必须起线程");
     assert!(ctl.is_running());
     let st = ctl.status();
     assert!(
-        st.last_error.as_deref().map(|e| !e.contains("未实装")).unwrap_or(true),
+        st.last_error
+            .as_deref()
+            .map(|e| !e.contains("未实装"))
+            .unwrap_or(true),
         "聚光已实装，不该再有「未实装」诊断：{:?}",
         st.last_error
     );
@@ -193,7 +290,10 @@ fn spot_shape_slot_bumps_generations() {
     shared.set_spot_shape(Some(heart));
     let (got, gen) = shared.spot_shape();
     assert_eq!(gen, 1);
-    assert_eq!(got.map(|s| s.kind), Some(gs_protocol::messages::ShapeKind::Heart));
+    assert_eq!(
+        got.map(|s| s.kind),
+        Some(gs_protocol::messages::ShapeKind::Heart)
+    );
     assert_eq!(shared.request_gen.load(Ordering::SeqCst), before + 1);
     // `None` = 回默认圆，同样要出声（代际 +1），否则线程还按旧顶点表画。
     shared.set_spot_shape(None);
@@ -212,7 +312,10 @@ fn spot_style_reads_defaults_and_clamps() {
         &json!({ "spotlight": { "radiusLogicalPx": 5000.0, "dim": 3.0, "featherLogicalPx": -4.0 } }),
     );
     let s = s.expect("有对象就该给样式");
-    assert_eq!((s.radius_logical, s.dim, s.feather_logical), (800.0, 0.9, 0.0));
+    assert_eq!(
+        (s.radius_logical, s.dim, s.feather_logical),
+        (800.0, 0.9, 0.0)
+    );
     assert_eq!(notes.len(), 3, "三项越界各一条诊断：{notes:?}");
     // 非数字保留默认并出声（同环/波纹口径：宁可看到旧参数，也不要特效消失）。
     let (s, notes) = spot_style_from_json(&json!({ "spotlight": { "dim": "lots" } }));
@@ -248,7 +351,11 @@ fn cursor_hold_is_balanced() {
         );
         drop(h);
     }
-    assert_eq!(gs_win::lens::cursor_hide_holders(), before, "归还后必须回到原值");
+    assert_eq!(
+        gs_win::lens::cursor_hide_holders(),
+        before,
+        "归还后必须回到原值"
+    );
     // 没持有过时 release 不得乱动（否则会把放大镜的隐藏一起恢复）
     release_cursor_hide();
     assert_eq!(gs_win::lens::cursor_hide_holders(), before);
@@ -266,5 +373,83 @@ fn frequency_and_lobes_share_one_field() {
     assert_eq!(ring.lobes, 9.0, "同帧以设置页键为准，别名不得盖掉用户的值");
     let (ring, _, notes) = style_from_json(&json!({ "frequency": 999 }));
     assert_eq!(ring.lobes, 24.0, "波瓣数夹到 24（再多就画成锯齿了）");
-    assert!(notes.iter().any(|n| n.contains("frequency")), "夹取要留话：{notes:?}");
+    assert!(
+        notes.iter().any(|n| n.contains("frequency")),
+        "夹取要留话：{notes:?}"
+    );
+}
+
+#[test]
+/// 批 5C C2.5：聚光边沿判据只在状态变化时报一条（代际不在此算，见 `spot_gen_never_repeats_within_process`）
+fn spot_edge_action_reports_only_changes() {
+    // 首拍就灭：不发（控制面初始态就是灭的）
+    assert_eq!(spot_edge_action(None, false), None);
+    // 首拍就亮：报上屏沿
+    assert_eq!(spot_edge_action(None, true), Some(true));
+    // 静止在亮态：逐拍都不发
+    assert_eq!(spot_edge_action(Some(true), true), None);
+    // 亮→灭：报灭沿
+    assert_eq!(spot_edge_action(Some(true), false), Some(false));
+    // 灭态持续：不发
+    assert_eq!(spot_edge_action(Some(false), false), None);
+    // 再亮：再报一条上屏沿（消费侧靠代际区分「同一次上屏」的重复边沿）
+    assert_eq!(spot_edge_action(Some(false), true), Some(true));
+}
+
+#[test]
+/// 批 5C C2.5（OCR 中危 8）：代际必须**进程级**单调。特效线程被重拉、控制面重连都复用同一段
+/// 计数；若是线程局部，重启后会出现两条 `true:1`，主进程去重后把第二条真边沿丢掉（层序再不重排）。
+fn spot_gen_never_repeats_within_process() {
+    let a = crate::fxloop::next_spot_gen();
+    let b = crate::fxloop::next_spot_gen();
+    let c = crate::fxloop::next_spot_gen();
+    assert!(a < b && b < c, "代际必须严格递增：{a} {b} {c}");
+    assert!(a >= 1, "代际从 1 起（0 表示从未上屏）：{a}");
+}
+
+#[test]
+/// 批 5C C2.5：`fx.spot.shown` 帧的 type 字节、内部 tag、字段名与 seq 取自注入的分配器
+fn spot_shown_frame_shape_and_unattached_is_silent() {
+    // 未接通道（`serve()` 之前 / 单测）：静默跳过，不 panic 也不记错误
+    let shared = FxShared::default();
+    shared.report_spot_shown(true, 1);
+    assert!(
+        shared.status().last_error.is_none(),
+        "未接 out 时应静默跳过"
+    );
+
+    let buf: Arc<Mutex<std::io::Cursor<Vec<u8>>>> =
+        Arc::new(Mutex::new(std::io::Cursor::new(Vec::new())));
+    let sink: crate::driver::Sink = buf.clone();
+    shared.attach_out(FxOut {
+        sink,
+        seq: Arc::new(AtomicU32::new(7)),
+    });
+    shared.report_spot_shown(true, 2);
+    shared.report_spot_shown(false, 2);
+
+    let bytes = buf
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_ref()
+        .clone();
+    let mut cur = std::io::Cursor::new(bytes);
+    let frames: Vec<_> = std::iter::from_fn(|| gs_protocol::read_frame(&mut cur).ok()).collect();
+    assert_eq!(frames.len(), 2, "两条边沿各一帧");
+    for f in &frames {
+        assert_eq!(f.kind, MsgKind::FxSpotShown.code(), "type 字节必须是 0x8A");
+    }
+    assert_eq!(
+        frames[0].seq, 7,
+        "seq 取自注入的分配器（与驱动/服务器共用，不撞号）"
+    );
+    assert_eq!(frames[1].seq, 8);
+    let v: Value = serde_json::from_slice(&frames[0].payload).unwrap();
+    // 内部 tag 必须在载荷里：`client.ts` 的 parseControlIn 是从 payload 取 kind 的
+    assert_eq!(v["kind"].as_str(), Some("fx.spot.shown"));
+    assert_eq!(v["shown"].as_bool(), Some(true));
+    assert_eq!(v["gen"].as_u64(), Some(2));
+    let v2: Value = serde_json::from_slice(&frames[1].payload).unwrap();
+    assert_eq!(v2["shown"].as_bool(), Some(false));
+    assert_eq!(v2["gen"].as_u64(), Some(2));
 }

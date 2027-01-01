@@ -47,4 +47,10 @@ export interface SupervisorEvents {
 	 * 触发动作」是消费侧 `hotkeys.dispatchHotkeyAction` 的判断，本层不做语义裁决。
 	 */
 	inputShortcut: [action: string, pressed: boolean];
+	/**
+	 * 批 5C C2.5：sidecar 报告聚光压暗层上屏/下屏（`fx.spot.shown` 的边沿）。
+	 * `shown` = 层当前是否已上屏并开始绘制；`gen` = 上屏代际（sidecar 进程内单调，
+	 * 重启归 1）。层序重排的判定在消费侧（`state.onSpotShownEdge`），本层只转发。
+	 */
+	fxSpotShown: [shown: boolean, gen: number];
 }

@@ -3,7 +3,7 @@
  *
  * ⚠ 本文件 MessageType 是 TS 侧唯一枚举处，必须与
  *   native/crates/gs-protocol/src/{kind.rs(MsgKind::code),consts.rs} 逐值一致：
- *   0x01..=0x12 上行（Electron → sidecar），0x80..=0x89 下行（sidecar → Electron）。
+ *   0x01..=0x12 上行（Electron → sidecar），0x80..=0x8A 下行（sidecar → Electron）。
  *   漂移由 scripts/check-protocol.mjs 与 tests/integration/sidecar.test.ts 拦截。
  *   新增消息只允许在既有表追加编码值，已分配值永不复用（线兼容）。
  *
@@ -47,6 +47,7 @@ export const MessageType = {
 	Degrade: 0x87,
 	Health: 0x88,
 	Fatal: 0x89,
+	FxSpotShown: 0x8a,
 } as const;
 export type MessageTypeId = (typeof MessageType)[keyof typeof MessageType];
 
@@ -85,6 +86,7 @@ const WIRE_NAMES: Readonly<Record<number, string>> = {
 	0x87: "degrade",
 	0x88: "health",
 	0x89: "fatal",
+	0x8a: "fx.spot.shown",
 };
 export function wireName(code: number): string | undefined {
 	return WIRE_NAMES[code];
@@ -207,4 +209,18 @@ export function shortcutFromPayload(msg: Record<string, unknown>): { action: str
 	const { action, pressed } = msg as { action?: unknown; pressed?: unknown };
 	if (typeof action !== "string") return null;
 	return { action, pressed: pressed === true };
+}
+
+/**
+ * 读取 `fx.spot.shown` 的载荷（批 5C C2.5）。口径与 `shortcutFromPayload` 一致：帧体是从管道
+ * 解出来的外部输入，在编解码层就收口成强类型，不让 `unknown` 渗进事件层。
+ * `shown` 非布尔 ⇒ `null`——协议漂移时宁可不重排层序，也不能凭缺字段猜出一条**灭沿**
+ * （猜成灭会把还没跑的兜底重排撤掉，反而比不发更糟）；`gen` 非有限数 ⇒ 0（代际只用于去重）。
+ */
+export function spotShownFromPayload(
+	msg: Record<string, unknown>,
+): { shown: boolean; gen: number } | null {
+	const { shown, gen } = msg as { shown?: unknown; gen?: unknown };
+	if (typeof shown !== "boolean") return null;
+	return { shown, gen: typeof gen === "number" && Number.isFinite(gen) ? gen : 0 };
 }

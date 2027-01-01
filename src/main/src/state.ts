@@ -6,7 +6,7 @@
 import { DRAW_STYLE, SETTING_DEFAULTS, translate, type Locale, type SettingIssue } from "@guidesense/shared";
 import { IPC_CHANNELS, okIssueWrap, type IpcDeps } from "./ipc.js";
 import { resolveToolbarVisibility } from "./toolbar-policy.js";
-import { SPOT_BAND_REASSERT_MS, needsTopmostBandReassert } from "./spotlight-policy.js";
+import { SPOT_BAND_REASSERT_MS, needsTopmostBandReassert, spotEdgeKey } from "./spotlight-policy.js";
 import type { HotkeyHandlers } from "./hotkeys.js";
 import type { AppSnapshotDto, SidecarSnapshotDto, ToolStateDto } from "@guidesense/preload/out/channels.js";
 import type { AnnotationHistory } from "./annotation/history.js";
@@ -109,6 +109,9 @@ export function onSettingsChanged(settings: AppSnapshotDto["settings"]): void {
 	// 走 `scheduleBandReassert` 而不是裸 `setTimeout`：本函数在每次设置提交时都会跑
 	// （拖动半径滑杆能连发几十次），裸定时器会把 N 次层序调用堆到 120ms 后一起炸出来，
 	// 且关掉聚光后仍会补一次无用的重排（OCR 批 5C C2 中危）。
+	// 批 5C C2.5：这里只是**兜底**——真触发源是 sidecar 的 `fx.spot.shown` 边沿
+	// （`onSpotShownEdge`）；设置提交时层还没建起来（下一拍才建，失败还带退避重试），
+	// 单靠本时机要么排早了要么排晚了。
 	if (needsTopmostBandReassert(settings.enabled, settings["fx.spotlight"])) scheduleBandReassert();
 	else cancelBandReassert(); // 关聚光/关总开关：撤掉还没跑的待办，别为已销毁的压暗层白排一次层序
 	// 样式整体下发（含 frequency；sidecar 侧夹取并回 Degrade）。副本是为防调用方后续改对象。
@@ -136,6 +139,38 @@ export function scheduleBandReassert(): void {
 export function cancelBandReassert(): void {
 	if (bandReassertTimer) clearTimeout(bandReassertTimer);
 	bandReassertTimer = null;
+}
+
+/**
+ * 上一次消费过的 `fx.spot.shown` 边沿键（`shown:gen`）。
+ *
+ * 用「相等即重复」而不是「小于即迟到」：`gen` 在 sidecar **进程内**单调递增（`fxloop.rs` 的
+ * 进程级计数器），但 sidecar 重启后归 1，按大小过滤会把重启后所有真边沿全丢（层序从此再不
+ * 重排）。跨进程撞号由 `resetSpotEdgeState()` 在上线时清键兜住。
+ */
+let lastSpotEdge: string | null = null;
+
+/**
+ * 批 5C C2.5：sidecar 报告聚光压暗层上屏/下屏（`fx.spot.shown`）。
+ * 上屏沿**立即**重排本进程置顶带——这一刻压暗层刚站到带顶部，标注层与工具条正在被压暗；
+ * 不能再走 `scheduleBandReassert()` 的 120ms：那 120ms 正是本消息要消掉的观感缺陷，而且
+ * 重新排期还会把 `onSettingsChanged` 已排好的兜底往后推（边沿比兜底更晚到，本末倒置）。
+ * 下屏沿只撤掉还没跑的待办（没有层要对抗了）。`index.ts` 订阅 supervisor 事件后调用。
+ */
+export function onSpotShownEdge(shown: boolean, gen: number): void {
+	const key = spotEdgeKey(shown, gen);
+	if (key === lastSpotEdge) return; // 同一边沿重复到达（重连补发/帧重放）
+	lastSpotEdge = key;
+	cancelBandReassert();
+	if (shown) appState.windows?.reassertTopmostBand();
+}
+
+/**
+ * sidecar 上线（首连或重连）时清掉去重键：新进程/新连接的 `gen` 从头计，若沿用上一轮的键，
+ * 第一条真边沿会被当成「重复到达」丢掉（`a23c043` 遗留的 120ms 兜底这时才来收拾）。
+ */
+export function resetSpotEdgeState(): void {
+	lastSpotEdge = null;
 }
 
 export function updateSettings(partial: unknown): ReturnType<IpcDeps["updateSettings"]> {

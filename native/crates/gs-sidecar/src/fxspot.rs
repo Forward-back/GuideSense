@@ -100,6 +100,16 @@ impl SpotPainter {
         self.fresh
     }
 
+    /// 压暗层当前是否在屏（建起来且没关掉）。供 `fxloop` 判 `fx.spot.shown` 边沿用
+    /// （批 5C C2.5）：主进程只在**真的亮了**这一刻才需要重排自己的置顶带，判据不能是
+    /// `req.spotlight`——建层失败或退避中那一层并不存在。也不能只看「窗口建起来了」：
+    /// `SpotLayer::open` 成功但 `submit` 一直失败（`UpdateLayeredWindow` 被拒 / 无交互会话）
+    /// 时屏幕上什么都没有，报一条上屏沿会让主进程白排一次、且永远等不到灭沿（OCR 批 5C C2.5 低危）。
+    /// 故取 [`Self::is_up`]：层存在**且**至少提交成功过一次。
+    pub fn is_live(&self) -> bool {
+        self.is_up()
+    }
+
     /// 落位成功，吃掉待办标记。
     pub fn mark_placed(&mut self) {
         self.fresh = false;
@@ -179,7 +189,10 @@ impl SpotPainter {
                     if self.fails >= MAX_OPEN_RETRY {
                         self.stalled_gen = Some(gen);
                     }
-                    return SpotTick::Skipped(format!("SpotLayer::open 失败（第 {} 次）：{e}", self.fails));
+                    return SpotTick::Skipped(format!(
+                        "SpotLayer::open 失败（第 {} 次）：{e}",
+                        self.fails
+                    ));
                 }
             }
         } else if self.monitor != Some(mon) {
@@ -223,7 +236,10 @@ impl SpotPainter {
             return SpotTick::Unchanged;
         }
         // 限频：让行时**不能**写 `last`，否则下一拍会误判「没变」而把这一帧永远丢掉。
-        if self.last_submit.is_some_and(|t| t.elapsed() < SPOT_MIN_SUBMIT) {
+        if self
+            .last_submit
+            .is_some_and(|t| t.elapsed() < SPOT_MIN_SUBMIT)
+        {
             return SpotTick::Deferred;
         }
 
@@ -234,7 +250,8 @@ impl SpotPainter {
             let ox = center.0 as f32 - radius_phys as f32;
             let oy = center.1 as f32 - radius_phys as f32;
             self.abs.clear();
-            self.abs.extend(self.local.iter().map(|(x, y)| (ox + *x, oy + *y)));
+            self.abs
+                .extend(self.local.iter().map(|(x, y)| (ox + *x, oy + *y)));
         }
 
         let params = MaskParams {
@@ -242,7 +259,11 @@ impl SpotPainter {
             radius_phys: radius_phys as f32,
             feather_phys: feather_phys as f32,
             dim_alpha,
-            shape: if self.abs.is_empty() { None } else { Some(&self.abs) },
+            shape: if self.abs.is_empty() {
+                None
+            } else {
+                Some(&self.abs)
+            },
         };
         let Some(l) = self.layer.as_mut() else {
             return SpotTick::Skipped("聚光层不存在（本拍不该到这里）".into());

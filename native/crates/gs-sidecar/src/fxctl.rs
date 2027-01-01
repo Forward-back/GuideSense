@@ -1,4 +1,4 @@
-//! 光标特效通道（FR-06 / PRD:156-164，验收 A6）。
+//! 光标特效通道（FR-06 / PRD:156-164，验收 A4）。
 //!
 //! **线程模型**：与放大镜同范式（见 `lensctl.rs` 头注）——自有线程 + 共享态 +
 //! 惰性 spawn + `catch_unwind` + join 超时 detach + `launcher` 注入口（单测不弹真窗）。
@@ -16,14 +16,20 @@
 //! 系统光标隐藏不在本模块执行，而是把意愿位交给 `lensctl`（`FxReq::hide_lens_cursor`），
 //! 因为 `MagShowSystemCursor` 的引用计数归放大镜管（`gs-win/src/lens.rs:388`）。
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use gs_protocol::codec::encode_json_frame;
+use gs_protocol::messages::{FxSpotShown, SidecarOutbound};
+use gs_protocol::MsgKind;
+
+use crate::driver::{write_bytes, Sink};
+
+use gs_protocol::messages::ShapeSpec;
 use gs_win::fxpaint::{side_logical, RingStyle, RippleStyle};
 use gs_win::spotmask::SpotStyle;
-use gs_protocol::messages::ShapeSpec;
 
 /// 跟随节拍（与放大镜同口径：spike 实测 `WM_TIMER` 16ms 只能到约 40Hz，故用 sleep 循环）。
 pub const TICK: Duration = Duration::from_millis(16);
@@ -96,6 +102,27 @@ pub struct FxStatus {
     pub last_error: Option<String>,
 }
 
+/// 特效线程 → 控制面的上行通道（批 5C C2.5，`fx.spot.shown` 用）。
+///
+/// 复用驱动线程那套 `Sink`（`Arc<Mutex<dyn Write + Send>>`）与 seq 分配器：同一个管道
+/// 只有一把写锁，多开一条写出路径就会让帧交错（`write_bytes` 已保证「一帧一条队列目」，
+/// 见 `driver.rs:101-106`）。seq 与驱动/服务器共用分配器，避免两条链路撞号。
+/// ——只报「有没有接上」与 seq，不把管道对象塞进 `FxShared` 的调试输出
+/// （`Sink` 里是 `dyn Write`，没有 `Debug`，derive 会报 E0277）。
+pub struct FxOut {
+    pub sink: Sink,
+    pub seq: Arc<AtomicU32>,
+}
+
+impl std::fmt::Debug for FxOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FxOut")
+            .field("sink", &"<pipe sink>")
+            .field("seq", &self.seq)
+            .finish()
+    }
+}
+
 /// 控制面 ↔ 特效线程的共享面。
 #[derive(Debug, Default)]
 pub struct FxShared {
@@ -114,9 +141,49 @@ pub struct FxShared {
     /// 塞不进 [`FxReq`]，所以单独一槽 + 代际号：特效线程只在代际变化时重算顶点表。
     pub(crate) spot_shape: Mutex<Option<ShapeSpec>>,
     pub(crate) spot_shape_gen: AtomicU64,
+    /// 上行通道；`None` = 还没接上管道（`serve()` 之前）或单测里压根不发消息。
+    /// 未接时 [`Self::report_spot_shown`] 静默跳过——特效层照画，只是控制面收不到边沿。
+    pub(crate) out: Mutex<Option<FxOut>>,
 }
 
 impl FxShared {
+    /// 接上上行通道（`serve()` 里与驱动线程同时装配）。重复调用以最后一次为准。
+    pub fn attach_out(&self, out: FxOut) {
+        *self.out.lock().unwrap_or_else(PoisonError::into_inner) = Some(out);
+    }
+
+    /// 报一次聚光压暗层的上屏/下屏边沿（`fx.spot.shown`，0x8A）。
+    ///
+    /// 只在**边沿**上调（特效线程 16–33ms 一拍，逐拍发就是每秒 30 条控制帧）。
+    /// 返回是否**已经写进上行队列**：写失败不 panic（为一条边沿停掉特效线程不成比例），
+    /// 但调用方**不能**把这条边沿当成已送达——`fxloop.rs` 只在返回 `true` 时才消费边沿状态，
+    /// 下一拍自然重试（OCR 批 5C C2.5 中危 3）。写失败也不走 `note_error`：那条通道是
+    /// **图层**故障槽，会被 `server_degrade.rs` 升成用户可见的 `Degrade{Overlay}`，
+    /// 而「管道满了」跟图层好坏无关，只打日志（同 `zoom.rs` 的泵错误口径）。
+    pub fn report_spot_shown(&self, shown: bool, gen: u64) -> bool {
+        // 先把两个 Arc 取出来再放锁：写出可能阻塞（管道反压），抱着 `out` 的锁写会让
+        // 控制面下一次 `attach_out` 一起卡住。
+        let (sink, seq_alloc) = {
+            let guard = self.out.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(out) = guard.as_ref() else { return false };
+            (out.sink.clone(), out.seq.clone())
+        };
+        let seq = seq_alloc.fetch_add(1, Ordering::Relaxed);
+        let msg = SidecarOutbound::FxSpotShown(FxSpotShown { shown, gen });
+        let framed = match encode_json_frame(MsgKind::FxSpotShown, 0, seq, &msg) {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("[fx] fx.spot.shown 编码失败：{e}");
+                return false;
+            }
+        };
+        if let Err(e) = write_bytes(&sink, &framed) {
+            eprintln!("[fx] fx.spot.shown 上行失败：{e}");
+            return false;
+        }
+        true
+    }
+
     pub fn request(&self) -> FxReq {
         *self.req.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -132,7 +199,8 @@ impl FxShared {
 
     pub fn note_frame(&self, painted_px: u32) {
         self.frames.fetch_add(1, Ordering::Relaxed);
-        self.last_painted_px.store(painted_px as u64, Ordering::Relaxed);
+        self.last_painted_px
+            .store(painted_px as u64, Ordering::Relaxed);
         self.visible.store(true, Ordering::SeqCst);
     }
 
@@ -141,7 +209,10 @@ impl FxShared {
     }
 
     pub fn note_error(&self, msg: impl Into<String>) {
-        *self.last_error.lock().unwrap_or_else(PoisonError::into_inner) = Some(msg.into());
+        *self
+            .last_error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(msg.into());
     }
 
     /// 写入聚光形状（`None` = 回默认圆）。同时递增 `request_gen`：建层彻底失败停在
@@ -152,7 +223,10 @@ impl FxShared {
             // 与 [`Self::spot_shape`] 的「clone → 载入代际」正好能交错，交出
             // (旧形状, 新代际) 这种从未存在过的组合——调用方按新代际缓存顶点表，
             // 这次形状变更就永久漏更新（直到用户再改一次形状）。
-            let mut slot = self.spot_shape.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut slot = self
+                .spot_shape
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             *slot = shape;
             self.spot_shape_gen.fetch_add(1, Ordering::SeqCst);
         }
@@ -162,13 +236,19 @@ impl FxShared {
     /// 读聚光形状 + 当前形状代际。锁中毒也要给值（毒锁下槽内数据仍是上一次完整写入）。
     pub fn spot_shape(&self) -> (Option<ShapeSpec>, u64) {
         // 守卫存活期内取代际，与 `set_spot_shape` 配对；锁外取会拿到错配的一对（见上）。
-        let slot = self.spot_shape.lock().unwrap_or_else(PoisonError::into_inner);
+        let slot = self
+            .spot_shape
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let gen = self.spot_shape_gen.load(Ordering::SeqCst);
         (slot.clone(), gen)
     }
 
     pub fn clear_error(&self) {
-        *self.last_error.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self
+            .last_error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     pub fn status(&self) -> FxStatus {
@@ -177,7 +257,11 @@ impl FxShared {
             visible: self.visible.load(Ordering::SeqCst),
             frames: self.frames.load(Ordering::Relaxed),
             last_painted_px: self.last_painted_px.load(Ordering::Relaxed),
-            last_error: self.last_error.lock().unwrap_or_else(PoisonError::into_inner).clone(),
+            last_error: self
+                .last_error
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
         }
     }
 }
@@ -205,16 +289,19 @@ pub fn click_edge(prev_down: bool, now_down: bool, ripple_on: bool) -> bool {
 
 /// 层边长（逻辑像素）：环与波纹都要装得下。
 pub fn needed_side(req: &FxReq) -> f32 {
-    let ripple = if req.ripple { Some(&req.ripple_style) } else { None };
+    let ripple = if req.ripple {
+        Some(&req.ripple_style)
+    } else {
+        None
+    };
     side_logical(&req.style, ripple)
 }
 
+/// 特效线程主循环拆在 `fxloop.rs`（本文件加完聚光接线会超 500 行上限），同样 `pub use` 再导出。
+pub use crate::fxloop::*;
 /// 样式参数解析拆在 `fxstyle.rs`（本文件加完解析已到 525 行，超 500 行上限）。
 /// 用 `pub use` 再导出：`crate::fxctl::style_from_json` 等既有路径与单测的 `use super::*` 不变。
 pub use crate::fxstyle::*;
-/// 特效线程主循环拆在 `fxloop.rs`（本文件加完聚光接线会超 500 行上限），同样 `pub use` 再导出。
-pub use crate::fxloop::*;
-
 
 /// 控制面句柄（`Server` 持有，生命周期 = 一次连接）。
 pub struct FxCtl {
@@ -272,13 +359,20 @@ impl FxCtl {
     /// 关掉特效（总开关 off / 断开连接时调用）；线程留着等下一次开启。
     pub fn stop(&self) {
         let req = self.shared.request();
-        self.shared.set_request(FxReq { enabled: false, ..req });
+        self.shared.set_request(FxReq {
+            enabled: false,
+            ..req
+        });
     }
 
     /// 停止线程并 join（超时 detach）。幂等。
     pub fn shutdown(&self) {
         self.shared.stop.store(true, Ordering::SeqCst);
-        let handle = self.thread.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let handle = self
+            .thread
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         let Some(h) = handle else { return };
         let deadline = std::time::Instant::now() + JOIN_TIMEOUT;
         while !h.is_finished() && std::time::Instant::now() < deadline {
@@ -312,6 +406,13 @@ impl FxCtl {
     /// 读当前聚光形状 + 代际（单测断言用；线程侧走 [`FxShared::spot_shape`]）。
     pub fn spot_shape(&self) -> (Option<ShapeSpec>, u64) {
         self.shared.spot_shape()
+    }
+
+    /// 接上/更换上行通道（批 5C C2.5，`fx.spot.shown` 用）。装配点在 `server_conn.rs`：
+    /// 每条连接建好 `tx` 后调一次，连接结束随 `Sink` 丢弃——**下一轮连接必须重新 attach**，
+    /// 否则线程会往已销毁的管道写（`report_spot_shown` 只记一条 error，不影响特效本身）。
+    pub fn attach_out(&self, out: FxOut) {
+        self.shared.attach_out(out);
     }
 
     pub fn status(&self) -> FxStatus {

@@ -100,7 +100,7 @@ fn frame_io_error(e: FrameError) -> std::io::Error {
 
 /// 整帧一次写入（一个队列目）。`write_frame` 会写 header 与 payload 两笔，第二笔被拒
 /// 即留下孤儿帧头，帧流从此永久错位；泵通道的队满恰好在背压时发生，必须避免。
-fn write_bytes(sink: &Sink, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_bytes(sink: &Sink, bytes: &[u8]) -> std::io::Result<()> {
     let mut w = sink.lock().unwrap_or_else(|e| e.into_inner());
     w.write_all(bytes)
 }
@@ -113,8 +113,7 @@ pub fn write_view_frame(
 ) -> std::io::Result<()> {
     let bytes = rec.to_bytes();
     let seq = seq_alloc.fetch_add(1, Ordering::Relaxed);
-    let framed =
-        encode_binary_frame(MsgKind::ViewFrame, 0, seq, &bytes).map_err(frame_io_error)?;
+    let framed = encode_binary_frame(MsgKind::ViewFrame, 0, seq, &bytes).map_err(frame_io_error)?;
     write_bytes(sink, &framed)
 }
 

@@ -160,7 +160,10 @@ pub fn key_decision(
     if vk == VK_ESCAPE {
         return if pressed {
             KeyDecision {
-                emit: Some(KeyEvent::Shortcut { action: "escape", pressed: true }),
+                emit: Some(KeyEvent::Shortcut {
+                    action: "escape",
+                    pressed: true,
+                }),
                 swallow: false,
                 mark: Mark::Keep,
             }
