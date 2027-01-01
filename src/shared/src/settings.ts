@@ -80,6 +80,51 @@ export const SETTING_RANGES: Partial<Record<SettingKey, readonly [number, number
 };
 
 /**
+ * 对象型设置的逐字段范围（批 5A）。`SETTING_RANGES` 只覆盖标量键，而
+ * `magnifier.sizeLogicalPx` 的 width/height 直接决定放大镜窗口尺寸，越界值会一路传到
+ * sidecar（`lensctl.rs` 的 `SIZE_MIN_LOGICAL=80` / `SIZE_MAX_LOGICAL=1200` 是最后防线）。
+ * 控制平面同样夹一遍并回报 `clamped` issue，让设置页能看到"你写的值被改了"，
+ * 而不是静默生效一个和输入不同的尺寸。上下限与 Rust 侧常量必须一致；另外逻辑上限只是防呆，
+ * sidecar 每拍还会按当前显示器跨度再夹一次（`lensctl.rs` 的 `clamp_to_monitor`）。
+ *
+ * 键类型收窄到「对象型设置键 × 其字段名」（OCR 批 5A）：原先子字段是裸 `string`，
+ * 写成 `widht` 也能编译，而 `mergeShaped` 取不到范围就静默退回旧的 `Math.max(0, ·)` 分支，
+ * 夹紧无声失效——与本表注释里的强约束不符。现在拼错字段名是编译错误。
+ */
+/** 值为对象型的设置键（只有这些键需要逐字段范围）。 */
+type ObjectSettingKey = {
+  [K in keyof Settings]: Settings[K] extends object ? K : never;
+}[keyof Settings];
+
+/** 对象型设置的字段名并集（`width` / `height` / `innerRadiusLogicalPx` …）。 */
+type ObjectSettingField = Settings[ObjectSettingKey] extends infer V
+  ? V extends object
+    ? keyof V
+    : never
+  : never;
+
+export const SETTING_OBJECT_RANGES: Partial<
+  Record<ObjectSettingKey, Partial<Record<ObjectSettingField, readonly [number, number]>>>
+> = {
+  "magnifier.sizeLogicalPx": { width: [80, 1200], height: [80, 1200] }
+};
+
+/**
+ * 消费侧唯一入口：按设置键 + 字段名取声明范围。字段名在调用处来自
+ * `Object.entries`（`string`），故这里做一次受控放宽——把 cast 收在一处，
+ * 表本身的拼写正确性仍由上面的窄字面量类型保证。
+ */
+export function settingFieldRange(
+  key: SettingKey,
+  field: string
+): readonly [number, number] | undefined {
+  const table = SETTING_OBJECT_RANGES as unknown as Partial<
+    Record<string, Partial<Record<string, readonly [number, number]>>>
+  >;
+  return table[key]?.[field];
+}
+
+/**
  * 枚举型设置的取值清单（批 1 上移到 shared）：原先只存在于 settings 渲染层的
  * form-schema.ts，主进程与 i18n 门禁都摸不到，于是下拉里裸显 XBUTTON2 / rounded-rect
  * 这类线值。表单下拉与文案键 `settings.enum.<设置键>.<值>` 都以这里为准
@@ -156,7 +201,16 @@ function mergeShaped(
     if (!(field in defaults)) continue;
     const d = defaults[field];
     if (typeof d === "number" && typeof value === "number" && Number.isFinite(value)) {
-      out[field] = field === "color" ? value : Math.max(0, value);
+      const range = settingFieldRange(key, field);
+      if (range) {
+        // 批 5A：有声明范围的字段夹紧到上下限并回报 clamped（原先只有 Math.max(0,·)，
+        // 写 99999 也会被接受）。
+        const clamped = Math.min(Math.max(value, range[0]), range[1]);
+        if (clamped !== value) issues.push({ key, reason: "clamped", from: value, to: clamped });
+        out[field] = clamped;
+      } else {
+        out[field] = field === "color" ? value : Math.max(0, value);
+      }
     } else if (typeof d === "string" && typeof value === "string") {
       out[field] = value;
     } else if (typeof d === "number" || typeof d === "string") {

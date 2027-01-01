@@ -79,10 +79,48 @@ pub fn get_window_dpi(hwnd: windows::Win32::Foundation::HWND) -> u32 {
     }
 }
 
+/// 取**物理坐标所在显示器**的有效 DPI（批 5A：放大镜要按光标所在屏换算
+/// `magnifier.sizeLogicalPx`，多屏混 DPI 下不能拿主屏或窗口 DPI 凑数——
+/// 放大镜宿主窗是刚创建的，`GetDpiForWindow` 那时还没落位）。
+///
+/// 回退链：`GetDpiForMonitor` 失败或返回值异常 → `GetDpiForSystem` → 96。
+pub fn monitor_dpi_at(x: i32, y: i32) -> u32 {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI};
+    let pt = POINT { x, y };
+    // SAFETY: 纯查询。无显示器时 hmon 为 NULL，GetDpiForMonitor 返回失败，走下面回退。
+    let hmon = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
+    let (mut dx, mut dy) = (0u32, 0u32);
+    // SAFETY: dx/dy 为栈上可写 u32；MDT_EFFECTIVE_DPI 是系统枚举常量。
+    if unsafe { GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) }.is_ok()
+        && (96..=480).contains(&dx)
+    {
+        return dx;
+    }
+    // SAFETY: 纯查询，无参数。
+    let sys = unsafe { GetDpiForSystem() };
+    if (96..=480).contains(&sys) {
+        sys
+    } else {
+        96
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::spring::Vec2;
+
+    /// 真实 API 冒烟（非纯函数）：任何会话下都必须回一个可信 DPI，不得为 0。
+    /// 断言放宽到 [96,480]，具体值随机器而异（owner 300% 缩放属边界内）。
+    #[test]
+    fn monitor_dpi_at_always_returns_usable_value() {
+        for pt in [(0, 0), (1920, 1080), (-8000, -8000), (i32::MAX, i32::MIN)] {
+            let dpi = monitor_dpi_at(pt.0, pt.1);
+            assert!((96..=480).contains(&dpi), "pt={pt:?} dpi={dpi}");
+        }
+    }
 
     #[test]
     fn scale_bands_100_125_150() {

@@ -4,6 +4,8 @@ pub mod driver;
 pub mod input;
 pub mod keydecision;
 pub mod keyhook;
+pub mod lensctl;
+pub mod lensgeom;
 pub mod server;
 pub mod snapshot;
 pub mod stage;

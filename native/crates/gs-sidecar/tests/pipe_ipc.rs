@@ -139,16 +139,21 @@ fn pipe_full_lifecycle() {
         ha.capabilities.mirror_zoom, ha.capabilities.capture,
         "无捕获源时 mirror_zoom 不得报 true"
     );
-    assert!(!ha.capabilities.magnifier, "magnifier.set 未实装，位必须 false");
     assert!(!ha.capabilities.tracking, "M1 tracking 必须为 false");
     // WP3b：capture 位改为启动探测动态填充（各机器结果不同），所以这里不钉 degrade 条数，
-    // 只钉不变式：capture 位与同名条目互斥；未实装/未迁移的 Magnifier、Tracking 两条恒在。
+    // 只钉不变式：位与同名条目互斥。批 5A 后恒在的静态条目只剩 Tracking（S-8 未迁移）；
+    // Magnifier 已接放大镜线程，位随 Magnification.dll 探测走，故只钉互斥。
     use gs_protocol::messages::CapabilityId as Cap;
     let has_degrade = |f| ha.degraded.iter().any(|d| d.feature == f);
     assert_eq!(
         ha.capabilities.capture,
         !has_degrade(Cap::Capture),
         "capture 位与 Capture degrade 条目必须互斥"
+    );
+    assert_eq!(
+        ha.capabilities.magnifier,
+        !has_degrade(Cap::Magnifier),
+        "批 5A：magnifier 位与 Magnifier degrade 条目必须互斥（真/假随本机 DLL 探测）"
     );
     assert!(
         !ha.capabilities.input_hooks,
@@ -172,8 +177,8 @@ fn pipe_full_lifecycle() {
         );
     }
     assert!(
-        has_degrade(Cap::Magnifier) && has_degrade(Cap::Tracking),
-        "Magnifier（未实装）与 Tracking（未迁移）条目必须恒在"
+        has_degrade(Cap::Tracking),
+        "Tracking（S-8 未迁移）条目必须恒在"
     );
 
     // —— 5. config.update → health 应答带 config_version ——

@@ -53,6 +53,24 @@ describe("sanitizeSettings", () => {
 		expect(issues).toEqual([]);
 	});
 
+	it("放大镜尺寸逐字段夹紧到 80..1200 并记录 clamped（批 5A）", () => {
+		// 上下限与 native/crates/gs-sidecar/src/lensctl.rs 的 SIZE_MIN_LOGICAL /
+		// SIZE_MAX_LOGICAL 同口径；控制平面先夹一遍，设置页就能看到「你的值被改了」，
+		// 而不是静默生效一个与输入不同的尺寸（sidecar 侧的夹取只是最后一道防线）。
+		const { settings, issues } = sanitizeSettings({
+			"magnifier.sizeLogicalPx": { width: 40, height: 99999 },
+		});
+		expect(settings["magnifier.sizeLogicalPx"]).toEqual({ width: 80, height: 1200 });
+		expect(issues.map((i) => [i.key, i.from, i.to])).toEqual([
+			["magnifier.sizeLogicalPx", 40, 80],
+			["magnifier.sizeLogicalPx", 99999, 1200],
+		]);
+		expect(issues.every((i) => i.reason === "clamped")).toBe(true);
+		const ok = sanitizeSettings({ "magnifier.sizeLogicalPx": { width: 280, height: 210 } });
+		expect(ok.settings["magnifier.sizeLogicalPx"]).toEqual({ width: 280, height: 210 });
+		expect(ok.issues).toEqual([]);
+	});
+
 	it("未知键被丢弃且无 issue；已知键保留", () => {
 		const { settings, issues } = sanitizeSettings({ bogus: true, "enabled": false } as Record<string, unknown>);
 		expect("bogus" in settings).toBe(false);

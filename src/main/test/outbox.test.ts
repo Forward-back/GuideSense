@@ -78,6 +78,35 @@ describe("发送门闩（online 才写帧）", () => {
 	});
 });
 
+describe("放大镜请求（批 5A）", () => {
+	it("magnifierSet 按参数落帧，不再有 240×160 的骨架默认值", () => {
+		const { outbox, sent } = bind("online");
+		outbox.magnifierSet(true, 1.75, 320, 240);
+		expect(sent).toHaveLength(1);
+		expect(sent[0]!.code).toBe(MessageType.MagnifierSet);
+		expect(sent[0]!.body).toEqual({ enabled: true, zoom: 1.75, width: 320, height: 240 });
+		expect(outbox.lastMagnifierPayload()).toEqual({ enabled: true, zoom: 1.75, width: 320, height: 240 });
+	});
+
+	it("握手期的 magnifier.set 被门闩挡下，重连后 resend() 补发最近一次请求", () => {
+		// 场景：用户在 sidecar 重启期间开放大镜 → 不补发就是「设置页开着、屏幕没有透镜」
+		const { outbox } = bind("handshaking");
+		outbox.magnifierSet(true, 2.0, 400, 300);
+		const late: Sent[] = [];
+		outbox.setClient(makeOnline(late));
+		outbox.resend();
+		const mag = late.find((s) => s.code === MessageType.MagnifierSet);
+		expect(mag).toBeDefined();
+		expect(mag!.body).toEqual({ enabled: true, zoom: 2.0, width: 400, height: 300 });
+	});
+
+	it("从未发过放大镜请求时 resend() 不多发一帧（避免把默认值当成用户意图）", () => {
+		const { outbox, sent } = bind("online");
+		outbox.resend();
+		expect(sent.filter((s) => s.code === MessageType.MagnifierSet)).toHaveLength(0);
+	});
+});
+
 function makeOnline(sent: Sent[]): SidecarClient {
 	return {
 		currentState: "online",

@@ -30,6 +30,7 @@ use gs_win::pipe::{PipeError, PipeServer, ServerConn};
 use crate::driver::{self, SharedViewState, Sink};
 use crate::input::{self, InputSource, InstalledHook};
 use crate::keyhook::{self, KeyCtl};
+use crate::lensctl::{self, LensCtl};
 #[cfg(test)]
 use crate::stage::StageRuntime;
 use crate::stage::{self, StageControl};
@@ -55,6 +56,14 @@ pub struct ServerConfig {
     pub capture_probe: fn() -> CaptureProbe,
     /// 舞台线程入口（默认 stage::run_stage_loop；单测注入无窗 fake 防真窗口弹出）。
     pub stage_launcher: stage::StageLauncher,
+    /// 放大镜线程入口（批 5A；默认 lensctl::run_lens_loop，单测注入无窗 fake
+    /// 以免在开发机/CI 上弹真放大镜窗）。
+    pub lens_launcher: lensctl::LensLauncher,
+    /// 系统放大镜可用性探测（默认 `gs_win::magnifier::initialize_supported`，查
+    /// Magnification.dll 导出）。hello_ack 的 `capabilities.magnifier` 位与
+    /// `magnifier.set` 的能力门**共用这一处**（OCR 批 5A：二者不得各查各的，否则出现
+    /// 「按钮可用但消息被拒」）；单测注入 fake 才能确定性地演两条分支。
+    pub magnifier_probe: fn() -> bool,
 }
 
 impl Default for ServerConfig {
@@ -68,6 +77,8 @@ impl Default for ServerConfig {
             windows_edition: "windows-11".to_string(),
             capture_probe: stage::probe_capture_cached,
             stage_launcher: stage::run_stage_loop,
+            lens_launcher: lensctl::run_lens_loop,
+            magnifier_probe: magnifier::initialize_supported,
         }
     }
 }
@@ -200,13 +211,15 @@ impl Server {
         let tx: Sink = Arc::new(Mutex::new(std::io::stdout()));
         let session = Arc::new(Mutex::new(Session::default()));
         let stage = Arc::new(StageControl::with_launcher(self.cfg.stage_launcher));
+        let lens = Arc::new(LensCtl::with_launcher(self.cfg.lens_launcher));
         let stdin = std::io::stdin();
         let mut rx = stdin.lock();
         // stdio 兜底路径不建 driver 线程，也就不装键盘钩子（批 3）：用一个不会装钩的
         // 空控制器满足消息循环的总开关语义。
         let mut key_ctl = keyhook::KeyCtl::detached();
-        let _ = self.message_loop(&mut rx, &tx, &session, &stage, &mut key_ctl);
+        let _ = self.message_loop(&mut rx, &tx, &session, &stage, &lens, &mut key_ctl);
         stage.shutdown();
+        lens.shutdown();
     }
 
     /// 服务一个已握手连接（泵 + 读循环 + 心跳 + 驱动线程）。
@@ -221,6 +234,8 @@ impl Server {
         let conn_stop = Arc::new(AtomicBool::new(false));
         // WP3b：舞台控制面（driver 推状态 + 消息循环启停共享；线程只在 zoom.enabled.set=true 起）。
         let stage = Arc::new(StageControl::with_launcher(self.cfg.stage_launcher));
+        // 批 5A：放大镜控制面（自有 UI 线程，独立于舞台线程，见 lensctl.rs 文档）。
+        let lens = Arc::new(LensCtl::with_launcher(self.cfg.lens_launcher));
 
         // M2：真实鼠标输入。仅当显式开启（input_hook）且非演示、且驱动在跑时建通道 +
         // 装全局钩子。默认不装——装 WH_MOUSE_LL 会扰动真实输入，产品侧由 GS_INPUT_HOOK=1 开。
@@ -229,7 +244,12 @@ impl Server {
         let want_hook = self.cfg.input_hook && !self.cfg.driver_demo && self.cfg.driver_enabled;
 
         let mut driver: Option<JoinHandle<()>> = None;
-        let heartbeat = Some(self.spawn_heartbeat(tx.clone(), session.clone(), conn_stop.clone()));
+        let heartbeat = Some(self.spawn_heartbeat(
+            tx.clone(),
+            session.clone(),
+            conn_stop.clone(),
+            lens.clone(),
+        ));
         if want_hook {
             let (source, sink) = input::new_input_pump(input::CHANNEL_CAP);
             input_source = Some(source);
@@ -299,7 +319,7 @@ impl Server {
             ));
         }
 
-        let result = self.message_loop(&mut rx, &tx, &session, &stage, &mut key_ctl);
+        let result = self.message_loop(&mut rx, &tx, &session, &stage, &lens, &mut key_ctl);
 
         // 收尾顺序：置停止标志 → join 心跳/驱动（无残留写者）→ 停钩子（WM_QUIT+限时 join，泵线程内
         // unhook，不悬挂）→ 舞台线程（stop_session 先行，再毁窗口与设备，WP3b）→ 停泵关句柄。
@@ -320,6 +340,7 @@ impl Server {
             h.stop();
         }
         stage.shutdown();
+        lens.shutdown();
         pump.shutdown();
         result
     }
@@ -329,6 +350,7 @@ impl Server {
         tx: Sink,
         session: Arc<Mutex<Session>>,
         conn_stop: Arc<AtomicBool>,
+        lens: Arc<LensCtl>,
     ) -> JoinHandle<()> {
         let started = self.started;
         let frames = self.frames_emitted.clone();
@@ -337,6 +359,8 @@ impl Server {
         thread::spawn(move || {
             // 周期心跳也占帧序号（从 1 起，与驱动帧同样的 seq>0 约定；应答路径另用 seq=0）。
             let mut seq: u32 = 1;
+            // 放大镜故障是否已上报过：只在边沿推一次 Degrade，恢复后重新武装（OCR 批 5A）。
+            let mut mag_bad = false;
             loop {
                 // 心跳间隔内分段 sleep：连接结束时快速退出。
                 let mut waited = Duration::ZERO;
@@ -349,6 +373,27 @@ impl Server {
                 }
                 if conn_stop.load(Ordering::Relaxed) {
                     break;
+                }
+                let st = lens.status();
+                match magnifier_degrade_detail(lens.request().enabled, st.open, st.last_error.as_deref())
+                {
+                    Some(detail) if !mag_bad => {
+                        mag_bad = true;
+                        eprintln!("[sidecar] 放大镜未生效 → Degrade: {detail}");
+                        let d = SidecarOutbound::Degrade(Degrade {
+                            feature: gs_protocol::messages::CapabilityId::Magnifier,
+                            reason: ErrorCode::Win32Error,
+                            detail,
+                            suggestion:
+                                "关掉再打开放大镜可重试（连续失败 5 次后 sidecar 会暂停自动重试）；整屏缩放与标注不受影响"
+                                    .into(),
+                        });
+                        if send_outbound(&tx, &d, 0, seq).is_err() {
+                            return;
+                        }
+                    }
+                    Some(_) => {}
+                    None => mag_bad = false,
                 }
                 let h = build_health(&session, &view_state, started, &frames, None);
                 if send_outbound(&tx, &SidecarOutbound::Health(h), 0, seq).is_err() {
@@ -365,6 +410,7 @@ impl Server {
         tx: &Sink,
         session: &Arc<Mutex<Session>>,
         stage: &Arc<StageControl>,
+        lens: &Arc<LensCtl>,
         key_ctl: &mut KeyCtl,
     ) -> Result<(), ServeError> {
         loop {
@@ -606,6 +652,10 @@ impl Server {
                         input::set_master_on(false);
                         key_ctl.disable();
                         stage.set_enabled(false);
+                        // 批 5A：总开关关 ⇒ 局部放大镜一并隐藏（docs/01-产品需求文档.md:97
+                        // 「关即全部停用」）。控制平面其实也会跟着发 magnifier.set(false)，
+                        // 这里是 sidecar 侧的兜底：不依赖对端顺序，避免关掉总开关后透镜还挂着。
+                        lens.stop();
                     }
                     let h = build_health(
                         session,
@@ -632,15 +682,46 @@ impl Server {
                     );
                     send_outbound(tx, &SidecarOutbound::Health(h), FLAG_REPLY, f.seq)?;
                 }
-                SidecarInbound::MagnifierSet(msg) if !msg.enabled => {
-                    // WP3b 接线修正（M1 遗留耦合）：magnifier off 曾顺带销毁舞台——
-                    // 但放大镜是独立开关，关闭它不应杀掉镜像舞台（zoom.enabled.set=false
-                    // 与 master off 才是舞台生命周期边界，见上两臂）。
+                SidecarInbound::MagnifierSet(msg) => {
+                    // 批 5A：真消费。此前 off 臂回 degrade、on 臂落 catch-all，两头都是桩。
+                    // 参数写进共享请求，放大镜线程下一拍（16ms）建窗/改倍率/关窗；
+                    // 舞台不受本消息影响（WP3b 结论保留：zoom.enabled.set 与 master off
+                    // 才是舞台生命周期边界）。
+                    //
+                    // 口径修正（OCR 批 5A 中危）：本拍回的 `Health` **不含放大镜字段**，
+                    // 所以它只能说明「参数已收下」，不能当作「窗已建好」——建窗在线程里异步发生。
+                    // 两处补口：① 系统放大镜不可用时直接回 `Degrade{Magnifier}`，不假装接受；
+                    // ② 运行时建窗失败由心跳线程按边沿推 `Degrade{Magnifier}`（见
+                    // `magnifier_degrade_detail`），控制平面由此能区分「放大镜开着」与「以为开着」。
+                    if msg.enabled && !(self.cfg.magnifier_probe)() {
+                        let d = SidecarOutbound::Degrade(Degrade {
+                            feature: gs_protocol::messages::CapabilityId::Magnifier,
+                            reason: ErrorCode::CapabilityUnavailable,
+                            detail: "系统放大镜不可用（magnification.dll / WC_MAGNIFIER 探测失败）".into(),
+                            suggestion: "本机无法启用局部放大镜；整屏缩放与标注不受影响".into(),
+                        });
+                        send_outbound(tx, &d, FLAG_REPLY, f.seq)?;
+                    } else {
+                        lens.set_params(msg.enabled, msg.zoom, msg.width, msg.height);
+                        let h = build_health(
+                            session,
+                            &self.view_state,
+                            self.started,
+                            &self.frames_emitted,
+                            Some(f.seq),
+                        );
+                        send_outbound(tx, &SidecarOutbound::Health(h), FLAG_REPLY, f.seq)?;
+                    }
+                }
+                m @ (SidecarInbound::FxSet(_) | SidecarInbound::FxStyleParams(_)) => {
+                    // 批 5B/5C 待实装：光标特效层还没接线。feature 报 **Overlay** 而不是
+                    // 落到 catch-all 的 Capture（批 1 三轮审查「能力位失真」同源：degrade
+                    // 条目要指对能力，否则控制平面把特效问题记到捕获台账上）。
                     let d = SidecarOutbound::Degrade(Degrade {
-                        feature: gs_protocol::messages::CapabilityId::Capture,
+                        feature: gs_protocol::messages::CapabilityId::Overlay,
                         reason: ErrorCode::CapabilityUnavailable,
-                        detail: "M1 未实装 magnifier.set（舞台不受本消息影响）".into(),
-                        suggestion: "等待 M2+ 迁移捕获/标注原语".into(),
+                        detail: format!("批 5B 未实装 {}", kind_name_of(&m)),
+                        suggestion: "光标特效层在批 5B 接入；设置项仍由控制平面持久化".into(),
                     });
                     send_outbound(tx, &d, FLAG_REPLY, f.seq)?;
                 }
@@ -667,12 +748,13 @@ impl Server {
     /// 动态 degrade（detail=探测原因，含 DPI 感知状态）。原静态 "M1 未迁移 WGC/DXGI
     /// 捕获" 条目已按探测结果动态化。
     fn hello_ack_for(&self, probe: CaptureProbe) -> HelloAck {
-        // 批 1 修正（三轮审查 高2「能力位失真」）：能力位表示「这条能力现在可用」，
-        // 不是「相关 DLL 存在」。magnifier.set 是恒回 Unsupported 的桩
-        // （gs-win/src/magnifier.rs::set_zoom_factor），故报 false 并附 degrade 条目，
-        // 否则工具条放大镜按钮可点、点了只收到一条运行期 degrade，用户以为是自己点坏了。
-        // Magnification.dll 的 FFI 探测值降级为 detail 文案素材（区分「DLL 缺导出」与「未实装」）。
-        let magnifier_dll_ok = magnifier::initialize_supported();
+        // 批 1 修正（三轮审查 高2「能力位失真」）：能力位表示「这条能力现在可用」。
+        // 批 5A 起 `magnifier.set` 已接放大镜线程（`lensctl.rs`），故 `magnifier` 位改由
+        // Magnification.dll 的导出探测裁决：缺 MagInitialize/MagUninitialize 的机器上
+        // `WC_MAGNIFIER` 确实开不起来 ⇒ 报 false 并附 degrade 条目。此前恒 false 是因为
+        // 消息本身还是桩（`gs_win::magnifier::set_zoom_factor` 那套系统放大镜 FFI 仍未启用，
+        // 本批走的是 lens.rs 的 `WC_MAGNIFIER` 路线）。工具条按钮可用性跟着这位走。
+        let magnifier_dll_ok = (self.cfg.magnifier_probe)();
         if !probe.supported {
             eprintln!(
                 "[sidecar] capture 探测失败 → capabilities.capture=false: {}",
@@ -690,14 +772,13 @@ impl Server {
                     .unwrap_or_else(|| "WGC/DXGI capture probe failed (no detail)".to_string()),
             });
         }
-        degraded.push(DegradeInfo {
-            feature: gs_protocol::messages::CapabilityId::Magnifier,
-            reason: ErrorCode::CapabilityUnavailable,
-            detail: format!(
-                "M1 未实装 magnifier.set（Magnification.dll 探测={}）",
-                magnifier_dll_ok
-            ),
-        });
+        if !magnifier_dll_ok {
+            degraded.push(DegradeInfo {
+                feature: gs_protocol::messages::CapabilityId::Magnifier,
+                reason: ErrorCode::CapabilityUnavailable,
+                detail: "Magnification.dll 未导出 MagInitialize/MagUninitialize，放大镜不可用".into(),
+            });
+        }
         degraded.push(DegradeInfo {
             feature: gs_protocol::messages::CapabilityId::Tracking,
             reason: ErrorCode::CapabilityUnavailable,
@@ -717,7 +798,8 @@ impl Server {
                 // 镜像缩放依赖捕获源：probe 失败时舞台无源可映（capture 条目已说明原因），
                 // 位仍报 true 等于让前端在一个空舞台上开缩放。
                 mirror_zoom: probe.supported,
-                magnifier: false,
+                // 批 5A：静态接线完成，可用性由 DLL 探测决定（见上方注释）。
+                magnifier: magnifier_dll_ok,
                 capture: probe.supported,
                 tracking: false,
                 input_hooks: hooks_up(),
@@ -759,6 +841,25 @@ fn decode_inbound(f: &Frame) -> Result<SidecarInbound, String> {
     }
     serde_json::from_slice::<SidecarInbound>(&f.payload)
         .map_err(|e| format!("payload decode failed: {e}"))
+}
+
+/// 纯函数（OCR 批 5A 中危）：**要求开着** + **窗未建立** + **线程留有失败诊断** ⇒ 返回要上报的
+/// 降级文案，否则 `None`。
+///
+/// 为何要三个条件一起看：`magnifier.set(true)` 当拍只表示参数已收下，建窗在放大镜线程里
+/// 异步发生（下一拍 16ms），所以 `!open` 单独出现多半只是还没轮到；而 `last_error.is_some()`
+/// 说明线程真试过并失败了（`MagInitialize` 返回 FALSE、非交互会话等）。心跳按本函数在
+/// **边沿**推一次 `Degrade{Magnifier}`，避免「用户以为放大镜开着、屏幕上什么都没有」。
+pub(crate) fn magnifier_degrade_detail(
+    req_enabled: bool,
+    open: bool,
+    last_error: Option<&str>,
+) -> Option<String> {
+    if req_enabled && !open {
+        last_error.map(str::to_owned)
+    } else {
+        None
+    }
 }
 
 fn build_health(
@@ -803,4 +904,10 @@ fn send_outbound(tx: &Sink, msg: &SidecarOutbound, flags: u16, seq: u32) -> Resu
 
 #[cfg(test)]
 #[path = "server_tests.rs"]
-mod tests;
+pub(crate) mod tests;
+
+/// 放大镜相关用例（`magnifier.set` 三条）单独成文件：`server_tests.rs` 加完批 5A 用例已
+/// 超 AGENTS.md 的 500 行上限，共享构造器由 `tests` 以 `pub(crate)` 提供。
+#[cfg(test)]
+#[path = "server_lens_tests.rs"]
+mod lens_tests;

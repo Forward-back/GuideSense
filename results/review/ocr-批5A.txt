@@ -1,0 +1,113 @@
+Review complete: 9 finding(s) across 15 selected item(s).
+
+─── src/main/src/sidecar/outbox.ts:82-85 ───
+[bug · low] `lastMagnifierPayload()` 的注释说是「无状态副本」，但实际返回的是内部 `lastMagnifier`
+的活引用。任何调用方（测试断言之外）改动返回对象的字段，会直接改写下一次 `resend()` 补发的载荷，把「只读核对」变成隐式状态写入口。建议返回浅拷贝，让行为与注释一致。
+
+- 	/** 测试与调用方读取最近一次放大镜载荷（无状态副本，仅用于断言/重放核对）。 */
++ 	/** 测试与调用方读取最近一次放大镜载荷（返回副本，避免调用方改写内部状态影响 resend）。 */
+  	lastMagnifierPayload(): { enabled: boolean; zoom: number; width: number; height: number } | null {
+- 		return this.lastMagnifier;
++ 		return this.lastMagnifier ? { ...this.lastMagnifier } : null;
+  	}
+
+
+─── src/shared/src/settings.ts:89-93 ───
+[maintainability · low] `SETTING_OBJECT_RANGES` 的子字段键是裸 `string`（`Partial<Record<string,
+...>>`），拼错子字段名（如 `widht`）不会报错，而是让 `mergeShaped` 里的 `SETTING_OBJECT_RANGES[key]?.[field]`
+静默取不到范围、退回旧的 `Math.max(0, value)` 分支，夹紧逻辑就无声失效了——这与注释里「上下限必须一致」的强约束不符。建议至少把子字段类型收窄到对象字段的键集合（例如
+`Partial<Record<keyof Settings[K], ...>>`），或加一条门禁测试断言 `SETTING_OBJECT_RANGES` 里每个子字段都存在于
+`SETTING_DEFAULTS[key]` 中。
+
+
+
+─── src/main/src/sidecar/outbox.ts:26-26 ───
+[maintainability · low] The magnifier payload shape is declared inline twice (this field and
+`lastMagnifierPayload()`'s return type), while `MagnifierSetBody` in `sidecar/types.ts` already
+defines exactly the same four fields and is currently unreferenced. Reusing `MagnifierSetBody` keeps
+a single source of truth for the wire payload so a future field change (e.g. adding `shape`) can't
+drift between the bookkeeping field and the accessor. Also worth noting in the type/doc that
+`width`/`height` here are logical pixels (the parameter names say `widthLogical`/`heightLogical` but
+the payload keys drop the unit), which is easy to misread as physical pixels on the consumer side.
+
+- 	private lastMagnifier: { enabled: boolean; zoom: number; width: number; height: number } | null = null;
++ 	private lastMagnifier: MagnifierSetBody | null = null;
+
+
+─── native/crates/gs-win/src/shape.rs:40-40 ───
+[maintainability · low] This crate already has a raw-HWND convention of `usize`
+(`capture::CaptureItem::create_for_raw_hwnd(hwnd: usize)`, `probe_raw(hwnd: usize)`), while this new
+public entry point (and `lens::host_handle_raw()`) uses `isize`. Two different raw-handle types for
+the same concept in one crate is a footgun for future call sites (a cast-through-`usize` vs `-1`
+sentinel confusion can silently produce a bogus handle). Consider aligning the new entry point with
+the existing `usize` convention (or adding a tiny newtype/wrapper) so the crate has a single
+raw-handle contract.
+
+
+
+─── native/crates/gs-sidecar/src/lensctl.rs:143-147 ───
+[bug · low] The doc comment for `note_open` says it "记录键、清错误、置 open", but the body never clears
+`last_error` (and nothing else clears it either, since only `note_error` mutates it). As a result
+`status().last_error` stays permanently non-`None` after any transient error — e.g. a single failed
+`Lens::open` that later succeeds, or the non-fatal "SetWindowRgn 圆角裁剪失败" note — so diagnostics can
+report an open, healthy lens as still errored. Either clear `last_error` on
+`note_open`/`note_closed` (if the soft rounded-clip note should persist, reorder it to be recorded
+after `note_open`), or fix the doc to match the implementation.
+
+
+
+─── native/crates/gs-win/src/shape.rs:59-59 ───
+[maintainability · low] `apply_rounded_raw` collapses three distinct outcomes (null region handle,
+`SetWindowRgn` returning 0, and the `radius <= 0` path that clears the region and is reported as
+success) into a single `bool`, discarding `GetLastError`. Other Win32 entry points in this crate
+preserve the error code (`LensError::RegisterClass(code)`, `win32_err(..)`,
+`CaptureError::Invalid`), whereas the only consumer (`lensctl.rs`) can only log a generic
+corner-clipping failure message with no hint whether it was an invalid HWND or a region creation
+failure. Consider surfacing the reason (e.g. `windows::core::Result<()>`, or an enum distinguishing
+cleared / applied / failed(code)).
+
+
+
+─── native/crates/gs-sidecar/src/lensctl.rs:263-263 ───
+[performance · low] `last_zoom` is only updated on `Ok(z)`, so a persistent `MagSetWindowTransform`
+failure makes this branch re-enter on every 16ms tick: `note_error(format!(...))` allocates a fresh
+`String` and takes the mutex each tick for as long as the failure lasts. That conflicts with the
+"热路径不持锁不分配" constraint for this loop. Suggest recording the attempted zoom (so the diff check stops
+re-firing) and only logging once / re-arming `last_error` on the retry edge instead of every tick.
+
+
+
+─── native/crates/gs-sidecar/src/server.rs:656-656 ───
+[bug · medium] The `magnifier.set` arm ignores `set_params`'s return and never checks capability or
+reports open failure, yet returns a plain `Health` claiming in the comment that the "结论就在健康快照里". But
+`Health` (see `build_health`) has no magnifier field, so the control plane cannot tell whether the
+lens actually opened. Combined with `run_lens_loop`, if `Lens::open` fails at runtime (e.g.
+`MagInitialize` returns FALSE in a non-interactive session), the loop retries every `RETRY_BACKOFF`
+(300ms) with no upper bound and the control plane still receives a success-looking `Health` — user
+thinks the magnifier is on while nothing appears. Note `src/main/src/state.ts::onSettingsChanged`
+sends `magnifier.set` based solely on `settings.enabled && settings["magnifier.enabled"]` (no
+capability gate), so a persisted-on magnifier hits this path on every reconnect/settings change.
+Suggest gating `enabled=true` on `magnifier::initialize_supported()` and replying with a
+`Degrade{feature: Magnifier, ...}` when unavailable (or otherwise surfacing open failure), and
+correcting the misleading comment.
+
+
+
+─── native/crates/gs-sidecar/src/lensctl.rs:31-32 ───
+[bug · medium] The sidecar's size clamp is a fixed logical range (80..1200) with no monitor
+constraint, but `gs_win::lens::plan_frame` explicitly documents the caller obligation:
+"调用方应保证宿主尺寸不大于显示器" (degenerate case when host > bounds span: `x.max(b[0]).min(b[2] - host_w)` lets
+`min` win, pushing the window partly off-screen and the source rect outside the display → black bars
+/ cursor not visible). With the new settings range
+(`SETTING_OBJECT_RANGES["magnifier.sizeLogicalPx"] = 80..1200`, surfaced in App.tsx as min/max), a
+legal user value already breaks that invariant on very common hardware: 1200 logical px = 1200
+physical at 96 DPI (> 1080p height), and 1800 physical at 150% DPI (> 1080p height, and wider than a
+1440 px work area). Suggest clamping the physical key against the cursor monitor's bounds (both
+`monitor_bounds` and `pick_bounds` are already imported here) so `want.width_px/height_px` never
+exceeds the target monitor.
+
+  /// 逻辑尺寸上限（再大就接近全屏，与「局部」语义不符，且会放大捕获反馈风险）。
++ /// 注意：仍须在 plan_key/建窗前按光标所在显示器的物理尺寸再夹一次
++ /// （lens.rs::plan_frame 要求宿主尺寸不大于显示器跨度）。
+  pub const SIZE_MAX_LOGICAL: f32 = 1200.0;
+

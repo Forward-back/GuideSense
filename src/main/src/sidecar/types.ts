@@ -67,12 +67,19 @@ export interface MasterSetBody {
 	enabled: boolean;
 }
 
-export interface MagnifierSetBody {
+/**
+ * `magnifier.set` 载荷（单一真相源；`outbox.ts` 的 `lastMagnifier` 记账与断言都复用它）。
+ * `width`/`height` 是**逻辑像素**，物理换算在 sidecar 侧。
+ *
+ * 写成 type 别名而不是 interface：`Outbox.send()` 的 body 形参是 `Record<string, unknown>`，
+ * TS 只给 type 别名隐式索引签名，interface 会报 TS2345。
+ */
+export type MagnifierSetBody = {
 	enabled: boolean;
 	zoom: number;
 	width: number;
 	height: number;
-}
+};
 
 export interface ZoomEnabledSetBody {
 	enabled: boolean;

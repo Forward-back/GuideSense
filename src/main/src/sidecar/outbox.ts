@@ -12,7 +12,7 @@
 
 import { MessageType } from "./frames.js";
 import type { SidecarClient } from "./client.js";
-import type { RenderAnnotation, RegisteredWindow } from "./types.js";
+import type { MagnifierSetBody, RenderAnnotation, RegisteredWindow } from "./types.js";
 
 export class Outbox {
 	private client: SidecarClient | null = null;
@@ -21,6 +21,11 @@ export class Outbox {
 	private lastRenderSync: { seq: number; annotations: RenderAnnotation[] } | null = null;
 	/** 最后一次 textFocus 意图：握手/重连窗口内被门闩丢弃时，重连后补发（批 1 OCR）。 */
 	private lastTextFocus: boolean | null = null;
+	/** 最后一次放大镜请求（批 5A；载荷形状单一真相源 = `MagnifierSetBody`，
+	 *  其中 `width`/`height` 是**逻辑像素**，物理换算在 sidecar 侧按光标屏 DPI 做）。
+	 *  sidecar 重启后 `LensReq` 回到「关 + 1.75x/280×210」，
+	 *  不补发就会出现「设置页开着、屏幕上没有透镜」的静默漂移（同 `lastTextFocus` 那条理由）。 */
+	private lastMagnifier: MagnifierSetBody | null = null;
 	private pendingAcks = new Map<number, string>();
 
 	/** 换绑当前连接；tx seq 每客户端从 0 重启，旧连接的在途回执记账一律作废。 */
@@ -66,9 +71,21 @@ export class Outbox {
 		this.send(MessageType.ZoomEnabledSet, "zoom.enabled.set", { enabled });
 	}
 
-	/** 放大镜：zoom 用 magnifier.scale，width/height 为逻辑像素（骨架默认值，M2 进设置面板）。 */
-	magnifierSet(enabled: boolean, zoom: number, width = 240, height = 160): void {
-		this.send(MessageType.MagnifierSet, "magnifier.set", { enabled, zoom, width, height });
+	/**
+	 * 放大镜：`zoom` 取 `magnifier.scale`，`width/height` 为**逻辑像素**（`magnifier.sizeLogicalPx`）。
+	 * 批 5A 起不再有 240×160 的骨架默认值——尺寸真相源是设置项，sidecar 侧按光标所在屏 DPI
+	 * 换算物理像素，先夹逻辑值 80..1200，再按当前显示器跨度夹一次
+	 * （`native/crates/gs-sidecar/src/lensctl.rs` 的 `clamp_size` / `clamp_to_monitor`）。
+	 */
+	magnifierSet(enabled: boolean, zoom: number, widthLogical: number, heightLogical: number): void {
+		this.lastMagnifier = { enabled, zoom, width: widthLogical, height: heightLogical };
+		this.send(MessageType.MagnifierSet, "magnifier.set", this.lastMagnifier);
+	}
+
+	/** 测试与调用方读取最近一次放大镜载荷（返回**副本**：给活引用的话，调用方改字段
+	 *  就等于开了一个绕过 `magnifierSet()` 的隐式写入口，会污染 `resend()` 的补发载荷，OCR 批 5A）。 */
+	lastMagnifierPayload(): MagnifierSetBody | null {
+		return this.lastMagnifier ? { ...this.lastMagnifier } : null;
 	}
 
 	textFocusSet(focused: boolean): void {
@@ -96,6 +113,11 @@ export class Outbox {
 		// 与 overlay 已前台交互长期不一致（用户退出再进一次标注态才恢复）。
 		if (this.lastTextFocus !== null) {
 			this.send(MessageType.InputTextFocusSet, "input.textFocus.set", { focused: this.lastTextFocus });
+		}
+		// 批 5A：放大镜同属「sidecar 重启即失忆」的一类，补发最近一次请求。
+		// （`master.set` / `zoom.enabled.set` 有同样的重启漂移，属批 6 前的既有缺口，本批不动。）
+		if (this.lastMagnifier) {
+			this.send(MessageType.MagnifierSet, "magnifier.set", this.lastMagnifier);
 		}
 	}
 }

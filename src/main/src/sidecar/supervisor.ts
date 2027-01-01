@@ -277,8 +277,14 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 		this.outbox.zoomEnabledSet(enabled);
 	}
 
-	sendMagnifier(enabled: boolean, zoom: number, width = 240, height = 160): void {
-		this.outbox.magnifierSet(enabled, zoom, width, height);
+	/** 批 5A：尺寸取自设置项 `magnifier.sizeLogicalPx`，不再有硬编码默认值。 */
+	sendMagnifier(
+		enabled: boolean,
+		zoom: number,
+		widthLogical: number,
+		heightLogical: number,
+	): void {
+		this.outbox.magnifierSet(enabled, zoom, widthLogical, heightLogical);
 	}
 
 	sendTextFocus(focused: boolean): void {

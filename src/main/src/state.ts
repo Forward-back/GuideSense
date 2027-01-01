@@ -87,7 +87,14 @@ export function onSettingsChanged(settings: AppSnapshotDto["settings"]): void {
 	// 镜像/放大镜同时走显式消息（native zoom.enabled.set/magnifier.set 即时生效，
 	// config.update 只是快照兜底）
 	appState.sidecar?.sendZoomEnabled(settings.enabled && settings["zoom.mirrorEnabled"]);
-	appState.sidecar?.sendMagnifier(settings.enabled && settings["magnifier.enabled"], settings["magnifier.scale"]);
+	// 批 5A：尺寸也走显式消息（真相源 = `magnifier.sizeLogicalPx`，逻辑像素；sidecar 按光标
+	// 所在屏 DPI 换算物理像素并夹取）。总开关关闭时 enabled 恒 false，透镜随之隐藏（PRD:97）。
+	appState.sidecar?.sendMagnifier(
+		settings.enabled && settings["magnifier.enabled"],
+		settings["magnifier.scale"],
+		settings["magnifier.sizeLogicalPx"].width,
+		settings["magnifier.sizeLogicalPx"].height,
+	);
 	emitState();
 }
 

@@ -2,9 +2,11 @@
  * 运行期降级台账（批 1 缺陷 3）：实时 degrade 必须进状态快照。
  *
  * 缺陷原貌：supervisor 收到 degrade 帧只 emit 事件，getSnapshot().degraded 只回
- * hello_ack.degraded ⇒ 新开的工具条/设置页永远看不到运行期降级（magnifier.set 未实装、
+ * hello_ack.degraded ⇒ 新开的工具条/设置页永远看不到运行期降级（特效层未实装、
  * 捕获源丢失等），状态区显示「无降级」，用户以为功能坏了。合并规则按 feature 去重，
  * 运行期条目覆盖握手期同条目（更晚 = 更准）。
+ * 下方 `M1 未实装 magnifier.set` 只是任意字符串夹具（`degradeFromMessage` 与生产文案无关）；
+ * 批 5A 起放大镜已实装，真机上再出现该 detail 说明接线回退了。
  */
 
 import { describe, expect, it } from "vitest";

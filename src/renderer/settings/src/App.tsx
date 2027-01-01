@@ -7,6 +7,7 @@ import { useCallback, useEffect, useState, type JSX } from "react";
 import {
 	SETTING_DEFAULTS,
 	SETTING_RANGES,
+	settingFieldRange,
 	translate,
 	type Locale,
 	type MessageKey,
@@ -148,7 +149,10 @@ export function App() {
 				/>
 			);
 		}
-		// 嵌套对象（magnifier.sizeLogicalPx / fx.ringParams）：逐子字段展开
+		// 嵌套对象（magnifier.sizeLogicalPx / fx.ringParams）：逐子字段展开。
+		// 批 5A：数字子字段走 `settingFieldRange`（放大镜尺寸 80..1200 逻辑像素，与
+		// native/crates/gs-sidecar/src/lensctl.rs 常量同口径），而不是写个离谱值再等
+		// sanitize 回显 issue。范围表键类型已收窄到「对象型设置键 × 字段名」，取范围统一走该函数。
 		return (
 			<div className="subgrid">
 				{Object.entries(value).map(([sub, sv]) =>
@@ -159,6 +163,8 @@ export function App() {
 								type="number"
 								value={sv}
 								aria-label={`${key}.${sub}`}
+								min={settingFieldRange(key as SettingKey, sub)?.[0]}
+								max={settingFieldRange(key as SettingKey, sub)?.[1]}
 								onChange={(e) => {
 									const n = Number(e.target.value);
 									if (Number.isFinite(n)) void commitNested(key, sub, n);

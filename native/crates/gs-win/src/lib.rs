@@ -7,6 +7,7 @@
 //! - [pipe]：S-7 spike（ipc.rs）迁移的命名管道传输（GSIP 握手 + 字节双工 + 当前用户 ACL）；
 //! - [capture] / [stage]：M1.5 迁移（util/capture/wincap.rs）的 WGC 捕获管线与 D3D11 舞台呈现；
 //! - [lens] / [track]：P1 迁移（lens.rs / track.rs）的 WC_MAGNIFIER 透镜与模板匹配跟踪内核；
+//! - [shape]：批 5A 放大镜宿主窗的圆角裁剪（裸句柄入口，供 gs-sidecar 调用）；
 //! - [magnifier] / [overlay]：M1 保留的最小 FFI 探测与窗口层占位（§6 决策注释）。
 //!
 //! 约定：edition 2021；`unsafe` 仅限 Win32 调用点且逐个注释不变量；host 为
@@ -23,6 +24,7 @@ pub mod magnifier;
 pub mod overlay;
 pub mod pipe;
 pub mod spring;
+pub mod shape;
 pub mod stage;
 pub mod state;
 pub mod track;

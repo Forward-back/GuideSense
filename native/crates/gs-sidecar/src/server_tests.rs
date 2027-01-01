@@ -5,9 +5,14 @@
 use super::*;
 use std::io::Cursor;
 
-use gs_protocol::messages::{ConfigUpdate, Hello, MasterSet, SidecarInbound, ZoomEnabledSet};
+use gs_protocol::messages::{
+    ConfigUpdate, Hello, MasterSet, SidecarInbound, ZoomEnabledSet,
+};
+use gs_protocol::messages::{FxSet, FxStyleParams};
 
-fn probe_ok() -> CaptureProbe {
+use crate::lensctl::{LensCtl, LensShared};
+
+pub(crate) fn probe_ok() -> CaptureProbe {
     CaptureProbe {
         supported: true,
         reason: None,
@@ -22,13 +27,24 @@ fn probe_bad() -> CaptureProbe {
 }
 
 /// 无窗口 fake launcher：只陪跑 quit 轮询（防单测弹真舞台窗口）。
-fn idle_launcher(rt: &StageRuntime, _g: u64) {
+pub(crate) fn idle_launcher(rt: &StageRuntime, _g: u64) {
     while !rt.quit_requested() {
         thread::sleep(Duration::from_millis(2));
     }
 }
 
-fn cfg_with(probe: fn() -> CaptureProbe) -> ServerConfig {
+/// 无窗口 fake 放大镜 launcher（批 5A；防单测在开发机/CI 上弹真放大镜窗）。
+fn idle_lens_launcher(sh: &Arc<LensShared>) {
+    while !sh.stop.load(Ordering::SeqCst) {
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+pub(crate) fn lens_ctl() -> Arc<LensCtl> {
+    Arc::new(LensCtl::with_launcher(idle_lens_launcher))
+}
+
+pub(crate) fn cfg_with(probe: fn() -> CaptureProbe) -> ServerConfig {
     ServerConfig {
         health_interval: Duration::from_millis(50),
         driver_enabled: false,
@@ -38,7 +54,7 @@ fn cfg_with(probe: fn() -> CaptureProbe) -> ServerConfig {
     }
 }
 
-fn hello_msg() -> SidecarInbound {
+pub(crate) fn hello_msg() -> SidecarInbound {
     SidecarInbound::Hello(Hello {
         protocol_version: 1,
         app_version: "test".into(),
@@ -47,7 +63,7 @@ fn hello_msg() -> SidecarInbound {
     })
 }
 
-fn inbound_stream(msgs: &[SidecarInbound]) -> Cursor<Vec<u8>> {
+pub(crate) fn inbound_stream(msgs: &[SidecarInbound]) -> Cursor<Vec<u8>> {
     let mut v = Vec::new();
     for (i, m) in msgs.iter().enumerate() {
         v.extend(encode_json_frame(m.msg_kind(), 0, (i + 1) as u32, m).expect("encode"));
@@ -55,7 +71,7 @@ fn inbound_stream(msgs: &[SidecarInbound]) -> Cursor<Vec<u8>> {
     Cursor::new(v)
 }
 
-fn drain_outbound(buf: &Arc<Mutex<Cursor<Vec<u8>>>>) -> Vec<SidecarOutbound> {
+pub(crate) fn drain_outbound(buf: &Arc<Mutex<Cursor<Vec<u8>>>>) -> Vec<SidecarOutbound> {
     let bytes = buf
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -76,19 +92,21 @@ fn hello_ack_probe_supported_flips_capture_and_drops_static_degrade() {
     let srv = Server::stdio(cfg_with(probe_ok));
     let ha = srv.hello_ack();
     assert!(ha.capabilities.capture, "probe 成功 → capture=true");
-    // 批 1 后固定两条：Magnifier（未实装）+ Tracking（S-8 未迁移）。
-    // 不变式仍是「位=true ⇒ 无同名 degrade 条目」，所以 magnifier/tracking 报 false。
+    // 批 5A 后静态条目只剩 Tracking（S-8 未迁移）：`magnifier.set` 已接放大镜线程，
+    // Magnifier 位改随 Magnification.dll 探测走（缺导出的机器才附 degrade 条目）。
     // 批 3 的 InputHooks 只报能力位、**握手期不推 degrade**（OCR 批 3 #5）：`master.set`
     // 是握手之后才到的，此刻钩子必然还没装，推这条会让 Main 的 degrade 台账（只 upsert、
-    // 仅重连清空）整个会话挂着假告警。不变式仍是「位=true ⇒ 无同名 degrade 条目」，
-    // 所以这几条对应的位都必须报 false。
+    // 仅重连清空）整个会话挂着假告警。不变式仍是「位=true ⇒ 无同名 degrade 条目」。
+    let dll_ok = magnifier::initialize_supported();
+    let mut want = Vec::new();
+    if !dll_ok {
+        want.push(gs_protocol::messages::CapabilityId::Magnifier);
+    }
+    want.push(gs_protocol::messages::CapabilityId::Tracking);
     assert_eq!(
         ha.degraded.iter().map(|d| d.feature).collect::<Vec<_>>(),
-        vec![
-            gs_protocol::messages::CapabilityId::Magnifier,
-            gs_protocol::messages::CapabilityId::Tracking,
-        ],
-        "静态 Capture degrade 条目应消失，只剩两条已知降级"
+        want,
+        "静态 Capture degrade 条目应消失，Magnifier 仅在 DLL 缺导出时出现"
     );
     assert!(
         !ha.capabilities.input_hooks,
@@ -100,16 +118,18 @@ fn hello_ack_probe_supported_flips_capture_and_drops_static_degrade() {
             .any(|d| d.feature == gs_protocol::messages::CapabilityId::InputHooks),
         "握手期不得推 InputHooks degrade：真失败由装钩失败那条 degrade 帧负责"
     );
+    // 能力位与实际实现对齐（三轮审查 高2）：批 5A 接线后 magnifier 位 = DLL 探测值。
     assert_eq!(
-        ha.degraded[0].feature,
-        gs_protocol::messages::CapabilityId::Magnifier
+        ha.capabilities.magnifier, dll_ok,
+        "magnifier 位必须等于 Magnification.dll 探测值（批 5A 口径）"
     );
     assert_eq!(
-        ha.degraded[1].feature,
-        gs_protocol::messages::CapabilityId::Tracking
+        ha.capabilities.magnifier,
+        !ha.degraded
+            .iter()
+            .any(|d| d.feature == gs_protocol::messages::CapabilityId::Magnifier),
+        "不变式：位=true ⇒ 不得同时挂同名 degrade 条目"
     );
-    // 能力位与实际实现对齐（三轮审查 高2）：magnifier.set 是桩 ⇒ 位必须 false
-    assert!(!ha.capabilities.magnifier, "magnifier.set 未实装，能力位不得报 true");
     assert!(ha.capabilities.mirror_zoom, "probe 成功 → 镜像缩放可用");
 }
 
@@ -118,7 +138,11 @@ fn hello_ack_probe_failed_carries_dynamic_reason() {
     let srv = Server::stdio(cfg_with(probe_bad));
     let ha = srv.hello_ack();
     assert!(!ha.capabilities.capture);
-    assert_eq!(ha.degraded.len(), 3, "Capture + Magnifier + Tracking");
+    assert_eq!(
+        ha.degraded.len(),
+        2 + usize::from(!magnifier::initialize_supported()),
+        "Capture + Tracking（Magnifier 仅 DLL 缺导出时才附，批 5A 已接线）"
+    );
     let d = &ha.degraded[0];
     assert_eq!(d.feature, gs_protocol::messages::CapabilityId::Capture);
     assert_eq!(d.reason, ErrorCode::CapabilityUnavailable);
@@ -133,6 +157,7 @@ fn hello_ack_probe_failed_carries_dynamic_reason() {
 fn hello_protocol_version_mismatch_is_rejected() {
     let srv = Server::stdio(cfg_with(probe_ok));
     let stage = Arc::new(StageControl::with_launcher(idle_launcher));
+    let lens = lens_ctl();
     let buf: Arc<Mutex<Cursor<Vec<u8>>>> = Arc::new(Mutex::new(Cursor::new(Vec::new())));
     let tx: Sink = buf.clone();
     let session = Arc::new(Mutex::new(Session::default()));
@@ -145,7 +170,7 @@ fn hello_protocol_version_mismatch_is_rejected() {
         SidecarInbound::Hello(bad),
         SidecarInbound::ZoomEnabledSet(ZoomEnabledSet { enabled: true }),
     ]);
-    srv.message_loop(&mut rx, &tx, &session, &stage, &mut crate::keyhook::KeyCtl::detached())
+    srv.message_loop(&mut rx, &tx, &session, &stage, &lens, &mut crate::keyhook::KeyCtl::detached())
         .expect("版本不匹配只关连接，不得报错上抛");
     let outs = drain_outbound(&buf);
     match outs.first().expect("应有应答") {
@@ -163,6 +188,7 @@ fn hello_protocol_version_mismatch_is_rejected() {
 fn zoom_enabled_set_probe_fail_degrades_and_never_starts_stage() {
     let srv = Server::stdio(cfg_with(probe_bad));
     let stage = Arc::new(StageControl::with_launcher(idle_launcher));
+    let lens = lens_ctl();
     let buf: Arc<Mutex<Cursor<Vec<u8>>>> = Arc::new(Mutex::new(Cursor::new(Vec::new())));
     let tx: Sink = buf.clone();
     let session = Arc::new(Mutex::new(Session::default()));
@@ -170,7 +196,7 @@ fn zoom_enabled_set_probe_fail_degrades_and_never_starts_stage() {
         hello_msg(),
         SidecarInbound::ZoomEnabledSet(ZoomEnabledSet { enabled: true }),
     ]);
-    srv.message_loop(&mut rx, &tx, &session, &stage, &mut crate::keyhook::KeyCtl::detached())
+    srv.message_loop(&mut rx, &tx, &session, &stage, &lens, &mut crate::keyhook::KeyCtl::detached())
         .expect("probe 失败不得影响消息循环存活");
     assert!(!stage.is_enabled(), "probe 失败不得 enable 舞台");
     assert_eq!(stage.generation(), 0, "probe 失败不得起线程");
@@ -188,6 +214,7 @@ fn zoom_enabled_set_probe_fail_degrades_and_never_starts_stage() {
 fn zoom_enabled_set_roundtrip_idempotent() {
     let srv = Server::stdio(cfg_with(probe_ok));
     let stage = Arc::new(StageControl::with_launcher(idle_launcher));
+    let lens = lens_ctl();
     let buf: Arc<Mutex<Cursor<Vec<u8>>>> = Arc::new(Mutex::new(Cursor::new(Vec::new())));
     let tx: Sink = buf.clone();
     let session = Arc::new(Mutex::new(Session::default()));
@@ -199,7 +226,7 @@ fn zoom_enabled_set_roundtrip_idempotent() {
         SidecarInbound::ZoomEnabledSet(ZoomEnabledSet { enabled: false }),
         SidecarInbound::ZoomEnabledSet(ZoomEnabledSet { enabled: true }),
     ]);
-    srv.message_loop(&mut rx, &tx, &session, &stage, &mut crate::keyhook::KeyCtl::detached()).unwrap();
+    srv.message_loop(&mut rx, &tx, &session, &stage, &lens, &mut crate::keyhook::KeyCtl::detached()).unwrap();
     assert_eq!(
         stage.generation(),
         2,
@@ -216,6 +243,7 @@ fn master_set_drives_gate_and_answers_health() {
     crate::input::set_master_on(false);
     let srv = Server::stdio(cfg_with(probe_ok));
     let stage = Arc::new(StageControl::with_launcher(idle_launcher));
+    let lens = lens_ctl();
     let buf: Arc<Mutex<Cursor<Vec<u8>>>> = Arc::new(Mutex::new(Cursor::new(Vec::new())));
     let tx: Sink = buf.clone();
     let session = Arc::new(Mutex::new(Session::default()));
@@ -225,7 +253,7 @@ fn master_set_drives_gate_and_answers_health() {
         SidecarInbound::MasterSet(MasterSet { enabled: true }),
         SidecarInbound::MasterSet(MasterSet { enabled: false }),
     ]);
-    srv.message_loop(&mut rx, &tx, &session, &stage, &mut crate::keyhook::KeyCtl::detached()).unwrap();
+    srv.message_loop(&mut rx, &tx, &session, &stage, &lens, &mut crate::keyhook::KeyCtl::detached()).unwrap();
     // on 不得动舞台：三次消息后舞台线程代数仍只有 zoom.enabled.set 那一次
     // （off 只 set_enabled(false)，不新建也不销毁线程，所以代数在循环后仍可读）。
     assert_eq!(
@@ -256,6 +284,56 @@ fn master_set_drives_gate_and_answers_health() {
     crate::input::set_master_on(false);
 }
 
+/// 批 5A：`fx.set` / `fx.style.params` 仍未实装，但 degrade 的 feature 必须是 **Overlay**
+/// （此前落 catch-all 报 Capture，把特效问题记到捕获台账上——批 1 三轮审查「能力位失真」
+/// 的同源问题）。
+#[test]
+fn fx_messages_degrade_with_overlay_feature() {
+    let srv = Server::stdio(cfg_with(probe_ok));
+    let stage = Arc::new(StageControl::with_launcher(idle_launcher));
+    let lens = lens_ctl();
+    let buf: Arc<Mutex<Cursor<Vec<u8>>>> = Arc::new(Mutex::new(Cursor::new(Vec::new())));
+    let tx: Sink = buf.clone();
+    let session = Arc::new(Mutex::new(Session::default()));
+    let mut rx = inbound_stream(&[
+        hello_msg(),
+        SidecarInbound::FxSet(FxSet {
+            highlight_ring: true,
+            spotlight: false,
+            ripple: true,
+        }),
+        SidecarInbound::FxStyleParams(FxStyleParams {
+            params: serde_json::json!({}),
+            error: None,
+        }),
+    ]);
+    srv.message_loop(&mut rx, &tx, &session, &stage, &lens, &mut crate::keyhook::KeyCtl::detached())
+        .unwrap();
+    let outs = drain_outbound(&buf);
+    let degr: Vec<_> = outs
+        .iter()
+        .filter_map(|m| match m {
+            SidecarOutbound::Degrade(d) => Some(d.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        degr.len(),
+        2,
+        "fx.set 与 fx.style.params 应各回一条 degrade，得到 {outs:?}"
+    );
+    for d in &degr {
+        assert_eq!(
+            d.feature,
+            gs_protocol::messages::CapabilityId::Overlay,
+            "特效类消息的 degrade 必须记在 Overlay 能力上：{}",
+            d.detail
+        );
+        assert!(d.detail.contains("批 5B 未实装"), "文案要点明批次：{}", d.detail);
+    }
+    lens.shutdown();
+}
+
 /// 批 3：`input.textFocus.set` 从「落到 other 臂回 M1 未实装」改为真消费——门写进
 /// `input`，鼠标与键盘钩子下一帧读到同一结论（PRD §8.3 / FR-15:267）。
 #[test]
@@ -264,6 +342,7 @@ fn input_text_focus_set_lands_in_shared_gate() {
     crate::input::set_text_focus(false);
     let srv = Server::stdio(cfg_with(probe_ok));
     let stage = Arc::new(StageControl::with_launcher(idle_launcher));
+    let lens = lens_ctl();
     let buf: Arc<Mutex<Cursor<Vec<u8>>>> = Arc::new(Mutex::new(Cursor::new(Vec::new())));
     let tx: Sink = buf.clone();
     let session = Arc::new(Mutex::new(Session::default()));
@@ -272,7 +351,7 @@ fn input_text_focus_set_lands_in_shared_gate() {
         SidecarInbound::InputTextFocusSet(gs_protocol::messages::InputTextFocusSet { focused: true }),
         SidecarInbound::InputTextFocusSet(gs_protocol::messages::InputTextFocusSet { focused: false }),
     ]);
-    srv.message_loop(&mut rx, &tx, &session, &stage, &mut crate::keyhook::KeyCtl::detached()).unwrap();
+    srv.message_loop(&mut rx, &tx, &session, &stage, &lens, &mut crate::keyhook::KeyCtl::detached()).unwrap();
     let outs = drain_outbound(&buf);
     assert!(
         !outs.iter().any(|m| matches!(m, SidecarOutbound::Degrade(d)
@@ -326,6 +405,7 @@ fn config_update_lands_params_hold_button_and_release() {
     crate::input::set_hold_button(crate::input::HOLD_BUTTON_XBUTTON2);
     let srv = Server::stdio(cfg_with(probe_ok));
     let stage = Arc::new(StageControl::with_launcher(idle_launcher));
+    let lens = lens_ctl();
     let buf: Arc<Mutex<Cursor<Vec<u8>>>> = Arc::new(Mutex::new(Cursor::new(Vec::new())));
     let tx: Sink = buf.clone();
     let session = Arc::new(Mutex::new(Session::default()));
@@ -352,7 +432,7 @@ fn config_update_lands_params_hold_button_and_release() {
             config: serde_json::json!({ "zoom.defaultScale": 1.0 }),
         }),
     ]);
-    srv.message_loop(&mut rx, &tx, &session, &stage, &mut crate::keyhook::KeyCtl::detached())
+    srv.message_loop(&mut rx, &tx, &session, &stage, &lens, &mut crate::keyhook::KeyCtl::detached())
         .expect("config.update 不应打断消息循环");
     let (v, p) = stage
         .zoom_params_if_changed(None)

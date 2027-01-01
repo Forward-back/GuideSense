@@ -590,6 +590,13 @@ impl Lens {
         self.host
     }
 
+    /// 宿主窗口裸句柄（批 5A 跨 crate 边界入口：`gs-sidecar` 零 `windows` 依赖，
+    /// 类型取 `usize`，与本 crate 的 `create_for_raw_hwnd(usize)` / `shape::apply_rounded_raw(usize, ..)`
+    /// 同一口径（裸句柄只用一种整型）。
+    pub fn host_handle_raw(&self) -> usize {
+        self.host.0 as usize
+    }
+
     /// WC_MAGNIFIER 子窗句柄。
     pub fn lens_handle(&self) -> HWND {
         self.lens
