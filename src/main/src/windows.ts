@@ -18,6 +18,18 @@ export interface RendererTargets {
 	settings: string | null;
 }
 
+/** `setAlwaysOnTop` 的第二参层级（Electron 的字符串层级，非数值）。 */
+type TopLevel = "floating" | "screen-saver";
+
+/**
+ * 置顶带内的层级真相源：建窗（`window-factory.ts`）与聚光上屏后的重排（`reassertTopmostBand`）
+ * 必须读同一份定义。此前两处各写各的字面量，重排那条把「标注态才抬到 screen-saver」的规则
+ * 又抄了一遍——规则一改就会漏改一边（OCR 批 5C C2 中危）。
+ */
+const OVERLAY_LEVEL: TopLevel = "screen-saver";
+const TOOLBAR_LEVEL_IDLE: TopLevel = "floating";
+const TOOLBAR_LEVEL_ANNOTATING: TopLevel = "screen-saver";
+
 interface WindowsManagerDeps {
 	preloadPath: string;
 	targets: RendererTargets;
@@ -153,16 +165,38 @@ export class WindowsManager {
 				if (win.isFocused()) win.blur();
 			}
 		}
-		this.setToolbarLayer(on ? "screen-saver" : "floating");
+		this.setToolbarLayer(this.toolbarLevel());
 	}
 
 	get isInteractive(): boolean {
 		return this.overlayInteractive;
 	}
 
+	/** 工具条当前该站的层级（唯一判定处：`overlayInteractive` 已在本类内维护）。 */
+	private toolbarLevel(): TopLevel {
+		return this.overlayInteractive ? TOOLBAR_LEVEL_ANNOTATING : TOOLBAR_LEVEL_IDLE;
+	}
+
 	/** 标注态层级编排：overlay 同为 screen-saver 级，后调用 setAlwaysOnTop 者落在带顶。 */
-	private setToolbarLayer(level: "floating" | "screen-saver"): void {
+	private setToolbarLayer(level: TopLevel): void {
 		if (this.toolbarWin && !this.toolbarWin.isDestroyed()) this.toolbarWin.setAlwaysOnTop(true, level);
+	}
+
+	/**
+	 * 批 5C C2：聚光压暗层是 sidecar 线程后建出来的置顶窗，上屏就站到置顶带顶部，
+	 * 会把标注覆盖层与工具条压暗（`docs/02-架构设计.md` §4.2 要求压暗在标注层**之下**）。
+	 * 带内次序只能「后抬者胜出」——`HWND_BOTTOM` 那条路已被真机探针证伪（会把压暗层踢出
+	 * 置顶带，见 `native/crates/gs-win/src/spotlayer.rs` 模块头），本进程这边同样只能用
+	 * `setAlwaysOnTop` 重排。按建窗时的层级原样重发（读 `OVERLAY_LEVEL`/`toolbarLevel()`），
+	 * 顺序 overlay → toolbar，
+	 * 落点与 FR-15 标注态一致，不改既有层级定义。
+	 */
+	reassertTopmostBand(): void {
+		for (const win of this.overlays.values()) {
+			if (win.isDestroyed()) continue;
+			win.setAlwaysOnTop(true, OVERLAY_LEVEL);
+		}
+		this.setToolbarLayer(this.toolbarLevel());
 	}
 
 	openSettings(): void {

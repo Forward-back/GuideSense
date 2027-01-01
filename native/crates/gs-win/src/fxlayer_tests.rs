@@ -25,34 +25,13 @@ fn error_display() {
 }
 
 #[test]
-/// 混合模式常量：AC_SRC_ALPHA 写错会静默变成不透明方块；三式 ULW 值互不相同
-fn blend_constants() {
-    assert_eq!(AC_SRC_ALPHA, 1);
-    assert_eq!(AC_SRC_OVER, 0);
-    assert_eq!(ULW_ALPHA.0, 2);
-    use windows::Win32::UI::WindowsAndMessaging::{ULW_COLORKEY, ULW_OPAQUE};
-    assert_ne!(ULW_COLORKEY.0, ULW_ALPHA.0);
-    assert_ne!(ULW_OPAQUE.0, ULW_ALPHA.0);
-}
-
-#[test]
 /// 未就绪层的 paint_at 必须回错，并把原因记进 last_error（供 status 显示）
 fn paint_on_unready_layer_reports_reason() {
-    // 不经 open，直接手造一个未就绪实例（位图为空、side=0）——纯逻辑分支，无需桌面会话。
-    let mut layer = FxLayer {
-        hwnd: HWND::default(),
-        mem_dc: HDC::default(),
-        bitmap: HBITMAP::default(),
-        saved: None,
-        bits: std::ptr::null_mut(),
-        side: 0,
-        buffer: Vec::new(),
-        shown: false,
-        last_error: None,
-    };
+    // 不经 open，直接造一个未就绪实例（位图为空、尺寸 0）——纯逻辑分支，无需桌面会话。
+    let mut layer = FxLayer::unready_for_test();
     let params = PaintParams::default();
     let e = layer.paint_at((10, 10), &params).expect_err("未就绪必须报错");
-    assert_eq!(e.why, "特效层位图未就绪");
+    assert_eq!(e.why, "分层窗口位图未就绪");
     assert_eq!(layer.last_error(), Some(e));
     assert_eq!(layer.side(), 0);
     // hide 在未显示时是无操作，不产生 ShowWindow 调用

@@ -1,0 +1,231 @@
+Review complete: 13 finding(s) across 23 selected item(s).
+
+─── src/main/src/windows.ts:176-182 ───
+[maintainability · low] The overlay level `"screen-saver"` is now hardcoded here as well as in
+`window-factory.ts:65` (overlay) and `:102` (toolbar). If the creation-time level is ever changed,
+this re-assert will silently stamp a different one and break the "按创建时的层级原样重发" invariant the comment
+relies on. Worth lifting the two levels into named constants (e.g. `OVERLAY_LEVEL` /
+`TOOLBAR_LEVEL_*`) shared with `window-factory.ts`, or a small `setOverlayLayer()` helper mirroring
+`setToolbarLayer()`.
+
+  	reassertTopmostBand(): void {
+  		for (const win of this.overlays.values()) {
+  			if (win.isDestroyed()) continue;
+- 			win.setAlwaysOnTop(true, "screen-saver");
++ 			win.setAlwaysOnTop(true, OVERLAY_LEVEL);
+  		}
+- 		this.setToolbarLayer(this.overlayInteractive ? "screen-saver" : "floating");
++ 		this.setToolbarLayer(this.overlayInteractive ? OVERLAY_LEVEL : TOOLBAR_LEVEL_IDLE);
+  	}
+
+
+─── native/crates/gs-sidecar/src/fxloop.rs:122-126 ───
+[bug · low] After a resize failure this branch only flips `ring_ready` to `false`, but the ring
+layer is still painted at the bottom of the loop (`if let Some(l) = layer.as_mut() { l.paint_at(..)
+}`). `LayerWin::resize` empties the DIB and sets `w/h = 0` on failure, so `paint_at` returns an
+error (`分层窗口位图未就绪`) and `note_error` overwrites the real diagnostic (`特效层改尺寸失败：…`) with that less
+informative message — the control plane then sees the wrong last_error. Previously the `continue`
+skipped the paint.
+
+Gate the ring paint on `ring_ready` (or `layer.side() == 0`), so a failed resize keeps its own error
+and does nothing else this tick.
+
+                  if let Err(e) = l.resize(side) {
+                      shared.note_error(format!("特效层改尺寸失败：{e}"));
+                      ring_ready = false;
+                      std::thread::sleep(RETRY_BACKOFF);
+                  }
++                 // `ring_ready == false` 时下面的 `paint_at` 会在 0×0 位图上失败并把这条诊断盖掉。
+
+
+─── native/crates/gs-sidecar/src/fxloop.rs:192-198 ───
+[bug · low] `take_fresh()` clears the flag unconditionally, so a failed `place_below` is never
+retried: the darkening layer stays above the highlight ring for the rest of the session (exactly the
+visual bug this batch fixes) even though the error is reported once. `SpotPainter::place_below`'s
+own doc also says the marker is kept for the next tick when placement can't happen, which doesn't
+hold once `take_fresh` has consumed it.
+
+Re-arm the flag when placement fails (a new `SpotPainter::requeue_fresh()` or a
+`take_fresh_if(placed)` helper), so the next tick re-attempts the insert-after instead of giving up
+permanently.
+
+              if spot.take_fresh() {
+-                 if let Some(l) = layer.as_ref() {
+-                     if !spot.place_below(l.hwnd()) {
++                 let placed = match layer.as_ref() {
++                     Some(l) => spot.place_below(l.hwnd()),
++                     // 没有环层时无需插位（环层若后建会自然落在压暗之上）。
++                     None => true,
++                 };
++                 if !placed {
+-                         shared.note_error("聚光层插到高亮环之下失败（层序观感问题，特效照画）");
++                     shared.note_error("聚光层插到高亮环之下失败（层序观感问题，特效照画）");
+-                     }
++                     // 下一拍重试，别把层序永久留在「压暗盖住环」。
++                     spot.requeue_fresh();
+                  }
+              }
+
+
+─── native/crates/gs-win/src/spotlayer.rs:18-18 ───
+[documentation · low] Stale intra-doc link: `FxLayer::raise_to_top_of_band` was deleted from
+`fxlayer.rs` in this very change (the ring is now re-ordered via `place_below(ring.hwnd())` in
+`fxloop.rs`). `cargo doc` will emit a `broken_intra_doc_links` warning here, and the doc now
+describes a mechanism that no longer exists.
+
+- //!   `fxloop.rs` 调 [`crate::fxlayer::FxLayer::raise_to_top_of_band`]），标注层/工具条由主进程
++ //!   `fxloop.rs` 调 [`SpotLayer::place_below`] 把本层插到环层之下），标注层/工具条由主进程
+
+
+─── native/crates/gs-win/src/layerwin.rs:207-209 ───
+[maintainability · low] `note_error` is documented as the channel for failures raised by mechanisms
+outside `LayerWin` (Z-order adjustment), but `place_below` below returns `bool` and never calls it,
+so nothing in production ever populates `last_error` from a Z-order failure — the only caller in the
+repo is `layerwin_tests.rs`. Meanwhile the consumer (`gs-sidecar/src/fxspot.rs`, `l.last_error()` →
+"Z 序调整失败等") is written on the assumption that such failures land here. Either record the failure
+inside `place_below` (e.g. `self.note_error(LayerError::last("带内层序调整失败"))` on error) or drop the
+dead API.
+
+
+
+─── native/crates/gs-win/src/layerwin.rs:91-93 ───
+[bug · low] `Ord::clamp` panics when `min > max`. Here `max` is caller-supplied (and publicly
+reachable through `clamp_span` and `LayerWin::resize(w, h, max)`), so any `max < SPAN_MIN` (16)
+becomes a panic instead of a clamped value — the previous `side_phys.clamp(SIDE_MIN, SIDE_MAX)` had
+compile-time bounds and could not panic. Guard the bound explicitly.
+
+  pub fn clamp_span(v: u32, max: u32) -> u32 {
+-     v.clamp(SPAN_MIN, max)
++     v.clamp(SPAN_MIN, max.max(SPAN_MIN))
+  }
+
+
+─── native/crates/gs-win/src/spotmask.rs:122-122 ───
+[performance · low] Per-frame heap allocation in the hot path (`paint_mask` runs ≤30fps for as long
+as the spotlight is active). `grid` is sized to the hole's bounding box, i.e. `(2*radius_phys +
+2*feather)²` bytes: at `SPOT_RADIUS_MAX` (800 logical) on a 200% display that is ~3840² ≈ 14.7 MB
+zeroed per frame, and the polygon+feather branch allocates a second grid of the same size inside
+`box_blur` (`let mut tmp = vec![0u8; gw * gh]`). That is hundreds of MB/s of alloc/free churn, which
+contradicts the batch's "hot path must not allocate" constraint. Consider a caller-owned reusable
+scratch buffer (e.g. passed in from `SpotLayer`/`SpotPainter`) instead of a fresh `Vec` per frame.
+
+
+
+─── native/crates/gs-sidecar/src/server.rs:874-878 ───
+[maintainability · low] This block is a verbatim duplicate of the `ShapeTarget::Magnifier` arm above
+(same `unusable` predicate, same `Degrade` + `Health{replyTo}` shape), only differing in
+`CapabilityId` and the message wording. `src/main/src/sidecar/types.ts` states both targets
+"共用同一套顶点表与夹取口径，改一处两边同变", but here the rule lives in two places: a later change to the vertex-count
+limit or to the reply sequence (e.g. adding a diagnosis) has to be made twice, and the two arms will
+silently diverge. Suggest extracting a small helper (e.g. `fn shape_request_unusable(shape:
+&Option<ShapeSpec>) -> bool` plus a `reply_shape_result(...)` that takes the `CapabilityId`/detail
+text) so both arms share one rule and one reply path.
+
+
+
+─── src/main/src/state.ts:109-111 ───
+[bug · medium] The timer handle isn't tracked, cleared, or debounced, and the decision is captured
+instead of re-evaluated:
+
+1. Every `onSettingsChanged` while `enabled && spotlight` schedules a new 120ms timer. Dragging a
+settings slider (e.g. `fx.ringParams`) or any unrelated settings update fires `setAlwaysOnTop` on
+every overlay + toolbar once per update — the rest of this codebase tracks its timers
+(`handshakeTimer` in `sidecar/client.ts`, `restartTimer` in `sidecar/supervisor.ts`) and clears
+them; here nothing is cleared, and a pending timer survives into shutdown.
+2. The `needsTopmostBandReassert(...)` verdict is captured at schedule time. If settings flip inside
+the 120ms window (e.g. master switched off, or spotlight turned off), the callback still re-asserts
+the band on a state that no longer needs it. Only `isDestroyed()` guards it.
+
+Suggest keeping a module-scope handle, clearing the previous one before scheduling, and re-reading
+the current settings inside the callback.
+
+  	if (needsTopmostBandReassert(settings.enabled, settings["fx.spotlight"])) {
+- 		setTimeout(() => appState.windows?.reassertTopmostBand(), SPOT_BAND_REASSERT_MS);
++ 		if (spotBandTimer) clearTimeout(spotBandTimer);
++ 		spotBandTimer = setTimeout(() => {
++ 			spotBandTimer = null;
++ 			const now = appState.store?.get();
++ 			if (now && needsTopmostBandReassert(now.enabled, now["fx.spotlight"])) appState.windows?.reassertTopmostBand();
++ 		}, SPOT_BAND_REASSERT_MS);
+  	}
+
+
+─── src/main/src/spotlight-policy.ts:16-16 ───
+[bug · medium] The 120ms one-shot assumes the dim layer is always created on the next fx tick, but
+that only holds on the happy path:
+
+- `fxspot.rs` retries `SpotLayer::open` with `RETRY_BACKOFF = 300ms` (up to `MAX_OPEN_RETRY = 5`,
+i.e. ~1.5s) — a layer that appears at 300ms+ lands on top of the topmost band *after* the one-shot
+re-assert has already run, so overlay/toolbar stay dimmed for the rest of the session.
+- `fxloop.rs` calls `spot.close()` whenever `cursor_position()` fails (session switch / UAC secure
+desktop). When the cursor comes back the dim layer is re-created and again rises to the band top,
+and no `onSettingsChanged` happens, so nothing re-asserts.
+
+So the ordering fix is silently lost on any layer (re)creation that isn't the very first tick after
+the setting change. Consider either re-asserting repeatedly while spotlight is active (e.g. a few
+retries spaced > `RETRY_BACKOFF`), or, more robustly, having the sidecar report "spotlayers shown"
+(it already has a health/diagnostic channel) so the main process re-asserts on the real event
+instead of a fixed delay.
+
+
+
+─── native/crates/gs-sidecar/src/fxctl.rs:156-164 ───
+[bug · medium] Torn read of the (shape, gen) pair can silently lose a `shape.set{target:spotlight}`.
+
+Writer (`set_spot_shape`) publishes the new shape and releases the mutex **before**
+`spot_shape_gen.fetch_add`, while this reader clones the shape and then loads the gen. Interleaving:
+reader locks and clones shape `S1` (gen still 1) → writer stores `S2` and bumps gen to 2 → reader
+loads gen `2` and returns `(S1, 2)`. `fxspot::SpotPainter::tick` then stores `local_key = (2,
+radius, dpi)` with the stale vertex table, and since the next tick's `shape_gen` is 2 too,
+`rebuild_local` is never called again — the user's shape change is dropped until the *next*
+`shape.set`.
+
+The comment in `fxspot.rs` claims reading the gen after locking avoids exactly this; it only avoids
+the harmless direction (extra rebuild). Fix: keep the gen consistent with the shape by bumping
+`spot_shape_gen` inside the mutex in `set_spot_shape`, and loading it while still holding the lock
+here (or load the gen *before* cloning, so a race degrades to a redundant rebuild instead of a lost
+update).
+
+      pub fn spot_shape(&self) -> (Option<ShapeSpec>, u64) {
+-         let shape = self
+-             .spot_shape
+-             .lock()
+-             .unwrap_or_else(PoisonError::into_inner)
+-             .clone();
++         let guard = self.spot_shape.lock().unwrap_or_else(PoisonError::into_inner);
++         let shape = guard.clone();
++         // 与 `set_spot_shape` 在同一把锁内读代际：否则「读形状 → 写形状 + 抬代际 → 读代际」会
++         // 返回 (旧形状, 新代际)，调用方按新代际入键后这次形状变更永久漏更新。
+          let gen = self.spot_shape_gen.load(Ordering::SeqCst);
+          (shape, gen)
+      }
+
+
+─── src/main/src/state.ts:107-109 ───
+[bug · medium] The re-assert is wired to exactly one trigger (`onSettingsChanged`), but the dim
+layer gets re-shown on a path that never reaches here: after a sidecar restart/reconnect,
+`Outbox.resend()` replays `fx.set` (`src/main/src/sidecar/outbox.ts:173-175`), the new `fxctl`
+thread re-opens the spotlight layer, and that window lands at the top of the topmost band again —
+while nothing in the main process re-issues `setAlwaysOnTop`, so overlay/toolbar stay dimmed until
+the user next touches a setting. Consider also re-asserting when the sidecar connection becomes
+online / `fx.status` visibility flips true (or add a low-frequency safety re-assert while spotlight
+is live) so the band order does not depend solely on a settings event.
+
+
+
+─── native/crates/gs-win/src/layerwin.rs:333-333 ───
+[bug · medium] `above` is `Option<HWND>`-shaped through `Some(above)`, and `SetWindowPos` treats a
+NULL insert-after handle as `HWND_TOP` — i.e. passing a null/invalid ring handle here would promote
+the dim layer to the **top** of the band (the exact failure this change exists to fix) while still
+returning `true`, since the call itself succeeds. The function is public and cross-crate (`gs-win`
+re-exports `HWND` specifically for it), and `LayerWin::unready_for_test()` / a `hwnd()` read on a
+not-yet-opened or already-destroyed layer both yield `HWND(null)`. Guard the null case so it
+degrades to a reported failure instead of a silent Z-order inversion.
+
+      pub fn place_below(&mut self, above: HWND) -> bool {
++         // `SetWindowPos` 把 NULL 当 `HWND_TOP`：传进空句柄会把本层顶到带顶（与意图相反）却不报错，
++         // 故先挡下，按失败处理（调用方会记一条层序诊断）。
++         if above.0.is_null() {
++             return false;
++         }
+

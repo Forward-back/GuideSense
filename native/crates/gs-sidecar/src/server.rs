@@ -31,7 +31,7 @@ use crate::driver::{self, SharedViewState, Sink};
 use crate::input::{self, InputSource, InstalledHook};
 use crate::keyhook::{self, KeyCtl};
 use crate::lensctl::{self, LensCtl};
-use crate::fxctl::{self, hide_flag_from_json, style_from_json, FxCtl, FxReq};
+use crate::fxctl::{self, hide_flag_from_json, spot_style_from_json, style_from_json, FxCtl, FxReq};
 #[cfg(test)]
 use crate::stage::StageRuntime;
 use crate::stage::{self, StageControl};
@@ -769,19 +769,6 @@ impl Server {
                     fx_base.ripple = msg.ripple;
                     fx_base.spotlight = msg.spotlight;
                     fx.set(fx_effective(&fx_base, master_on));
-                    if msg.spotlight {
-                        // 聚光本批只做数据面（协议有字段、绘制未实装）。这条在请求边界
-                        // 当场说清，不等心跳边沿——用户勾上后半天没反馈最难查。
-                        let d = SidecarOutbound::Degrade(Degrade {
-                            feature: gs_protocol::messages::CapabilityId::Overlay,
-                            reason: ErrorCode::CapabilityUnavailable,
-                            detail: "聚光（spotlight）本版本未实装，已忽略该项".into(),
-                            suggestion: "高亮环与涟漪照常生效；聚光随批 5C 形状通道一起做".into(),
-                        });
-                        // flags 0（同 master.set 臂）：随后 Health 才带 FLAG_REPLY，
-                        // 一个 seq 挂两个应答会让控制平面误判。
-                        send_outbound(tx, &d, 0, 1)?;
-                    }
                     let h = build_health(
                         session,
                         &self.view_state,
@@ -803,6 +790,7 @@ impl Server {
                         Some(err) => {
                             fx_base.style = Default::default();
                             fx_base.ripple_style = Default::default();
+                            fx_base.spot = Default::default();
                             vec![format!("特效脚本失败，已回落内置默认样式: {err}")]
                         }
                         None => {
@@ -814,6 +802,13 @@ impl Server {
                                 fx_base.hide_system_cursor = h;
                             }
                             notes.extend(hide_note);
+                            // 聚光样式同帧一起读：脚本一次给全量参数，分两帧生效会让控制面
+                            // 收到「已生效」的 Health 而屏幕上只改了一半。
+                            let (spot, spot_notes) = spot_style_from_json(&msg.params);
+                            if let Some(s) = spot {
+                                fx_base.spot = s;
+                            }
+                            notes.extend(spot_notes);
                             notes
                         }
                     };
@@ -844,46 +839,49 @@ impl Server {
                 SidecarInbound::ShapeSet(msg) => {
                     // 批 5C C1：统一形状消息按 target 分流（owner 第七轮追加卡 Q5）。
                     use gs_protocol::messages::ShapeTarget;
-                    match msg.target {
-                        ShapeTarget::Magnifier => {
-                            // 明显不可用的多边形在请求边界当场拒绝，不等线程下一拍才发现——
-                            // 形状留在上一份，控制平面能立刻看到原因（尺寸相关的夹取诊断由线程
-                            // 写进 last_error，随心跳上报，理由见 `MagnifierSet` 臂的口径修正）。
-                            let unusable = msg.shape.as_ref().is_some_and(|s| {
-                                s.kind == gs_protocol::messages::ShapeKind::Polygon
-                                    && s.vertices.len() < 6
-                            });
-                            if unusable {
-                                let d = SidecarOutbound::Degrade(Degrade {
-                                    feature: gs_protocol::messages::CapabilityId::Magnifier,
-                                    reason: ErrorCode::InvalidJson,
-                                    detail: "多边形顶点少于 3 个，形状未生效".into(),
-                                    suggestion: "vertices 是 x,y 交替的归一化数组，至少 6 个分量".into(),
-                                });
-                                send_outbound(tx, &d, FLAG_REPLY, f.seq)?;
-                            } else {
-                                lens.set_shape(msg.shape);
-                                let h = build_health(
-                                    session,
-                                    &self.view_state,
-                                    self.started,
-                                    &self.frames_emitted,
-                                    Some(f.seq),
-                                );
-                                send_outbound(tx, &SidecarOutbound::Health(h), FLAG_REPLY, f.seq)?;
-                            }
+                    // 两个 target 的校验与应答路径**完全同形**（同一真相源 `shapegeom::polygon`，
+                    // 只是消费方是 `SetWindowRgn` 还是遮罩挖洞），故只写一遍，target 之间只差
+                    // 「报哪个能力」与「写哪个槽」（OCR 批 5C C2：此前两份逐字复制）。
+                    let (feature, spot, label) = match msg.target {
+                        ShapeTarget::Magnifier => (
+                            gs_protocol::messages::CapabilityId::Magnifier,
+                            false,
+                            "",
+                        ),
+                        ShapeTarget::Spotlight => (
+                            gs_protocol::messages::CapabilityId::Overlay,
+                            true,
+                            "聚光",
+                        ),
+                    };
+                    // 明显不可用的多边形在请求边界当场拒绝，不等线程下一拍才发现——形状留在
+                    // 上一份，控制平面能立刻看到原因（尺寸相关的夹取诊断由线程写进 last_error，
+                    // 随心跳上报，理由见 `MagnifierSet` 臂的口径修正）。
+                    let unusable = msg.shape.as_ref().is_some_and(|s| {
+                        s.kind == gs_protocol::messages::ShapeKind::Polygon && s.vertices.len() < 6
+                    });
+                    if unusable {
+                        let d = SidecarOutbound::Degrade(Degrade {
+                            feature,
+                            reason: ErrorCode::InvalidJson,
+                            detail: format!("{label}多边形顶点少于 3 个，形状未生效"),
+                            suggestion: "vertices 是 x,y 交替的归一化数组，至少 6 个分量".into(),
+                        });
+                        send_outbound(tx, &d, FLAG_REPLY, f.seq)?;
+                    } else {
+                        if spot {
+                            fx.set_spot_shape(msg.shape);
+                        } else {
+                            lens.set_shape(msg.shape);
                         }
-                        ShapeTarget::Spotlight => {
-                            // 聚光的绘制本批 C2 才落地，形状参数先不接受：存一份没人读的状态
-                            // 会让控制平面误以为生效（同 `FxSet` 里 spotlight 的处置口径）。
-                            let d = SidecarOutbound::Degrade(Degrade {
-                                feature: gs_protocol::messages::CapabilityId::Overlay,
-                                reason: ErrorCode::CapabilityUnavailable,
-                                detail: "聚光形状本版本未生效（聚光绘制尚未实装）".into(),
-                                suggestion: "形状真相源已就绪，随批 5C C2 聚光遮罩一并生效".into(),
-                            });
-                            send_outbound(tx, &d, FLAG_REPLY, f.seq)?;
-                        }
+                        let h = build_health(
+                            session,
+                            &self.view_state,
+                            self.started,
+                            &self.frames_emitted,
+                            Some(f.seq),
+                        );
+                        send_outbound(tx, &SidecarOutbound::Health(h), FLAG_REPLY, f.seq)?;
                     }
                 }
                 other => {

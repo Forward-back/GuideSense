@@ -7,6 +7,11 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use gs_win::lens::release_cursor_hide;
+use gs_win::spotmask::SPOT_DIM_DEFAULT;
+
+use crate::fxloop::CursorHold;
+
 use super::*;
 
 /// 假特效线程：只等停止位，不碰任何窗口。
@@ -27,8 +32,12 @@ fn req_visible_matrix() {
     assert!(!FxReq { enabled: true, ..FxReq::default() }.visible(), "开着总开关但没勾任何特效");
     assert!(FxReq { enabled: true, ring: true, ..FxReq::default() }.visible());
     assert!(FxReq { enabled: true, ripple: true, ..FxReq::default() }.visible());
-    // spotlight 不实装，不能因为它就让层可见
-    assert!(!FxReq { enabled: true, spotlight: true, ..FxReq::default() }.visible());
+    // 批 5C C2：聚光真绘制了，单独勾它也要跑线程（PRD:158 三者可分别开关）
+    assert!(FxReq { enabled: true, spotlight: true, ..FxReq::default() }.visible());
+    assert!(
+        !FxReq { enabled: false, spotlight: true, ..FxReq::default() }.visible(),
+        "总开关 off 时任何特效都不该有层"
+    );
 }
 
 #[test]
@@ -43,6 +52,14 @@ fn tick_pause_prefers_follow_rate() {
     assert_eq!(tick_pause(&ripple_only, 2), TICK, "波纹还在扩散就得按 16ms 走");
     let off = FxReq { enabled: true, ..FxReq::default() };
     assert_eq!(tick_pause(&off, 0), IDLE_TICK, "三样都没开才该降档");
+    // 只开聚光：整幅上传按 16ms 是白烧 CPU，降到 SPOT_TICK（≤30fps，owner 第七轮问答卡）。
+    let spot_only = FxReq { enabled: true, spotlight: true, ..FxReq::default() };
+    assert_eq!(tick_pause(&spot_only, 0), SPOT_TICK);
+    assert_eq!(
+        tick_pause(&spot_only, 2),
+        TICK,
+        "有活波纹时按 16ms 跟手优先于聚光限频：波纹是 ≤50ms 的硬指标，聚光慢半拍看不出来"
+    );
 }
 
 #[test]
@@ -143,16 +160,65 @@ fn ctl_spawns_once_and_stop_keeps_thread() {
     ctl.shutdown();
 }
 
-/// 只勾 spotlight：不 spawn，但要给控制面一条「未实装」诊断
+/// 只勾 spotlight：C2 起要真 spawn（层由线程建），且不再留「未实装」诊断
 #[test]
-fn spotlight_only_is_ignored_with_note() {
+fn spotlight_only_spawns() {
     let ctl = FxCtl::with_launcher(fake_loop);
     let spawned = ctl.set(FxReq { enabled: true, spotlight: true, ..FxReq::default() });
-    assert!(!spawned);
-    assert!(!ctl.is_running());
-    let err = ctl.status().last_error.expect("spotlight 应有诊断");
-    assert!(err.contains("未实装"), "诊断文案不贴合：{err}");
+    assert!(spawned, "聚光单独开启也必须起线程");
+    assert!(ctl.is_running());
+    let st = ctl.status();
+    assert!(
+        st.last_error.as_deref().map(|e| !e.contains("未实装")).unwrap_or(true),
+        "聚光已实装，不该再有「未实装」诊断：{:?}",
+        st.last_error
+    );
     ctl.shutdown();
+}
+
+#[test]
+/// 聚光形状槽：写入即换代际，且同时递增 `request_gen`——建层停在 `stalled_gen` 时，
+/// 用户改形状必须能唤醒重试，否则「改了形状层却永不重建」是静默失败。
+fn spot_shape_slot_bumps_generations() {
+    let shared = FxShared::default();
+    assert_eq!(shared.spot_shape(), (None, 0));
+    let before = shared.request_gen.load(Ordering::SeqCst);
+    let heart = gs_protocol::messages::ShapeSpec {
+        kind: gs_protocol::messages::ShapeKind::Heart,
+        corner_radius_logical: 0.0,
+        star_points: 5,
+        star_inner_ratio: 0.5,
+        vertices: Vec::new(),
+    };
+    shared.set_spot_shape(Some(heart));
+    let (got, gen) = shared.spot_shape();
+    assert_eq!(gen, 1);
+    assert_eq!(got.map(|s| s.kind), Some(gs_protocol::messages::ShapeKind::Heart));
+    assert_eq!(shared.request_gen.load(Ordering::SeqCst), before + 1);
+    // `None` = 回默认圆，同样要出声（代际 +1），否则线程还按旧顶点表画。
+    shared.set_spot_shape(None);
+    assert_eq!(shared.spot_shape(), (None, 2));
+}
+
+#[test]
+/// 聚光样式解析：缺键不动、非对象回默认并出声、越界夹到端点。
+fn spot_style_reads_defaults_and_clamps() {
+    assert_eq!(spot_style_from_json(&json!({})), (None, Vec::new()));
+    assert_eq!(spot_style_from_json(&json!(7)), (None, Vec::new()));
+    let (s, notes) = spot_style_from_json(&json!({ "spotlight": "on" }));
+    assert_eq!(s, Some(SpotStyle::default()));
+    assert_eq!(notes.len(), 1, "非对象要留话：{notes:?}");
+    let (s, notes) = spot_style_from_json(
+        &json!({ "spotlight": { "radiusLogicalPx": 5000.0, "dim": 3.0, "featherLogicalPx": -4.0 } }),
+    );
+    let s = s.expect("有对象就该给样式");
+    assert_eq!((s.radius_logical, s.dim, s.feather_logical), (800.0, 0.9, 0.0));
+    assert_eq!(notes.len(), 3, "三项越界各一条诊断：{notes:?}");
+    // 非数字保留默认并出声（同环/波纹口径：宁可看到旧参数，也不要特效消失）。
+    let (s, notes) = spot_style_from_json(&json!({ "spotlight": { "dim": "lots" } }));
+    let s = s.expect("缺键不算没有子对象");
+    assert_eq!(s.dim, SPOT_DIM_DEFAULT);
+    assert_eq!(notes.len(), 1, "非数字要留话：{notes:?}");
 }
 
 #[test]

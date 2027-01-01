@@ -23,6 +23,7 @@ import { resolveToolbarVisibility } from "./toolbar-policy.js";
 import { readGsEnv } from "./env.js";
 import {
 	appState,
+	cancelBandReassert,
 	buildHotkeyHandlers,
 	buildIpcDeps,
 	emitState,
@@ -140,6 +141,7 @@ function bootstrap(): void {
 
 async function shutdown(): Promise<void> {
 	unregisterHotkeys();
+	cancelBandReassert(); // 聚光层序待办不能活过退出（回调会打到已销毁窗口）
 	appState.windows?.destroyAll(); // 先毁 renderer：之后无人再 invoke
 	appState.windows = null;
 	unregisterIpc?.();

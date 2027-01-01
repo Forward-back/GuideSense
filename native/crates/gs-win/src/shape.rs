@@ -55,38 +55,20 @@ pub fn apply_rounded_raw(
     radius_logical: f32,
     dpi: u32,
 ) -> Result<(), u32> {
-    if hwnd == 0 {
-        return Err(ERROR_INVALID_WINDOW_HANDLE.0);
-    }
-    let hwnd = HWND(hwnd as *mut core::ffi::c_void);
     let radius = corner_radius(radius_logical, dpi, w, h);
-    // 先清LastError：Win32 成功路径不保证写LastError，不清就可能拿到上一次调用的残留码。
-    unsafe { SetLastError(WIN32_ERROR(0)) };
     if radius <= 0 {
-        // SAFETY: hwnd 由调用方保证为存活窗口（透镜宿主）；传 NULL 区域 = 恢复整矩形，
-        // 是 Win32 文档许可的清除方式，不产生需要销毁的区域对象。
-        if unsafe { SetWindowRgn(hwnd, None, true) } == 0 {
-            return Err(unsafe { GetLastError() }.0);
-        }
-        return Ok(());
+        return clear_region(hwnd);
     }
+    // SAFETY: 先清 LastError——Win32 成功路径不保证写它，不清可能拿到上一次调用的残留码。
+    unsafe { SetLastError(WIN32_ERROR(0)) };
     // SAFETY: 宽高与半径均为本函数上面算出的正值（半径 ≤ 短边一半）；
     // 第 3/4 参数是椭圆角的两轴，Win32 约定为直径，故传 radius*2。
     let rgn = unsafe { CreateRoundRectRgn(0, 0, w, h, radius * 2, radius * 2) };
     if rgn.0.is_null() {
         return Err(unsafe { GetLastError() }.0);
     }
-    // SAFETY: hwnd 存活；SetWindowRgn 成功时**接管**区域对象所有权（不得再 DeleteObject），
-    // 失败时才由本函数销毁，避免泄漏一个无人引用的 HRGN。
-    let ok = unsafe { SetWindowRgn(hwnd, Some(rgn), true) } != 0;
-    if !ok {
-        let code = unsafe { GetLastError() }.0;
-        // SAFETY: SetWindowRgn 失败不接管所有权，此处是我们自己创建的对象。
-        // HRGN 与 HGDIOBJ 同为 `*mut c_void` 的新类型，这里只做同布局的句柄种类转换。
-        let _ = unsafe { DeleteObject(HGDIOBJ(rgn.0)) };
-        return Err(code);
-    }
-    Ok(())
+    // 失败路径（含 `hwnd == 0`）由 `OwnedRgn` 的 Drop 销毁，不必再手写 DeleteObject。
+    OwnedRgn::new(rgn).apply_to(hwnd)
 }
 
 /// 放大镜的默认形状（批 5A 口径：16 逻辑像素圆角矩形）。批 5C 形状通道用它做回落目标。
@@ -100,10 +82,76 @@ pub fn default_magnifier_spec() -> ShapeSpec {
     }
 }
 
+/// GDI 区域对象的独占所有权（OCR 批 5C C1：`HRGN` 是 `Copy` 且无 `Drop`，靠注释提醒调用方
+/// `DeleteObject` 迟早会漏）。规则只有一条：**没成功交给 `SetWindowRgn` 的区域，离开作用域即销毁**。
+///
+/// 于是 `build_region` 不再需要「调用方负责销毁」这句口头契约——忘记处理 = `Drop` 兜底；
+/// 应用成功 = 本类型放手（系统接管，绝不二次删除）。
+pub struct OwnedRgn {
+    raw: Option<HRGN>,
+}
+
+impl OwnedRgn {
+    /// 包一个刚创建、当前无人引用的区域对象（`Create*Rgn` 的非空返回值）。
+    fn new(raw: HRGN) -> Self {
+        Self { raw: Some(raw) }
+    }
+
+    /// 区域句柄（只读；所有权仍在 `self`）。未持有对象时回空句柄。
+    pub fn handle(&self) -> HRGN {
+        self.raw.unwrap_or_default()
+    }
+
+    /// 应用为窗口区域。成功 = 系统接管（本类型放手，不再销毁）；失败 = 所有权留在本类型，
+    /// 由 `Drop` 销毁，两条路都不漏。`hwnd == 0`（窗口已关/未建）回 1400 且不做任何调用。
+    pub fn apply_to(mut self, hwnd: usize) -> Result<(), u32> {
+        if hwnd == 0 {
+            return Err(ERROR_INVALID_WINDOW_HANDLE.0);
+        }
+        let Some(rgn) = self.raw else {
+            return Ok(());
+        };
+        let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+        // SAFETY: hwnd 由调用方保证存活；rgn 是本类型创建、尚未移交的区域。
+        // `SetWindowRgn` 成功即由系统接管所有权，故成功后置空 `raw`——留着会让 `Drop` 二次
+        // `DeleteObject`，而 GDI 句柄值会被复用，二次删除可能误删别人的对象。
+        if unsafe { SetWindowRgn(hwnd, Some(rgn), true) } == 0 {
+            return Err(unsafe { GetLastError() }.0); // 失败不接管：raw 留着，Drop 负责销毁
+        }
+        self.raw = None;
+        Ok(())
+    }
+}
+
+impl Drop for OwnedRgn {
+    fn drop(&mut self) {
+        if let Some(r) = self.raw.take() {
+            // SAFETY: 走到这里说明该区域从未成功应用，对象由本类型创建且无人引用。
+            let _ = unsafe { DeleteObject(HGDIOBJ(r.0)) };
+        }
+    }
+}
+
+/// 清除窗口区域（直角矩形 / 尺寸未就绪的过渡态）：恢复整矩形，不产生需要销毁的区域对象。
+/// `hwnd == 0` 回 1400 且不做任何调用。
+pub fn clear_region(hwnd: usize) -> Result<(), u32> {
+    if hwnd == 0 {
+        return Err(ERROR_INVALID_WINDOW_HANDLE.0);
+    }
+    let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+    // SAFETY: hwnd 存活；传 NULL 区域 = 恢复整矩形，是 Win32 文档许可的清除方式。
+    // 先清 LastError：成功路径不保证写它，不清可能拿到上一次调用的残留码。
+    unsafe { SetLastError(WIN32_ERROR(0)) };
+    if unsafe { SetWindowRgn(hwnd, None, true) } == 0 {
+        return Err(unsafe { GetLastError() }.0);
+    }
+    Ok(())
+}
+
 /// 按形状构造窗口区域，**不**应用（给透镜宿主复用：建窗与改尺寸时都要拿到区域对象）。
 ///
-/// `Ok((Some(rgn), notes))` = 新区域对象，所有权归调用方——交给 `SetWindowRgn` 成功即移交，
-/// 否则必须 `DeleteObject`；`Ok((None, notes))` = 直角/非法输入，调用方应**清除**区域；
+/// `Ok((Some(rgn), notes))` = 新区域对象，所有权由 [`OwnedRgn`] 管（应用请走 `rgn.apply_to`）；
+/// `Ok((None, notes))` = 直角/非法输入，调用方应**清除**区域（见 [`clear_region`]）；
 /// `Err(code)` = GDI 错误码。`notes` 是夹紧/忽略/回落的中文诊断话术，可直接进 `Health.notes`。
 ///
 /// `spec == None` 等价于 `default_magnifier_spec()`（批 5A 口径），保证「不发形状消息 = 老行为」。
@@ -112,7 +160,7 @@ pub fn build_region(
     h: i32,
     spec: Option<&ShapeSpec>,
     dpi: u32,
-) -> Result<(Option<HRGN>, Vec<String>), u32> {
+) -> Result<(Option<OwnedRgn>, Vec<String>), u32> {
     let fallback = default_magnifier_spec();
     let s = spec.unwrap_or(&fallback);
     let mut notes = Vec::new();
@@ -133,7 +181,7 @@ pub fn build_region(
             if rgn.0.is_null() {
                 return Err(unsafe { GetLastError() }.0);
             }
-            return Ok((Some(rgn), notes));
+            return Ok((Some(OwnedRgn::new(rgn)), notes));
         }
         // 顶点不可用：宁可不裁也不把窗口裁空，回落默认圆角。
         notes.push("形状顶点不足，已回默认圆角矩形".to_string());
@@ -155,7 +203,7 @@ pub fn build_region(
     if rgn.0.is_null() {
         return Err(unsafe { GetLastError() }.0);
     }
-    Ok((Some(rgn), notes))
+    Ok((Some(OwnedRgn::new(rgn)), notes))
 }
 
 /// 把 `ShapeSpec` 应用为窗口区域（裸句柄入口；`None` = 默认圆角矩形）。
@@ -171,29 +219,16 @@ pub fn apply_shape_raw(
     dpi: u32,
 ) -> Result<Vec<String>, u32> {
     let (rgn, notes) = build_region(w, h, spec, dpi)?;
-    if let Err(code) = set_region(hwnd, rgn) {
-        if let Some(r) = rgn {
-            // SAFETY: SetWindowRgn 失败不接管所有权，此处销毁本函数创建的对象。
-            let _ = unsafe { DeleteObject(HGDIOBJ(r.0)) };
-        }
-        return Err(code);
+    match rgn {
+        Some(r) => r.apply_to(hwnd)?,
+        None => clear_region(hwnd)?,
     }
     Ok(notes)
 }
 
-/// `SetWindowRgn` 收口：零句柄先挡下，返回值决定是否报错。
-/// 区域所有权语义见 `apply_rounded_raw` / `apply_shape_raw` 调用点注释。
-fn set_region(hwnd: usize, rgn: Option<HRGN>) -> Result<(), u32> {
-    if hwnd == 0 {
-        return Err(ERROR_INVALID_WINDOW_HANDLE.0);
-    }
-    let hwnd = HWND(hwnd as *mut core::ffi::c_void);
-    // SAFETY: hwnd 存活；Some(rgn) 成功时系统接管区域，None 不产生需销毁的对象。
-    if unsafe { SetWindowRgn(hwnd, rgn, true) } == 0 {
-        return Err(unsafe { GetLastError() }.0);
-    }
-    Ok(())
-}
+// 区域销毁责任已收进类型：应用走 [`OwnedRgn::apply_to`]，清除走 `clear_region`
+// （OCR 批 5C C1——原来靠调用点注释提醒「失败必须 DeleteObject」，容易漏）。
+// 用普通注释：写成 `///` 会挂到下面的 `mod tests` 上，变成那个模块的文档。
 
 #[cfg(test)]
 mod tests {
@@ -222,13 +257,8 @@ mod tests {
         assert_eq!(corner_radius(16.0, 120, 350, -1), 0);
     }
 
-    /// `build_region` 返回的区域所有权在调用方，测试里用完立刻销毁，避免累积 GDI 对象。
-    fn dispose(rgn: Option<HRGN>) {
-        if let Some(r) = rgn {
-            // SAFETY: r 是本测试刚创建、尚未交给窗口的区域对象。
-            unsafe { let _ = DeleteObject(HGDIOBJ(r.0)); };
-        }
-    }
+    /// 区域对象现在由 `OwnedRgn` 管，测试里不需要手写 `DeleteObject`：离开作用域即销毁。
+    /// 下面几条测仍显式 `drop()` 只是为了把「测到的是同一个对象」写清楚。
 
     /// 默认形状必须是批 5A 的圆角矩形口径，且半径常量单源。
     #[test]
@@ -244,8 +274,8 @@ mod tests {
     fn build_region_without_spec_creates_round_region() {
         let (rgn, notes) = build_region(350, 262, None, 120).expect("GDI 区域创建应成功");
         let created = rgn.expect("默认圆角应有区域");
-        assert!(!created.0.is_null());
-        dispose(Some(created));
+        assert!(!created.handle().0.is_null());
+        drop(created);
         assert!(notes.is_empty(), "默认形状不该出诊断：{notes:?}");
     }
 
@@ -276,8 +306,8 @@ mod tests {
         };
         let (rgn, notes) = build_region(350, 262, Some(&bad), 120).unwrap();
         let created = rgn.expect("回落默认圆角应有区域");
-        assert!(!created.0.is_null());
-        dispose(Some(created));
+        assert!(!created.handle().0.is_null());
+        drop(created);
         assert!(notes.iter().any(|n| n.contains("顶点不足")), "缺回落诊断：{notes:?}");
     }
 
@@ -302,9 +332,9 @@ mod tests {
         };
         let (rgn, notes) = build_region(350, 262, Some(&star), 120).unwrap();
         let created = rgn.expect("星形应有区域");
-        assert!(!created.0.is_null());
-        // 用完立刻销毁：区域是 GDI 对象，`HRGN` 是 `Copy` 且无 Drop，漏一次就是静默泄漏。
-        dispose(Some(created));
+        assert!(!created.handle().0.is_null());
+        // 区域是 GDI 对象，`HRGN` 本身 `Copy` 且无 `Drop`；`OwnedRgn` 负责离开作用域即销毁。
+        drop(created);
         assert!(!notes.iter().any(|n| n.contains("顶点不足")), "不该回落：{notes:?}");
     }
 
@@ -334,5 +364,16 @@ mod tests {
     #[test]
     fn null_handle_is_noop() {
         assert_eq!(apply_rounded_raw(0, 350, 262, 16.0, 120), Err(1400));
+    }
+
+    /// `OwnedRgn` 的责任闭环：`handle()` 只读不转移，`apply_to(0)` 把所有权移走后由 Drop
+    /// 销毁（GDI 对象数不可直接观测，这里钉住错误码与「不 panic」这两条可断言语义）。
+    #[test]
+    fn owned_region_reads_then_rejects_null_hwnd() {
+        let (rgn, _) = build_region(350, 262, None, 120).unwrap();
+        let rgn = rgn.expect("默认圆角应有区域");
+        assert!(!rgn.handle().0.is_null(), "handle 要能读到刚创建的区域");
+        assert!(!rgn.handle().0.is_null(), "只读访问不得转移所有权");
+        assert_eq!(rgn.apply_to(0), Err(1400));
     }
 }

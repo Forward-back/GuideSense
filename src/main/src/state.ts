@@ -6,6 +6,7 @@
 import { DRAW_STYLE, SETTING_DEFAULTS, translate, type Locale, type SettingIssue } from "@guidesense/shared";
 import { IPC_CHANNELS, okIssueWrap, type IpcDeps } from "./ipc.js";
 import { resolveToolbarVisibility } from "./toolbar-policy.js";
+import { SPOT_BAND_REASSERT_MS, needsTopmostBandReassert } from "./spotlight-policy.js";
 import type { HotkeyHandlers } from "./hotkeys.js";
 import type { AppSnapshotDto, SidecarSnapshotDto, ToolStateDto } from "@guidesense/preload/out/channels.js";
 import type { AnnotationHistory } from "./annotation/history.js";
@@ -103,9 +104,38 @@ export function onSettingsChanged(settings: AppSnapshotDto["settings"]): void {
 		settings["fx.clickRipple"],
 		settings["fx.spotlight"],
 	);
+	// 批 5C C2：压暗层由特效线程在下一拍建出来并站到置顶带顶部，会把标注层/工具条压暗。
+	// 延后重assert 本进程的两块层（判定与理由见 spotlight-policy.ts）。
+	// 走 `scheduleBandReassert` 而不是裸 `setTimeout`：本函数在每次设置提交时都会跑
+	// （拖动半径滑杆能连发几十次），裸定时器会把 N 次层序调用堆到 120ms 后一起炸出来，
+	// 且关掉聚光后仍会补一次无用的重排（OCR 批 5C C2 中危）。
+	if (needsTopmostBandReassert(settings.enabled, settings["fx.spotlight"])) scheduleBandReassert();
+	else cancelBandReassert(); // 关聚光/关总开关：撤掉还没跑的待办，别为已销毁的压暗层白排一次层序
 	// 样式整体下发（含 frequency；sidecar 侧夹取并回 Degrade）。副本是为防调用方后续改对象。
 	appState.sidecar?.sendFxStyle({ ...settings["fx.ringParams"] });
 	emitState();
+}
+
+/**
+ * 聚光上屏后重排本进程置顶带的待办定时器（合并连发，见 `onSettingsChanged` 处注释）。
+ * 只保留最后一次性待办：sidecar 重连后 `index.ts` 会再走一遍 `onSettingsChanged`，
+ * 层被重建时同样靠这里补排，故无需另设重连钩子。
+ */
+let bandReassertTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function scheduleBandReassert(): void {
+	if (bandReassertTimer) clearTimeout(bandReassertTimer);
+	bandReassertTimer = setTimeout(() => {
+		bandReassertTimer = null;
+		appState.windows?.reassertTopmostBand();
+	}, SPOT_BAND_REASSERT_MS);
+	bandReassertTimer.unref?.(); // 不拖住退出（与 supervisor 的 restartTimer 同口径）
+}
+
+/** 退出/测试收尾：撤掉待办，别让已销毁的窗口被回调打到。 */
+export function cancelBandReassert(): void {
+	if (bandReassertTimer) clearTimeout(bandReassertTimer);
+	bandReassertTimer = null;
 }
 
 export function updateSettings(partial: unknown): ReturnType<IpcDeps["updateSettings"]> {
@@ -156,8 +186,8 @@ export function buildHotkeyHandlers(): HotkeyHandlers {
 			if (!appState.store) return;
 			const cur = appState.store.get();
 			const next = !cur["fx.spotlight"]; // 骨架：spotlight 与高亮环二选一轮换（PRD:158）
-			// 批 5B 口径：聚光只记数据不绘制（owner 第七轮问答卡），所以轮到聚光那一档时
-			// 屏幕上会**没有**特效——这是本批的既定状态，不是坏了；绘制随批 5C 一起给。
+			// 批 5C C2 起聚光真的绘制（压暗 + 跟随光标的洞）；此前 5B 只记数据不上屏。
+			// 轮换到聚光那一档时高亮环会关掉（`fx_effective` 让位），这是 PRD:158 的二选一语义。
 			updateSettings({ "fx.spotlight": next, "fx.highlightRing": !next });
 		},
 	};

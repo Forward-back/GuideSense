@@ -85,7 +85,8 @@ export type MagnifierSetBody = {
  * `fx.set` 载荷（批 5B；真相源 `gs-protocol` 的 `FxSet`，字段名逐字对齐）。
  * 三个都是**特效自身开关**：总开关 `enabled` 不在载荷里，由 sidecar 在 `master.set`
  * 处唯一合成（见 `native/crates/gs-sidecar/src/server.rs` 的 `fx_effective`），
- * 免得两个执行点各自决定特效可见性。聚光本版本只记不画，sidecar 会另回一条 Degrade。
+ * 免得两个执行点各自决定特效可见性。聚光自批 5C C2 起真绘制（全屏压暗 + 形状挖洞），
+ * 样式键走 `fx.style.params` 的 `spotlight` 子对象。
  *
  * 同样写成 type 别名而不是 interface（`Outbox.send()` 需要隐式索引签名，见上条注释）。
  */
@@ -98,7 +99,9 @@ export type FxSetBody = {
 /**
  * `fx.style.params` 载荷（批 5B）。`params` 取设置页 `fx.ringParams` 原形状
  * （`innerRadiusLogicalPx` / `thicknessLogicalPx` / `amplitude` / `frequency` /
- * `smoothness` / `color`，外加可选 `ripple` 子对象）；越界值由 sidecar 夹取并回 Degrade。
+ * `smoothness` / `color`，外加可选 `ripple` 子对象）；批 5C C2 起再多一个可选 `spotlight`
+ * 子对象（`radiusLogicalPx` / `dim` / `featherLogicalPx`，内置默认由 sidecar 持有，
+ * 设置页未暴露时整块缺省即可）。越界值由 sidecar 夹取并回 Degrade。
  * `error` 非空即「脚本报错，回落内置默认样式」——本批由设置页链路下发时恒为 null。
  */
 export type FxStyleBody = {
@@ -108,7 +111,8 @@ export type FxStyleBody = {
 
 /**
  * `shape.set` 载荷（批 5C C1；真相源 `gs-protocol` 的 `ShapeSet`，字段名按 serde camelCase 镜像）。
- * `target` 决定形状归属：`magnifier` 本批真生效，`spotlight` 由 sidecar 回 Degrade（随 C2 落地）。
+ * `target` 决定形状归属：`magnifier` 裁宿主窗区域，`spotlight`（批 5C C2 起）挖全屏压暗遮罩的洞；
+ * 两者共用同一套顶点表与夹取口径，改一处两边同变。
  * `shape: null` = 清除自定义形状、回到默认圆角矩形（放大镜线程下一拍重贴）。
  * 顶点是归一化到外接方 `[-1, 1]` 的 x,y 交替数组；半径才是逻辑像素，上限由 sidecar 夹到短边一半。
  */

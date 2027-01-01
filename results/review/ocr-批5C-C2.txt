@@ -1,0 +1,216 @@
+Review complete: 16 finding(s) across 20 selected item(s).
+
+─── src/main/src/sidecar/supervisor.ts:310-310 ───
+[style · low] 改后这段注释有语义重复且句子断裂：上一行已经说「`target:"magnifier"` 由放大镜线程贴到透镜窗口区域」，本行又重复「`"magnifier"`
+裁宿主窗区域」，同时「两个 target 各自落槽：」这半句接在「magnifier 由放大镜线程贴…」之后不成句。建议重写为一句，例如：统一形状通道：`magnifier`
+由放大镜线程裁宿主窗区域、`spotlight` 由聚光遮罩层挖洞（批 5C C2 起真绘制）；两个 target 各占一槽，互不顶替。
+
+
+
+─── src/main/src/sidecar/types.ts:89-89 ───
+[documentation · low] 同文件下方的 `FxStyleBody` 注释（约 100-104 行）仍把 `params` 描述为「`fx.ringParams` 原形状 + 可选
+`ripple` 子对象」，这里新写的 `spotlight` 子对象没有同步过去。C2 已实装 `spot_style_from_json`（键 `spotlight`，内含
+`radiusLogicalPx` / `dim` / `featherLogicalPx`），建议把该子对象也补进 `FxStyleBody` 的参数清单，避免调用方只看类型声明时漏掉聚光参数。
+
+
+
+─── native/crates/gs-sidecar/src/fxspot.rs:149-149 ───
+[performance · low] `shared.spot_shape()` 每次 tick 都锁一次互斥量并 `clone()` 整个 `Option<ShapeSpec>`（含顶点
+`Vec`），但下面的顶点表只在 `shape_gen` 变化时才用得到它。这与 `fxctl.rs:113-114` 写的「线程只在代际变化时重算顶点表」口径不一致，属于热路径（33ms 或
+16ms 一拍）上的无谓分配。建议先取代际号，代际变了才加锁克隆。
+
+-         let (spec, shape_gen) = shared.spot_shape();
++         let shape_gen = shared.spot_shape_gen.load(Ordering::SeqCst);
+
+
+─── native/crates/gs-sidecar/src/fxstyle.rs:146-152 ───
+[maintainability · low] 这里的上下界（40/800、0/0.9、0/160）与 `gs_win::spotmask` 里已经公开的
+`SPOT_RADIUS_MIN/MAX`、`SPOT_DIM_MIN/MAX`、`SPOT_FEATHER_MIN/MAX`
+重复了一份常量。改一处忘另一处会出现两套口径：解析层说「没越界」不记诊断，而 `spot.clamped()` 在下面静默夹掉。建议直接引用这些常量。
+
+-     read_clamped(sp, KEY_SPOT_RADIUS, 40.0, 800.0, &mut spot.radius_logical, &mut notes);
+-     read_clamped(sp, KEY_SPOT_DIM, 0.0, 0.9, &mut spot.dim, &mut notes);
++     read_clamped(sp, KEY_SPOT_RADIUS, SPOT_RADIUS_MIN, SPOT_RADIUS_MAX, &mut spot.radius_logical, &mut notes);
++     read_clamped(sp, KEY_SPOT_DIM, SPOT_DIM_MIN, SPOT_DIM_MAX, &mut spot.dim, &mut notes);
+      read_clamped(
+          sp,
+          KEY_SPOT_FEATHER,
+-         0.0,
+-         160.0,
++         SPOT_FEATHER_MIN,
++         SPOT_FEATHER_MAX,
+
+
+─── native/crates/gs-win/src/spotlayer.rs:109-109 ───
+[bug · low] The doc above says the diagnostic surfaces to `fx.set` health via `last_error`, but
+nothing reads `SpotLayer::last_error()`: the only consumer (`gs-sidecar/src/fxspot.rs`) just matches
+on `paint()`'s `Result` and calls `shared.clear_error()` on success. A failed Z-order adjustment is
+therefore silently swallowed while the mask stays on top of the ring/overlays (covering them).
+Either propagate this failure out of `paint()` (e.g. return it alongside the pixel count) or have
+the caller read `last_error()` so the degradation is actually reported.
+
+
+
+─── native/crates/gs-win/src/spotmask.rs:119-119 ───
+[performance · low] 每帧都新分配两个 0 填充的 `Vec<u8>`：这里的 `grid`，以及 `box_blur` 里的 `tmp`。聚光按 ≤30fps
+持续重绘（`SPOT_MIN_SUBMIT` = 33ms），洞口包围盒最大可达 `(2·(radius+feather))²`（4K/200% 缩放下约 600KB，多边形路径再加一份
+`tmp`），也就是每秒最多几十 MB 的分配+清零开销，而这部分并不在模块头「成本 ≈ 屏幕像素数 + 洞面积×4」的预算里。
+
+如果后续真机测出 4K 帧耗时吃紧，建议让 `SpotLayer`/`MaskParams` 持有一份可复用的 scratch（按需 `resize` + `fill(0)`），而不是每帧
+`vec![]`。
+
+
+
+─── native/crates/gs-win/src/shape.rs:229-230 ───
+[maintainability · low] 这段 `///` 注释是悬空的（后面没有紧跟条目），Rust 会把它当成后续 `mod tests`
+的外层文档注释，等于给出「区域销毁责任已收进类型」这段与测试模块无关的文档；`cargo doc`/IDE hover `mod tests` 时会显示错位内容。建议改成普通 `//`
+注释或直接删除（同一句已在 `OwnedRgn`/`clear_region` 的文档里）。
+
+
+
+─── src/main/src/sidecar/types.ts:88-89 ───
+[documentation · medium] 本文件里同一批次的注释已经不同步了：`FxSetBody` 这处改成「spotlight 自 C2 起真绘制」，但下面的 `ShapeSetBody`
+注释（同文件约 112 行）仍写着「`spotlight` 由 sidecar 回 Degrade（随 C2 落地）」。C2 落地后 spotlight 分支已真实生效（`shape.set` 的
+spotlight 分支已交接），建议同批把那条注释一并改成描述遮罩挖洞的语义，避免后来者按旧注释以为 spotlight 形状仍会被降级丢弃。
+
+
+
+─── native/crates/gs-sidecar/src/fxloop.rs:127-134 ───
+[bug · medium] 光标隐藏不再与「层真的在画」绑定。原来进到这里之前一定已建好环层（`visible()` 即 `ring||ripple`），而现在 `want_ring ==
+false` 时 `layer` 被主动关掉后仍会执行 `CursorHold::acquire()`。`hide_system_cursor` 来自
+`fx.style.params`，与三个开关解耦（`fx_effective` 只盖 `enabled`），所以「只开聚光 +
+设置里开着隐藏系统光标」会走到该分支：屏幕只剩压暗遮罩、系统光标被藏、又没有高亮环接管指示；若此时 `SpotLayer::open`
+失败，就退化成注释里点名要避免的「光标被藏、屏幕上什么都没画」（OCR 批 5B 高危 2）。建议把隐藏条件收紧为「环/波纹层已存在且在画」。
+
+补充：本地注释 `层已经在画了才动全局 Mag 开关` 也随本次改动失效，需同步。
+
+-         if req.hide_system_cursor && holding_cursor.is_none() {
++         let wanted_hide = req.hide_system_cursor && want_ring && layer.is_some();
++         if wanted_hide && holding_cursor.is_none() {
+              holding_cursor = CursorHold::acquire();
+              if holding_cursor.is_none() {
+                  shared.note_error("MagShowSystemCursor(false) 失败，系统光标仍在（特效照画）");
+              }
+-         } else if !req.hide_system_cursor && holding_cursor.is_some() {
++         } else if !wanted_hide && holding_cursor.is_some() {
+              holding_cursor.take();
+          }
+
+
+─── native/crates/gs-sidecar/src/fxloop.rs:169-169 ───
+[maintainability · medium] `SpotTick::Skipped` 里包含**持续态**（`SpotPainter::tick` 在建层已达
+`MAX_OPEN_RETRY`、停在 `stalled_gen` 时每拍都返回一条 `Skipped`，见 `fxspot.rs:106-108`），这里每拍都写
+`last_error`：只开聚光时按 `SPOT_TICK`(33ms) 节奏每秒约 30 次覆盖同一条文案并分配一个 `String`，且会盖掉环层同拍写的真实错误（如
+`UpdateLayeredWindow 失败`），心跳读 `last_error` 时看到的永远是这条重复文案。环层的 stalled
+分支是「安静地等、日志只打一次」（`:90-94`），建议聚光侧对齐：把「已停滞」与「本拍失败」区分开，只在状态进入/变化时记一次诊断。
+
+
+
+─── native/crates/gs-win/src/spotmask.rs:242-247 ───
+[bug · medium] 跨度整段落在网格左侧时会被错误地夹成第 0 列并填满。`pair[1] < origin.0` 时 `(pair[1] - origin.0).max(0.0)` 变
+0，`start` 同样被夹成 0，于是 `take(1).skip(0)` 把 `row[0]` 置 255 —— 洞在网格左边界外却亮了一列。
+
+这条路径是可达的：`fxspot.rs:177-180` 把顶点从外接方平移到层内坐标（`ox = center.0 -
+radius_phys`），光标贴近屏幕左边时顶点会变成负值；`spotlayer.rs` 的层就是整块显示器，左边界即屏幕第 0 列。典型触发是星形/自定义
+`Polygon`：靠近屏幕左缘时，某几行的水平跨度（如左侧星芒，或 `shapegeom::polygon_points` 里顶点都落在归一化 x<0 一侧的多边形）最大 x 仍小于
+0，就会在屏幕最左列刷出一条 1px 的 `alpha=0` 亮线（软边时还会被 `box_blur` 摊成一条羽化亮带）。
+
+右侧分支靠 `min(gw-1)` 是正确的，左侧需要在夹取前显式跳过整段越界的跨度。
+
+          for pair in xs.chunks_exact(2) {
+-             let start = (pair[0] - origin.0).max(0.0).ceil() as usize;
+-             let end = (pair[1] - origin.0).max(0.0).floor() as usize;
++             // 跨度整段在网格左侧（形状伸出层外）时必须跳过：否则 max(0.0) 会把 start/end
++             // 双双夹成 0，凭空把第 0 列置为洞内。
++             if pair[1] < origin.0 {
++                 continue;
++             }
++             let start = ((pair[0] - origin.0).ceil().max(0.0)) as usize;
++             let end = ((pair[1] - origin.0).floor().max(0.0)) as usize;
+              for x in row.iter_mut().take(end.min(gw - 1) + 1).skip(start.min(gw)) {
+                  *x = 255;
+              }
+
+
+─── native/crates/gs-sidecar/src/fxspot.rs:195-197 ───
+[bug · medium] `shared.clear_error()` is called on **every** successful spotlight paint (up to ~30
+Hz), but `FxShared::last_error` is a single slot shared with the ring layer and the cursor-hide
+path. In `fxloop.rs::run_fx_loop` the ring layer paints first, so a same-tick diagnostic such as
+`UpdateLayeredWindow 失败…` (ring), `MagShowSystemCursor(false) 失败`, or the shape degradation note the
+caller just pulled via `take_note()` is erased 1–33 ms later — long before the 1 s heartbeat
+(`server.rs:416`) can read it. Previously `clear_error()` was only called once, when a layer was
+successfully opened (`fxctl.rs` open branch), so this is a new, high-frequency wipe of an unrelated
+channel. Suggest clearing only the errors this painter owns (e.g. only clear when this painter
+previously reported `Skipped`), or drop the call entirely and let the stalled/open paths own
+`last_error`.
+
+                  self.last = Some(fp);
+                  self.last_submit = Some(Instant::now());
+-                 shared.clear_error();
+
+
+─── native/crates/gs-sidecar/src/fxloop.rs:90-94 ───
+[bug · medium] These `continue`s (here in the ring-layer `stalled_gen` branch, and likewise in the
+`FxLayer::open` failure and `resize` failure branches above) skip the whole rest of the tick,
+including the spotlight block at the bottom of the loop. With `ring`+`spotlight` both on, if the
+ring layer stays failed/stalled (or its `resize` keeps failing), the spotlight layer is never
+painted at all — contradicting the stated design that the two layers are independent
+(`fxspot.rs:106`: 「两层各自独立，坏一个另一个照画」). Note the spot layer opens a full-monitor DIB while the ring
+layer is a small square, so one failing and the other succeeding is a realistic split
+(memory-constrained/non-interactive session). Consider not `continue`-ing past the spotlight paint
+(e.g. record the ring failure and fall through, or factor the spot tick out of the ring-layer
+branch).
+
+
+
+─── native/crates/gs-sidecar/src/fxspot.rs:122-128 ───
+[bug · medium] The comment above says 「建层：失败只退避」, but there is no backoff here: unlike
+`FxLayer::open` in `fxloop.rs` (which sleeps `RETRY_BACKOFF` = 300 ms between attempts, giving ~1.5
+s of retry window), the spotlight layer burns all `MAX_OPEN_RETRY` (5) attempts back-to-back at the
+tick rate — ~80 ms when the ring layer is on (16 ms tick), ~165 ms in spotlight-only mode — and then
+pins `stalled_gen`, requiring the control plane to resend parameters. A transient failure (desktop
+switch, session reconnect, brief OOM on a 4K full-screen DIB) will therefore permanently disable
+spotlight until the user toggles something. Suggest sleeping `RETRY_BACKOFF` (or letting the caller
+decide) between open attempts, matching the ring layer.
+
+
+
+─── native/crates/gs-win/src/spotmask.rs:118-118 ───
+[bug · medium] 退化多边形的回落与实际绘制路径不一致：`hole_box` 在顶点全非法/共线（`maxx <= minx || maxy <=
+miny`）时按圆算包围盒（注释写「按圆处理，别让洞凭空消失」），但这里的 `usable` 只判 `len() >= 3`，仍会走 `fill_polygon`，而退化顶点的扫描线产不出任何交点 →
+网格全 0 → 洞彻底消失（整屏全暗），与注释承诺的行为相反，也让 `hole_box` 的圆包围盒白算一块。
+这条路径可达：`ShapeKind::Polygon` 的顶点来自协议，`shapegeom::polygon_points` 只校验「有限 + 数量 ≥3」，`vertices = [0,0,
+0,0, 0,0]` 或三点共线（`[0,0, 1,0, .5,0]`）都会得到 ≥3 个退化点。
+建议让 `usable` 与 `hole_box` 用同一判据（有限 + 非退化包围盒），退化时统一落到圆分支。
+
+-     let usable = p.shape.filter(|v| v.len() >= 3);
++     let usable = p.shape.filter(|v| {
++         if v.len() < 3 || !v.iter().all(|(x, y)| x.is_finite() && y.is_finite()) {
++             return false;
++         }
++         let mut minx = f32::MAX;
++         let mut maxx = f32::MIN;
++         let mut miny = f32::MAX;
++         let mut maxy = f32::MIN;
++         for &(x, y) in v {
++             minx = minx.min(x);
++             maxx = maxx.max(x);
++             miny = miny.min(y);
++             maxy = maxy.max(y);
++         }
++         maxx > minx && maxy > miny
++     });
+
+
+─── native/crates/gs-win/src/spotlayer.rs:98-100 ───
+[bug · high] `SetWindowPos(HWND_BOTTOM)` on a `WS_EX_TOPMOST` window contradicts the documented
+contract: MSDN states *"If the hWnd parameter identifies a topmost window, the window loses its
+topmost status and is placed at the bottom of all other windows."* That means the mask would drop
+**below** the normal (non-topmost) presented content window — i.e. the dimming disappears entirely,
+the opposite of the stated intent ("仍留在 TOPMOST 带内、盖住被讲解的内容窗口"). Rather than sinking the mask, keep
+it topmost and control the relative order the other way: e.g. insert it directly below a known
+topmost sibling (`SetWindowPos(mask, Some(ring_hwnd), ..., SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE)`),
+or re-assert `HWND_TOPMOST` on the ring/overlay layers when they are shown. Please verify on a real
+desktop session before relying on the current comment's assumption.
+
+

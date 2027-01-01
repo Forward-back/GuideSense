@@ -306,9 +306,10 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 	}
 
 	/**
-	 * 批 5C C1：统一形状通道。`target:"magnifier"` 由放大镜线程贴到透镜窗口区域，
-	 * `"spotlight"` 本批只回 Degrade（聚光绘制随 C2 落地）。`shape:null` = 回默认圆角矩形。
-	 * 顶点归一化到 `[-1,1]`、半径逻辑像素，**夹取与非法判定在 sidecar 侧**，这里不重复校验。
+	 * 批 5C C1：统一形状通道，两个 target 各自落槽（真相源 `gs-protocol` 的 `ShapeSet`）：
+	 * `"magnifier"` 由放大镜线程把形状贴到透镜窗口区域（批 5C C1），`"spotlight"` 挖聚光遮罩的洞
+	 * （批 5C C2 起真绘制）。顶点归一化到 `[-1,1]`、半径逻辑像素，
+	 * **夹取与非法判定在 sidecar 侧**，这里不重复校验。
 	 */
 	sendShape(target: ShapeSetBody["target"], shape: ShapeSetBody["shape"]): void {
 		this.outbox.shapeSet(target, shape);

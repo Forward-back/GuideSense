@@ -11,6 +11,10 @@
 use serde_json::Value;
 
 use gs_win::fxpaint::{parse_hex_color, RingStyle, RippleStyle};
+use gs_win::spotmask::{
+    SpotStyle, SPOT_DIM_MAX, SPOT_DIM_MIN, SPOT_FEATHER_MAX, SPOT_FEATHER_MIN, SPOT_RADIUS_MAX,
+    SPOT_RADIUS_MIN,
+};
 
 /// `fx.style.params.params` 的 JSON 键名（设置页 `fx.ringParams` 的字段名原样透传）。
 pub const KEY_INNER_RADIUS: &str = "innerRadiusLogicalPx";
@@ -24,6 +28,12 @@ pub const KEY_FREQUENCY: &str = "frequency";
 pub const KEY_SMOOTHNESS: &str = "smoothness";
 pub const KEY_COLOR: &str = "color";
 pub const KEY_RIPPLE: &str = "ripple";
+/// 聚光子对象（批 5C C2）。设置页目前只有 `fx.spotlight` 布尔开关，没有数值控件；
+/// 键名与环/波纹同风格，供脚本通道（批 5C C3）与后续设置项使用。
+pub const KEY_SPOT: &str = "spotlight";
+pub const KEY_SPOT_RADIUS: &str = "radiusLogicalPx";
+pub const KEY_SPOT_DIM: &str = "dim";
+pub const KEY_SPOT_FEATHER: &str = "featherLogicalPx";
 /// 布尔位：隐藏未放大的系统光标（高亮环接管指针指示）。
 pub const KEY_HIDE_SYSTEM_CURSOR: &str = "hideSystemCursor";
 
@@ -114,6 +124,48 @@ pub fn style_from_json(v: &Value) -> (RingStyle, RippleStyle, Vec<String>) {
         }
     }
     (ring, ripple, notes)
+}
+
+/// 单独读聚光样式（同 [`hide_flag_from_json`] 的理由：它是另一族参数，不该混进环/波纹的
+/// 三元组返回，否则既有调用点与单测都要跟着改签名）。
+///
+/// 返回 `None` = 本帧 JSON 里没有 `spotlight` 对象 ⇒ 调用方保持现状；出现但内容不合法时
+/// 返回**夹紧后的默认值 + 诊断**，让控制面至少知道「你传的聚光参数我没全收」。
+pub fn spot_style_from_json(v: &Value) -> (Option<SpotStyle>, Vec<String>) {
+    let Some(obj) = v.as_object() else {
+        return (None, Vec::new());
+    };
+    let Some(raw) = obj.get(KEY_SPOT) else {
+        return (None, Vec::new());
+    };
+    let Some(sp) = raw.as_object() else {
+        return (
+            Some(SpotStyle::default()),
+            vec![format!("{KEY_SPOT} 不是对象（{raw}），已用内置默认聚光样式")],
+        );
+    };
+    let mut spot = SpotStyle::default();
+    let mut notes = Vec::new();
+    // 上下界一律引 `spotmask` 的公开常量（OCR 批 5C C2）：这里再抄一份字面量，改一处忘另一处
+    // 就会出现两套口径——解析层说「没越界、不记诊断」，`SpotStyle::clamped()` 却静默夹掉。
+    read_clamped(
+        sp,
+        KEY_SPOT_RADIUS,
+        SPOT_RADIUS_MIN,
+        SPOT_RADIUS_MAX,
+        &mut spot.radius_logical,
+        &mut notes,
+    );
+    read_clamped(sp, KEY_SPOT_DIM, SPOT_DIM_MIN, SPOT_DIM_MAX, &mut spot.dim, &mut notes);
+    read_clamped(
+        sp,
+        KEY_SPOT_FEATHER,
+        SPOT_FEATHER_MIN,
+        SPOT_FEATHER_MAX,
+        &mut spot.feather_logical,
+        &mut notes,
+    );
+    (Some(spot.clamped()), notes)
 }
 
 /// 读一个可选的有限数并夹到 `[lo, hi]`；缺键/非数/非有限则不动 `out`。

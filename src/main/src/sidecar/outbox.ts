@@ -124,7 +124,7 @@ export class Outbox {
 		return this.lastFxStyle ? structuredClone(this.lastFxStyle) : null;
 	}
 
-	/** 形状通道（批 5C C1）：`target:"magnifier"` 真生效，`"spotlight"` 由 sidecar 回 Degrade 到 C2。
+	/** 形状通道（批 5C C1/C2）：`magnifier` 贴宿主窗区域，`spotlight` 挖聚光遮罩，两边都真生效。
 	 *  槽里存**深拷贝**——`vertices` 是数组，调用方事后 push 会改写重连要补发的那一帧（同中危 8 的理由）。
 	 *  按 target 分槽：magnifier 与 spotlight 是两个互不相干的形状，共用一槽会让先下发的那份在
 	 *  重连补发时被顶掉，放大镜形状静默丢失（OCR 批 5C C1；C2 接聚光后必踩）。 */

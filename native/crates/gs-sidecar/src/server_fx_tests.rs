@@ -41,7 +41,7 @@ fn fx_messages_are_consumed_and_gated_by_master() {
         }),
         // 3) 打开总开关：基线里的两个开关随之生效
         SidecarInbound::MasterSet(MasterSet { enabled: true }),
-        // 4) 聚光未实装：当场说明，但这条消息的环开关照常落地
+        // 4) 批 5C C2：聚光已真绘制，这条不再有「未实装」降级，只改开关位
         SidecarInbound::FxSet(FxSet {
             highlight_ring: true,
             spotlight: true,
@@ -64,7 +64,7 @@ fn fx_messages_are_consumed_and_gated_by_master() {
             _ => None,
         })
         .collect();
-    assert_eq!(degr.len(), 3, "脏半径 / 聚光 / 脚本失败各一条降级说明，得到 {outs:?}");
+    assert_eq!(degr.len(), 2, "只剩「脏半径」与「脚本失败」两条降级说明（聚光已实装），得到 {outs:?}");
     for d in &degr {
         assert_eq!(
             d.feature,
@@ -74,7 +74,10 @@ fn fx_messages_are_consumed_and_gated_by_master() {
         );
     }
     assert!(degr.iter().any(|d| d.detail.contains("innerRadiusLogicalPx")), "越界键要点名：{degr:?}");
-    assert!(degr.iter().any(|d| d.detail.contains("聚光")), "未实装的聚光要点名：{degr:?}");
+    assert!(
+        !degr.iter().any(|d| d.detail.contains("聚光")),
+        "批 5C C2 起聚光已实装，不该再为它降级：{degr:?}"
+    );
     assert!(degr.iter().any(|d| d.detail.contains("脚本失败")), "脚本失败要点名：{degr:?}");
     // 每条消息都得有回音（Health 或带 replyTo 的 Degrade），静默等于控制平面挂死等超时
     let healths = outs
@@ -86,6 +89,11 @@ fn fx_messages_are_consumed_and_gated_by_master() {
     assert!(!req.enabled, "关总开关后请求位要落地（线程下一拍自己隐身）");
     assert!(req.ring && req.spotlight, "最后一次 fx.set 的开关态要留住：{req:?}");
     assert!(!req.ripple, "第三次 fx.set 关了 ripple，状态要跟着：{req:?}");
+    assert_eq!(
+        req.spot,
+        gs_win::spotmask::SpotStyle::default(),
+        "没下发 spotlight 子对象时样式保持内置默认"
+    );
     let def = crate::fxctl::FxReq::default();
     assert_eq!(
         req.style.inner_radius_logical, def.style.inner_radius_logical,

@@ -2,6 +2,8 @@
 
 pub mod driver;
 pub mod fxctl;
+pub mod fxloop;
+pub mod fxspot;
 pub mod fxstyle;
 pub mod input;
 pub mod keydecision;

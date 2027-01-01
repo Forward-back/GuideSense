@@ -260,13 +260,57 @@ fn shape_set_rejects_unusable_polygon_and_keeps_previous() {
     lens.shutdown();
 }
 
-/// 聚光绘制本批 C2 才落地，`target:spotlight` 先明确回 degrade，不存一份没人读的状态
-/// （存了会让控制平面误判为已生效，同 `fx.set` 里 spotlight 的处置口径）。
+/// 批 5C C2：聚光真绘制了，`target:spotlight` 的形状要落进特效线程自己的槽，
+/// 并回 Health（不是 degrade）。同时验「两个 target 各存各的」——放大镜形状不能被聚光顶掉。
 #[test]
-fn shape_set_for_spotlight_degrades_until_spotlight_lands() {
+fn shape_set_for_spotlight_lands_in_fx_slot() {
     let srv = Server::stdio(cfg_lens(true));
     let stage = Arc::new(StageControl::with_launcher(idle_launcher));
     let lens = lens_ctl();
+    let fx = fx_ctl();
+    let buf: Arc<Mutex<Cursor<Vec<u8>>>> = Arc::new(Mutex::new(Cursor::new(Vec::new())));
+    let tx: Sink = buf.clone();
+    let session = Arc::new(Mutex::new(Session::default()));
+    let circle = ShapeSpec {
+        kind: ShapeKind::Circle,
+        corner_radius_logical: 0.0,
+        star_points: 5,
+        star_inner_ratio: 0.5,
+        vertices: Vec::new(),
+    };
+    let mut rx = inbound_stream(&[
+        hello_msg(),
+        SidecarInbound::ShapeSet(ShapeSet { target: ShapeTarget::Magnifier, shape: Some(circle.clone()) }),
+        SidecarInbound::ShapeSet(ShapeSet { target: ShapeTarget::Spotlight, shape: Some(circle.clone()) }),
+    ]);
+    srv.message_loop(&mut rx, &tx, &session, &stage, &lens, &fx, &mut crate::keyhook::KeyCtl::detached())
+        .unwrap();
+    let outs = drain_outbound(&buf);
+    assert!(
+        !outs.iter().any(|m| matches!(m, SidecarOutbound::Degrade(d)
+            if d.feature == gs_protocol::messages::CapabilityId::Overlay)),
+        "聚光形状已实装，不该再回 degrade，得到 {outs:?}"
+    );
+    assert_eq!(fx.spot_shape(), (Some(circle), 1), "聚光形状应落线程槽并换代际");
+    assert_eq!(lens.shape().as_ref().map(|s| s.kind), Some(ShapeKind::Circle), "放大镜槽不受影响");
+    lens.shutdown();
+}
+
+/// 少于 3 个顶点的聚光多边形：当场拒绝、不覆盖上一份、不换代际（线程继续沿用旧形状画）。
+#[test]
+fn shape_set_for_spotlight_rejects_unusable_polygon() {
+    let srv = Server::stdio(cfg_lens(true));
+    let stage = Arc::new(StageControl::with_launcher(idle_launcher));
+    let lens = lens_ctl();
+    let fx = fx_ctl();
+    let keep = ShapeSpec {
+        kind: ShapeKind::Star,
+        corner_radius_logical: 0.0,
+        star_points: 6,
+        star_inner_ratio: 0.4,
+        vertices: Vec::new(),
+    };
+    fx.set_spot_shape(Some(keep.clone()));
     let buf: Arc<Mutex<Cursor<Vec<u8>>>> = Arc::new(Mutex::new(Cursor::new(Vec::new())));
     let tx: Sink = buf.clone();
     let session = Arc::new(Mutex::new(Session::default()));
@@ -275,31 +319,25 @@ fn shape_set_for_spotlight_degrades_until_spotlight_lands() {
         SidecarInbound::ShapeSet(ShapeSet {
             target: ShapeTarget::Spotlight,
             shape: Some(ShapeSpec {
-                kind: ShapeKind::Circle,
+                kind: ShapeKind::Polygon,
                 corner_radius_logical: 0.0,
                 star_points: 5,
                 star_inner_ratio: 0.5,
-                vertices: Vec::new(),
+                vertices: vec![0.0, 0.0, 1.0, 1.0],
             }),
         }),
     ]);
-    srv.message_loop(
-        &mut rx,
-        &tx,
-        &session,
-        &stage,
-        &lens,
-        &fx_ctl(),
-        &mut crate::keyhook::KeyCtl::detached(),
-    )
-    .unwrap();
+    srv.message_loop(&mut rx, &tx, &session, &stage, &lens, &fx, &mut crate::keyhook::KeyCtl::detached())
+        .unwrap();
     let outs = drain_outbound(&buf);
     assert!(
         outs.iter().any(|m| matches!(m, SidecarOutbound::Degrade(d)
             if d.feature == gs_protocol::messages::CapabilityId::Overlay
-                && d.detail.contains("未生效"))),
-        "聚光形状应回 degrade 说明，得到 {outs:?}"
+                && d.reason == gs_protocol::messages::ErrorCode::InvalidJson)),
+        "退化多边形应回 Overlay/InvalidJson，得到 {outs:?}"
     );
-    assert!(lens.shape().is_none(), "聚光形状不该串台写进放大镜");
+    let (got, gen) = fx.spot_shape();
+    assert_eq!(got.as_ref(), Some(&keep), "被拒绝的形状不得覆盖上一份");
+    assert_eq!(gen, 1, "拒绝不该换代际（换代际会让线程白重算一次顶点表）");
     lens.shutdown();
 }

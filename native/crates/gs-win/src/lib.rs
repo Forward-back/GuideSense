@@ -23,6 +23,8 @@ pub mod capture;
 pub mod dpi;
 pub mod fxlayer;
 pub mod fxpaint;
+pub mod layerclass;
+pub mod layerwin;
 pub mod lens;
 pub mod magnifier;
 pub mod overlay;
@@ -30,6 +32,8 @@ pub mod pipe;
 pub mod spring;
 pub mod shape;
 pub mod shapegeom;
+pub mod spotlayer;
+pub mod spotmask;
 pub mod stage;
 pub mod state;
 pub mod track;
@@ -40,6 +44,9 @@ pub use dpi::{
     set_process_dpi_aware_pm_v2, BASE_DPI,
 };
 pub use magnifier::{initialize_supported, probe, set_zoom_factor, MagnifierOutcome};
+/// 窗口句柄透传出本 crate：`LayerWin::place_below` / `SpotLayer::place_below`（批 5C C2 带内
+/// 层序）以它为入参，不 re-export 的话调用方（gs-sidecar）就得自己再依赖 `windows` crate。
+pub use windows::Win32::Foundation::HWND;
 pub use overlay::{OverlayError, OverlayWindow};
 pub use pipe::{
     connect_pipe, stdin_is_pipe, PipeConn, PipeError, PipeServer, Pump, PumpWriter, RingReader,
