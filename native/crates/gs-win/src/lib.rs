@@ -8,6 +8,7 @@
 //! - [capture] / [stage]：M1.5 迁移（util/capture/wincap.rs）的 WGC 捕获管线与 D3D11 舞台呈现；
 //! - [lens] / [track]：P1 迁移（lens.rs / track.rs）的 WC_MAGNIFIER 透镜与模板匹配跟踪内核；
 //! - [shape]：批 5A 放大镜宿主窗的圆角裁剪（裸句柄入口，供 gs-sidecar 调用）；
+//! - [fxpaint] / [fxlayer]：批 5B 光标特效的纯像素计算与 per-pixel alpha 特效层窗口；
 //! - [magnifier] / [overlay]：M1 保留的最小 FFI 探测与窗口层占位（§6 决策注释）。
 //!
 //! 约定：edition 2021；`unsafe` 仅限 Win32 调用点且逐个注释不变量；host 为
@@ -19,6 +20,8 @@
 
 pub mod capture;
 pub mod dpi;
+pub mod fxlayer;
+pub mod fxpaint;
 pub mod lens;
 pub mod magnifier;
 pub mod overlay;

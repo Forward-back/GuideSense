@@ -10,7 +10,7 @@ use super::*;
 use std::io::Cursor;
 
 use crate::server::tests::{
-    cfg_with, drain_outbound, hello_msg, idle_launcher, inbound_stream, lens_ctl, probe_ok,
+    cfg_with, drain_outbound, fx_ctl, hello_msg, idle_launcher, inbound_stream, lens_ctl, probe_ok,
 };
 use gs_protocol::messages::MagnifierSet;
 
@@ -59,8 +59,16 @@ fn magnifier_set_lands_in_lens_request_and_answers_health() {
             height: 240.0,
         }),
     ]);
-    srv.message_loop(&mut rx, &tx, &session, &stage, &lens, &mut crate::keyhook::KeyCtl::detached())
-        .unwrap();
+    srv.message_loop(
+        &mut rx,
+        &tx,
+        &session,
+        &stage,
+        &lens,
+        &fx_ctl(),
+        &mut crate::keyhook::KeyCtl::detached(),
+    )
+    .unwrap();
     let req = lens.request();
     assert!(!req.enabled, "最后一条是 off，请求必须落回关闭");
     assert_eq!(
@@ -109,6 +117,7 @@ fn magnifier_set_degrades_when_capability_unavailable() {
         &session,
         &stage,
         &lens,
+        &fx_ctl(),
         &mut crate::keyhook::KeyCtl::detached(),
     )
     .unwrap();

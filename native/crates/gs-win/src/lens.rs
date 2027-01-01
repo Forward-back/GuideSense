@@ -790,6 +790,52 @@ fn release_mag_ref() {
     }
 }
 
+/// 特效层（批 5B）用的「隐藏未放大系统光标」持有接口，与透镜共用
+/// `MAG_REFS` / `CURSOR_HIDERS` 两份计数。
+///
+/// 为什么不让调用方直接调 `MagShowSystemCursor`：那是**进程级**开关，放大镜与高亮环
+/// 各关各的会互相覆盖——谁后退出就把对方的隐藏一起恢复，讲解者会看到光标突然回来。
+/// 计数配对后只有最后一个持有者负责恢复。
+///
+/// 返回 `false` = magnification 运行时不在场（`MagInitialize`/`MagShowSystemCursor` 失败），
+/// 调用方只记诊断，特效本身照画。
+pub fn acquire_cursor_hide() -> bool {
+    // unsafe 不变量：MagInitialize 幂等由 MAG_REFS 守卫，首个持有者负责初始化；
+    // 初始化或隐藏失败一律回滚自己刚加的计数。
+    if MAG_REFS.fetch_add(1, Ordering::SeqCst) == 0 && !unsafe { MagInitialize() }.as_bool() {
+        MAG_REFS.fetch_sub(1, Ordering::SeqCst);
+        return false;
+    }
+    if CURSOR_HIDERS.fetch_add(1, Ordering::SeqCst) != 0 {
+        return true; // 已有透镜把光标藏好了，搭车即可
+    }
+    if unsafe { MagShowSystemCursor(false) }.as_bool() {
+        return true;
+    }
+    CURSOR_HIDERS.fetch_sub(1, Ordering::SeqCst);
+    release_mag_ref();
+    false
+}
+
+/// 释放一次隐藏持有；最后一个持有者退出时恢复系统光标。幂等性由调用方保证
+/// （只在 `acquire_cursor_hide` 成功时调用一次）。
+pub fn release_cursor_hide() {
+    if CURSOR_HIDERS.load(Ordering::SeqCst) == 0 {
+        return; // 从没隐藏过，别把 MagShowSystemCursor(true) 打到别人的放大镜上
+    }
+    if CURSOR_HIDERS.fetch_sub(1, Ordering::SeqCst) == 1 {
+        unsafe {
+            let _ = MagShowSystemCursor(true);
+        }
+    }
+    release_mag_ref();
+}
+
+/// 当前隐藏系统光标的持有者数（诊断与单测用）。
+pub fn cursor_hide_holders() -> usize {
+    CURSOR_HIDERS.load(Ordering::SeqCst)
+}
+
 fn register_lens_class(hinstance: HINSTANCE) -> Result<(), u32> {
     // unsafe 不变量：进程内恰好执行一次（CLASS_STATE 守卫）；lens_wndproc 是合法
     // extern "system" 函数且无跨线程状态（不碰 thread_local/静态可变数据）。

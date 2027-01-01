@@ -1,0 +1,257 @@
+Review complete: 17 finding(s) across 17 selected item(s).
+
+─── src/shared/src/settings.ts:115-116 ───
+[maintainability · low] 注释声称与 `fxstyle.rs` 的夹取区间「一一对应」，但 `fx.ringParams` 的第五个入口 `color` 没有覆盖：sidecar
+的 `parse_hex_color` 对非 `#RGB/#RRGGBB(#AA)` 会回落默认色并回 `Degrade`（`fxstyle.rs:67-72`），而这里 `mergeShaped`
+对字符串字段只判 `typeof === "string"`（本文件 228-229 行），手改 `settings.json` 写个 `"red"` 会静默通过
+sanitize。结果就是控制面快照显示「用户写的颜色」，sidecar 实际画的是默认色，直到下一次 Degrade 同步才暴露。建议要么在区间表旁边补一条颜色格式校验并把 `color` 也纳入
+issue 回报，要么把注释里的「一一对应」限定为「数值字段一一对应」，避免后续维护者误以为颜色已被覆盖。
+
+
+
+─── native/crates/gs-sidecar/src/fxstyle.rs:67-72 ───
+[maintainability · low] `color` 用了 `and_then(Value::as_str)`，类型不符（如 `"color": 123`）时既不改色也**不留诊断**；下面
+`obj.get(KEY_RIPPLE).and_then(Value::as_object)` 对非对象的 `ripple` 同理。这与本模块头注和 `style_from_json`
+文档里「缺键/类型不符/非有限值一律保留默认并记一条诊断」的口径不一致（`read_clamped` 做到了，颜色与 `ripple` 两处漏了）。结果是用户写错类型时收到的是「样式已生效」的
+`Health`，问题被静默吞掉。
+
+-     if let Some(s) = obj.get(KEY_COLOR).and_then(Value::as_str) {
+-         match parse_hex_color(s) {
+-             Some(c) => ring.color = c,
+-             None => notes.push(format!("环颜色 {s:?} 不是 #RGB/#RRGGBB(#AA)，已保留原色")),
+-         }
++     match obj.get(KEY_COLOR) {
++         None => {}
++         Some(raw) => match raw.as_str().map(parse_hex_color) {
++             Some(Some(c)) => ring.color = c,
++             Some(None) => notes.push(format!("环颜色 {raw:?} 不是 #RGB/#RRGGBB(#AA)，已保留原色")),
++             None => notes.push(format!("{KEY_COLOR} 不是字符串，已保留原色")),
++         },
+      }
+
+
+─── src/shared/src/settings.ts:58-60 ───
+[bug · low] The ±2px arithmetic here only counts the spatial lobe term and ignores the independent
+time breathing that `fxpaint` adds on top: `ring_radius_logical` computes `base = center + breath`
+and then multiplies by `(1 + amplitude·sin(lobes·θ))`, with `BREATH_AMP_LOGICAL = 2.0`
+(`fxpaint.rs:26`). So with these defaults the edge travel is ~41×0.05 (±2.05) *plus* ±2 → up to
+~±4px (radius 37.05…45.15), i.e. roughly double the PRD:159 / A4 budget of ±2px that the comment
+claims to hit. Either drop `amplitude` to a value that fits inside the remaining budget (e.g.
+~0.0–0.02) or fix the comment/PRD reading so the two sources of motion aren't both billed to the
+same ±2px.
+
+
+
+─── src/shared/src/settings.ts:117-123 ───
+[bug · low] These upper bounds are mirror-copied from `fxstyle.rs`, but the composite worst case
+inside them still cannot be drawn: `side_logical` caps the layer at `SIDE_MAX_LOGICAL = 600` logical
+px (`fxpaint.rs:42`, `:345`), while the needed half-size is `center·(1+amplitude) + thickness/2 + aa
++ 2`. With `innerRadiusLogicalPx = 200` (center 201) and `amplitude = 0.5` the half-size is ~308 >
+300, so `paint()` stops at the buffer edge and the ring renders as an arc cut off by a straight line
+— silently, since neither `sanitizeSettings` reports `clamped` nor does the sidecar emit a
+diagnostic for the cap. Consider tightening both sides together so worst-case combos stay under the
+layer cap (e.g. `amplitude` capped at 0.5, consistent with `RingStyle::amplitude`'s documented 0–0.5
+band), or surfacing a crop diagnostic.
+
+
+
+─── src/main/src/sidecar/outbox.ts:117-119 ───
+[bug · low] `lastFxStylePayload()` 只做了一层浅拷贝，而 `FxStyleBody.params` 按 `types.ts:101`
+的口径可以带嵌套子对象（`ripple`）。此时调用方改动 `payload.params.ripple.*` 仍会改到 `lastFxStyle` 里存的对象，等于绕过了本函数「返回副本，理由同
+`lastMagnifierPayload`」的约定（`MagnifierSetBody` 是扁平结构，所以老的浅拷贝够用，这里不够）。建议直接深拷贝，顺带也能覆盖 `params`
+里未来新增的嵌套键。
+
+  	lastFxStylePayload(): FxStyleBody | null {
+- 		return this.lastFxStyle ? { ...this.lastFxStyle, params: { ...this.lastFxStyle.params } } : null;
++ 		return this.lastFxStyle ? structuredClone(this.lastFxStyle) : null;
+  	}
+
+
+─── native/crates/gs-win/src/lens.rs:809-811 ───
+[bug · low] The counters alone don't serialize the `MagShowSystemCursor` calls, so two interleavings
+break the documented guarantee:
+1) Thread A (first hider) does `CURSOR_HIDERS` 0→1 and is about to call
+`MagShowSystemCursor(false)`; thread B acquires, sees the non-zero count and returns `true` ("ride
+along"). If A's `MagShowSystemCursor(false)` then fails, A rolls back to 0, but B still holds a
+count while the cursor is actually visible and will never retry.
+2) Thread A releasing as the last holder (`fetch_sub` → 1) is about to call
+`MagShowSystemCursor(true)`; thread B acquires (`fetch_add` → 0) and calls
+`MagShowSystemCursor(false)` first — A's restore then lands last, so a live holder leaves the cursor
+visible.
+Serializing the counter transition together with the Mag call (e.g. a small `Mutex` guarding the
+hide/show state machine, or an explicit `hidden_confirmed` flag) would remove both windows.
+
+
+
+─── native/crates/gs-sidecar/src/fxctl.rs:330-332 ───
+[bug · low] `last_error` 是运行时（Win32）失败通道：`server.rs` 心跳把 `fx.status().last_error` 原样作为 detail 推
+`Degrade{Overlay, reason: ErrorCode::Win32Error}`（`fx_degrade_detail`）。把「聚光未实装」写进这里会造成两个问题：
+1) 该结论已在 `fx.set` 请求边界以 `Reason::CapabilityUnavailable` 报过，心跳再用 `Win32Error` 重复报一次属于能力位/原因码失真；
+2) 触发条件是 `want_visible && !visible`，在「请求可见但线程还没画出第一帧」的窗口里（心跳与 16ms 首帧竞争）会推出一条
+reason=Win32Error、内容为「聚光未实装」的假降级；而它又会在下一次 `FxLayer::open` 成功时被 `clear_error()` 抹掉，因此也不构成可靠诊断。
+
+建议不要把未实装信息塞进 `last_error`（请求边界已报），或改用 `FxStatus` 上的独立字段。
+
+
+
+─── native/crates/gs-win/src/fxlayer.rs:160-161 ───
+[bug · low] `SelectObject` 失败（GDI 句柄耗尽时返回 NULL）被静默吞掉了：`saved` 直接变成 `None`，`build` 却仍返回 `Ok`。此时 DIB
+根本没被选进 `mem_dc`，`paint_at` 里 `UpdateLayeredWindow` 取到的是 DC 里残留的 1×1 占位位图——层已经不可用，但状态仍记成“就绪”（`side >
+0`、`bits` 非空、返回 `Ok`），失败只会在屏幕上表现为花屏/无内容，且 `last_error` 里看不到真因。`resize` 里同一模式（`self.saved = if
+saved.is_invalid() { None } else { Some(saved) }`）也一样，而且那条路径还会把新位图当成已选中来记账。建议把 NULL 当失败处理并回滚位图。
+
+          let saved = unsafe { SelectObject(mem_dc, bitmap.into()) };
+-         let saved = if saved.is_invalid() { None } else { Some(saved) };
++         if saved.is_invalid() {
++             // SAFETY: 选入失败，位图未被任何 DC 选中，立即回收避免泄漏。
++             unsafe {
++                 let _ = DeleteObject(bitmap.into());
++             }
++             return Err(FxError::last("SelectObject 选入 DIB 失败"));
++         }
++         let saved = Some(saved);
+
+
+─── src/shared/src/settings.ts:117-123 ───
+[bug · medium] 新增区间让设置页能在本地报「已夹紧」，但渲染层对嵌套子字段的 number 输入没有
+`step`（`src/renderer/settings/src/App.tsx:162-172` 只绑了 min/max，默认 step=1）。出厂值改成分数后 `amplitude:
+0.05`、`smoothness: 0.6` 都落在 step=1 的非法档位上：输入框会处于 stepMismatch（浏览器标红/校验失败），微调箭头在 [0,1] 区间只能跳到 0 或
+1，用户几乎没法把振幅调到 0.05~0.5 之间。建议在区间表里同时给出步进（或把 `amplitude`/`smoothness` 这类小数子字段的 step 一并暴露给表单，参照顶层
+`renderNumber` 的 0.1 处理），否则新默认值在界面上不可用。
+
+
+
+─── src/main/src/sidecar/outbox.ts:107-108 ───
+[bug · medium] `fxStyle()` 把调用方传入的 `params` **活引用**直接存进 `lastFxStyle`，与上面 `lastMagnifierPayload()`
+文档里定下的不变式相反（那份注释明确写了「给活引用就等于开了绕过 setter 的隐式写入口，会污染 `resend()` 的补发载荷」）。`lastFxStylePayload()`
+在读取时复制只是堵住了一条路：`resend()`（第 152 行）和 `send()` 用的都是存下来的原对象，调用方事后改 `params` 依然会改掉补发载荷。现在唯一的防线是调用点
+`state.ts:107` 的 `{ ...settings["fx.ringParams"] }`，而且那是浅拷贝——按 `types.ts` 的说明，`params` 里允许带嵌套的
+`ripple` 子对象，浅拷贝挡不住对它的修改。建议把防御性拷贝收进 `fxStyle()` 内部，调用点的展开也就多余了。
+
+- fxStyle(params: Record<string, unknown>, error: string | null = null): void {
++ 	fxStyle(params: Record<string, unknown>, error: string | null = null): void {
+- 		this.lastFxStyle = { params, error };
++ 		this.lastFxStyle = { params: { ...params }, error };
++ 		this.send(MessageType.FxStyleParams, "fx.style.params", this.lastFxStyle);
++ 	}
+
+
+─── native/crates/gs-sidecar/src/fxctl.rs:249-255 ───
+[bug · medium] `MAX_OPEN_RETRY` 只在到顶时打了一条「暂停重试」日志，但循环紧接着还是 `sleep(RETRY_BACKOFF);
+continue;`，`open_fails` 也没有任何地方被用来拦住重试——实际行为是**每 300ms 无限重试**（非交互会话 / DIB 分配永久失败时，特效线程会一直空转到
+`shutdown`，并每个周期格式化一次错误串）。这与常量文档（「到顶只停止重试…直到控制面再下发一次参数」）以及 `server.rs` 里推给控制平面的降级建议（「连续失败 5 次后
+sidecar 暂停自动重试」）都不一致；另外 `open_fails` 也没有在下发新参数时归零，所以「再发一次 fx.set 可恢复」同样没实现。建议在到顶后真正停下来等请求变化，并重置计数。
+
+-                     if open_fails == MAX_OPEN_RETRY {
++                     if open_fails >= MAX_OPEN_RETRY {
+                          eprintln!(
+                              "[fx] 连续 {MAX_OPEN_RETRY} 次建层失败，暂停重试（再发一次 fx.set 可恢复）"
+                          );
++                         // 到顶后真正停下：等控制面重新下发参数（req 变化）再恢复重试。
++                         let stalled = req;
++                         while !shared.stop.load(Ordering::SeqCst) && shared.request() == stalled {
++                             std::thread::sleep(IDLE_TICK);
++                         }
++                         open_fails = 0;
++                         continue;
+                      }
+                      std::thread::sleep(RETRY_BACKOFF);
+                      continue;
+
+
+─── native/crates/gs-sidecar/src/fxctl.rs:153-159 ───
+[bug · medium] `tick_pause` 没有把 `req.ripple` 算进去：只开涟漪（`ring=false`、无存活波纹）时，循环降到
+`IDLE_TICK=50ms`，而左键按下沿是每拍采一次 `left_button_down()`（见 `run_fx_loop` 里的 `click_edge(prev_down, down,
+req.ripple)`）。也就是说只开涟漪时采样率只有 20Hz：短于 50ms 的点击会被整拍跳过（完全不出波纹），更长的点击也顶到 FR-06「按下到波纹出现 ≤50ms」的上限，并与
+`fxlayer.rs` 头注声明的「采样延迟 ≤ 一个节拍（16ms）」相矛盾。涟漪开关开着就应当保持 `TICK` 节拍。
+
+  pub fn tick_pause(req: &FxReq, live_ripples: usize) -> Duration {
+-     if req.ring || live_ripples > 0 {
++     if req.ring || req.ripple || live_ripples > 0 {
+          TICK
+      } else {
+          IDLE_TICK
+      }
+  }
+
+
+─── native/crates/gs-sidecar/src/server.rs:827-832 ───
+[bug · medium] 这条 `Degrade` 是 `notes` 非空时的统一出口，但 `notes` 有两条来源：脏键夹取（类型不符/越界）和脚本失败（`msg.error`
+非空）。走脚本失败分支时 `fx_base.style` / `ripple_style` 已整份回落到内置默认，此时回 `ErrorCode::InvalidJson`
+且建议写「越界的样式项已按默认值处理，其余参数照常生效」是错的（并没有越界项，也不是「其余参数照常生效」，而是全部样式被重置）。建议按 `msg.error` 分支给出对应的 `reason` 与
+`suggestion`。
+
++                         let (reason, suggestion) = match msg.error {
++                             Some(_) => (
++                                 ErrorCode::ScriptFailed,
++                                 "特效脚本执行失败，样式已回落内置默认；修好脚本后再保存即可生效",
++                             ),
++                             None => (
++                                 ErrorCode::InvalidJson,
++                                 "越界的样式项已按默认值处理，其余参数照常生效",
++                             ),
++                         };
+                          let d = SidecarOutbound::Degrade(Degrade {
+                              feature: gs_protocol::messages::CapabilityId::Overlay,
+-                             reason: ErrorCode::InvalidJson,
++                             reason,
+                              detail: notes.join("；"),
+-                             suggestion: "越界的样式项已按默认值处理，其余参数照常生效".into(),
++                             suggestion: suggestion.into(),
+                          });
+
+
+─── native/crates/gs-win/src/lens.rs:802-802 ───
+[bug · medium] The "only the last holder restores the cursor" contract claimed here is not upheld
+for the lens's *open* path. `Lens::open_inner` still calls
+`MagShowSystemCursor(opts.cursor_mode.show_system())` unconditionally (lens.rs:554) and only
+increments `CURSOR_HIDERS` when hiding (lens.rs:557). Since `MagShowSystemCursor` is process-wide,
+opening a lens in offset/system-cursor mode while the fx layer holds a hide will call
+`MagShowSystemCursor(true)` and silently undo that hide (double cursor: ring + system cursor), while
+the fx side still believes the cursor is hidden. The symmetric case also occurs: a lens already open
+in system-cursor mode has its cursor hidden by `acquire_cursor_hide` below because `CURSOR_HIDERS ==
+0` means "nobody is hiding" rather than "nobody has an opinion". Routing the lens's show/hide
+decision through the same counter (e.g. skip `MagShowSystemCursor(true)` at open when `CURSOR_HIDERS
+> 0`) would make the shared-counter contract actually hold.
+
+
+
+─── native/crates/gs-win/src/fxlayer.rs:103-104 ───
+[maintainability · medium] 这条 `unsafe impl Send` 的安全理由和它本身矛盾：注释说的是“本类型不跨线程传递”（实际 `fxctl` 里
+`Option<FxLayer>` 全程留在特效线程闭包内，也用不到 `Send`）。一旦这个 impl 真被用到，`HWND`/`HDC`/`*mut c_void`
+就能被搬到别的线程，从而绕过模块头与各方法文档反复强调的“窗口与位图属创建线程”契约——跨线程 `DestroyWindow` 会直接失败（窗口泄漏），`HDC` 跨线程使用也不是 Win32
+支持的做法。建议删掉这个 impl，让编译器替我们守住线程亲和性。
+
+- // 窗口句柄与位图只在创建线程使用（见模块头线程约束）；跨线程传递的是 Arc 包装，不碰本类型。
+- unsafe impl Send for FxLayer {}
++ // 不实现 Send：FxLayer 全程留在创建它的特效线程内（见模块头线程约束），
++ // 让编译器守住 HWND/HDC 的线程亲和性。
+
+
+─── native/crates/gs-win/src/fxpaint.rs:454-457 ───
+[bug · high] R/B channel order mismatch. `color` is RGBA throughout (`parse_hex_color` returns
+`[r,g,b,a]`, `DEFAULT_COLOR = #FF9500 = [0xFF,0x95,0x00,0xFF]`, `RingStyle::color` is documented as
+RGBA), but the output buffer is BGRA: the module header says "预乘 8 位 alpha 的 BGRA 位图" and
+`fxlayer::paint_at` feeds it straight into a top-down 32bpp `BI_RGB` DIB + `AC_SRC_ALPHA`
+`UpdateLayeredWindow`, where byte 0 of each pixel is Blue on Windows. Writing `color[k]` to `buf[idx
++ k]` swaps R and B, so the default orange `#FF9500` ring/ripple renders as `#0095FF` (blue). No
+existing test catches this (they only assert alpha and the rgb<=alpha invariant, or use white).
+
+      for k in 0..3 {
+-         let sum = buf[idx + k] as u32 + (color[k] as u32 * a as u32 / 255);
++         // color 为 RGBA，DIB 缓冲为 BGRA：写回时下标反向
++         let sum = buf[idx + k] as u32 + (color[2 - k] as u32 * a as u32 / 255);
+          buf[idx + k] = sum.min(255) as u8;
+      }
+
+
+─── native/crates/gs-sidecar/src/fxctl.rs:229-230 ───
+[bug · high] 光标隐藏在 `FxLayer::open` **之前**就获取了（本块在第 239 行建层之前）：`open` 失败走 `continue` 时层根本没建起来，但
+`acquire_cursor_hide()` 已经让 `MagShowSystemCursor(false)` 生效，于是用户的光标被藏掉、屏幕上又没有任何环/波纹（按已确认问题
+#2，失败还可能无限重试），比「不画特效」更糟。
+
+另外这里的失败路径没有退避：`acquire_cursor_hide()` 返回 false 时 `holding_cursor` 仍是 `None`，下一拍（16ms）会再进同一个 `if`，即每
+16ms 做一次 `MagInitialize`+`MagShowSystemCursor`+`MagUninitialize` 并每次 `format!` 分配一条字符串写进
+`last_error`——与注释「热路径不刷 Mag API」相反。建议把隐藏位挪到建层/首次绘制成功之后，并对 acquire 失败沿用 `RETRY_BACKOFF` 那套退避。
+
+

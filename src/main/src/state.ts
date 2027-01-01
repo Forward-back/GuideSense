@@ -95,6 +95,16 @@ export function onSettingsChanged(settings: AppSnapshotDto["settings"]): void {
 		settings["magnifier.sizeLogicalPx"].width,
 		settings["magnifier.sizeLogicalPx"].height,
 	);
+	// 批 5B：光标特效走显式消息（config.update 仍是快照兜底）。这里**不**与 settings.enabled ——
+	// 总开关由 sidecar 在 master.set 处唯一合成（`server.rs` 的 `fx_effective`），
+	// 主进程再与一次就成两个执行点；上面第 86 行已把 settings.enabled 发过去了。
+	appState.sidecar?.sendFx(
+		settings["fx.highlightRing"],
+		settings["fx.clickRipple"],
+		settings["fx.spotlight"],
+	);
+	// 样式整体下发（含 frequency；sidecar 侧夹取并回 Degrade）。副本是为防调用方后续改对象。
+	appState.sidecar?.sendFxStyle({ ...settings["fx.ringParams"] });
 	emitState();
 }
 
@@ -145,7 +155,9 @@ export function buildHotkeyHandlers(): HotkeyHandlers {
 		cycleHighlightMode: () => {
 			if (!appState.store) return;
 			const cur = appState.store.get();
-			const next = !cur["fx.spotlight"]; // 骨架：spotlight 与高亮环二选一轮换
+			const next = !cur["fx.spotlight"]; // 骨架：spotlight 与高亮环二选一轮换（PRD:158）
+			// 批 5B 口径：聚光只记数据不绘制（owner 第七轮问答卡），所以轮到聚光那一档时
+			// 屏幕上会**没有**特效——这是本批的既定状态，不是坏了；绘制随批 5C 一起给。
 			updateSettings({ "fx.spotlight": next, "fx.highlightRing": !next });
 		},
 	};

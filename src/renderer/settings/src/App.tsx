@@ -165,6 +165,10 @@ export function App() {
 								aria-label={`${key}.${sub}`}
 								min={settingFieldRange(key as SettingKey, sub)?.[0]}
 								max={settingFieldRange(key as SettingKey, sub)?.[1]}
+								// 步进来自区间表第三项（`SETTING_OBJECT_RANGES`）。不写 step 时浏览器按
+								// step=1 校验，`amplitude: 0.02` 这类小数出厂值会 stepMismatch，
+								// 微调箭头在 [0,1] 之间只能跳 0/1（OCR 批 5B 中危 9）。
+								step={settingFieldRange(key as SettingKey, sub)?.[2] ?? 1}
 								onChange={(e) => {
 									const n = Number(e.target.value);
 									if (Number.isFinite(n)) void commitNested(key, sub, n);

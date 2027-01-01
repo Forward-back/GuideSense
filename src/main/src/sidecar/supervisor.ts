@@ -291,6 +291,20 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 		this.outbox.textFocusSet(focused);
 	}
 
+	/**
+	 * 批 5B：光标特效三开关。载荷里**不带**总开关 —— `enabled` 由 sidecar 在 `master.set`
+	 * 处唯一合成（`native/crates/gs-sidecar/src/server.rs` 的 `fx_effective`），
+	 * 主进程这边再与一次就会变成两个执行点，重开总开关时容易漂。
+	 */
+	sendFx(highlightRing: boolean, ripple: boolean, spotlight: boolean): void {
+		this.outbox.fxSet(highlightRing, ripple, spotlight);
+	}
+
+	/** 批 5B：特效样式，载荷形状取设置页 `fx.ringParams`；越界夹取在 sidecar 侧并回 Degrade。 */
+	sendFxStyle(params: Record<string, unknown>, error: string | null = null): void {
+		this.outbox.fxStyle(params, error);
+	}
+
 	/** 关停：管道发 shutdown（reason 入载荷），超时后 kill 兜底，绝不留孤儿进程。 */
 	async stop(killGraceMs = 1500): Promise<void> {
 		this.stopping = true;

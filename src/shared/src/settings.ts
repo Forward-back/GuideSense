@@ -50,9 +50,16 @@ export const SETTING_DEFAULTS: Settings = {
   "fx.clickRipple": false,
   "fx.spotlight": false,
   "fx.ringParams": {
-    innerRadiusLogicalPx: 26,
-    thicknessLogicalPx: 6,
-    amplitude: 0.18,
+    // 出厂值以 PRD 为准（批 5B owner 问答卡条目 ③）：`docs/01-产品需求文档.md:159` 写的是
+    // 内径约 40 逻辑像素、环厚约 2 逻辑像素、边缘波动约 ±2px @ 0.3Hz（3 秒一次呼吸）。
+    // PRD 那句「±2px @ 0.3Hz」是**时间呼吸**，落在 `fxpaint.rs` 的 `BREATH_AMP_LOGICAL` = 2.0；
+    // `amplitude` 只管「环不是正圆」的空间波瓣，是**相对**中心线半径的系数，故取 0.02
+    // （≈ 0.02 × 41 ≈ ±0.8 逻辑像素）。两者同相时环边总位移峰值约 ±2.8px，比 PRD 单项口径略大，
+    // 已列进批 5B §五 请 owner 真机判「克制」观感（`native/crates/gs-win/src/fxpaint.rs:26-33`）。
+    // 颜色是 PRD 未定的设计项（问题卡条目 2：「先给默认值，真机看观感再调」）。
+    innerRadiusLogicalPx: 40,
+    thicknessLogicalPx: 2,
+    amplitude: 0.02,
     frequency: 6,
     smoothness: 0.6,
     color: "#FF9500"
@@ -104,9 +111,20 @@ type ObjectSettingField = Settings[ObjectSettingKey] extends infer V
   : never;
 
 export const SETTING_OBJECT_RANGES: Partial<
-  Record<ObjectSettingKey, Partial<Record<ObjectSettingField, readonly [number, number]>>>
+  Record<ObjectSettingKey, Partial<Record<ObjectSettingField, readonly [number, number, number?]>>>
 > = {
-  "magnifier.sizeLogicalPx": { width: [80, 1200], height: [80, 1200] }
+  "magnifier.sizeLogicalPx": { width: [80, 1200, 10], height: [80, 1200, 10] },
+  // 第三项是**步进**：number 输入默认 step=1，比率类字段（amplitude/smoothness）没有小数步进
+  // 就会处于 stepMismatch，微调箭头在 [0,1] 之间只能跳 0/1（OCR 批 5B 中危 9）。
+  // 数值区间的 sidecar 对应物是 `native/crates/gs-sidecar/src/fxstyle.rs:59-65`；`color` 不在表里
+  // （它是字符串，由 sidecar 的 `parse_hex_color` 兜底并回 `Degrade` 点名，设置页走 color 控件）。
+  "fx.ringParams": {
+    innerRadiusLogicalPx: [0, 160],
+    thicknessLogicalPx: [1, 40],
+    amplitude: [0, 0.5, 0.05],
+    frequency: [0, 24],
+    smoothness: [0, 1, 0.05]
+  }
 };
 
 /**
@@ -117,9 +135,9 @@ export const SETTING_OBJECT_RANGES: Partial<
 export function settingFieldRange(
   key: SettingKey,
   field: string
-): readonly [number, number] | undefined {
+): readonly [number, number, number?] | undefined {
   const table = SETTING_OBJECT_RANGES as unknown as Partial<
-    Record<string, Partial<Record<string, readonly [number, number]>>>
+    Record<string, Partial<Record<string, readonly [number, number, number?]>>>
   >;
   return table[key]?.[field];
 }

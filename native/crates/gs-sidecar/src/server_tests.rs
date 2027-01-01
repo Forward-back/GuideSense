@@ -8,9 +8,9 @@ use std::io::Cursor;
 use gs_protocol::messages::{
     ConfigUpdate, Hello, MasterSet, SidecarInbound, ZoomEnabledSet,
 };
-use gs_protocol::messages::{FxSet, FxStyleParams};
 
 use crate::lensctl::{LensCtl, LensShared};
+use crate::fxctl::{FxCtl, FxShared};
 
 pub(crate) fn probe_ok() -> CaptureProbe {
     CaptureProbe {
@@ -42,6 +42,17 @@ fn idle_lens_launcher(sh: &Arc<LensShared>) {
 
 pub(crate) fn lens_ctl() -> Arc<LensCtl> {
     Arc::new(LensCtl::with_launcher(idle_lens_launcher))
+}
+
+/// 无窗口 fake 特效线程（批 5B）：只陪跑 stop 轮询，绝不在单测里建 layered 窗。
+fn idle_fx_launcher(sh: &Arc<FxShared>) {
+    while !sh.stop.load(Ordering::SeqCst) {
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+pub(crate) fn fx_ctl() -> Arc<FxCtl> {
+    Arc::new(FxCtl::with_launcher(idle_fx_launcher))
 }
 
 pub(crate) fn cfg_with(probe: fn() -> CaptureProbe) -> ServerConfig {
@@ -170,7 +181,7 @@ fn hello_protocol_version_mismatch_is_rejected() {
         SidecarInbound::Hello(bad),
         SidecarInbound::ZoomEnabledSet(ZoomEnabledSet { enabled: true }),
     ]);
-    srv.message_loop(&mut rx, &tx, &session, &stage, &lens, &mut crate::keyhook::KeyCtl::detached())
+    srv.message_loop(&mut rx, &tx, &session, &stage, &lens, &fx_ctl(), &mut crate::keyhook::KeyCtl::detached())
         .expect("版本不匹配只关连接，不得报错上抛");
     let outs = drain_outbound(&buf);
     match outs.first().expect("应有应答") {
@@ -196,7 +207,7 @@ fn zoom_enabled_set_probe_fail_degrades_and_never_starts_stage() {
         hello_msg(),
         SidecarInbound::ZoomEnabledSet(ZoomEnabledSet { enabled: true }),
     ]);
-    srv.message_loop(&mut rx, &tx, &session, &stage, &lens, &mut crate::keyhook::KeyCtl::detached())
+    srv.message_loop(&mut rx, &tx, &session, &stage, &lens, &fx_ctl(), &mut crate::keyhook::KeyCtl::detached())
         .expect("probe 失败不得影响消息循环存活");
     assert!(!stage.is_enabled(), "probe 失败不得 enable 舞台");
     assert_eq!(stage.generation(), 0, "probe 失败不得起线程");
@@ -226,7 +237,7 @@ fn zoom_enabled_set_roundtrip_idempotent() {
         SidecarInbound::ZoomEnabledSet(ZoomEnabledSet { enabled: false }),
         SidecarInbound::ZoomEnabledSet(ZoomEnabledSet { enabled: true }),
     ]);
-    srv.message_loop(&mut rx, &tx, &session, &stage, &lens, &mut crate::keyhook::KeyCtl::detached()).unwrap();
+    srv.message_loop(&mut rx, &tx, &session, &stage, &lens, &fx_ctl(), &mut crate::keyhook::KeyCtl::detached()).unwrap();
     assert_eq!(
         stage.generation(),
         2,
@@ -253,7 +264,7 @@ fn master_set_drives_gate_and_answers_health() {
         SidecarInbound::MasterSet(MasterSet { enabled: true }),
         SidecarInbound::MasterSet(MasterSet { enabled: false }),
     ]);
-    srv.message_loop(&mut rx, &tx, &session, &stage, &lens, &mut crate::keyhook::KeyCtl::detached()).unwrap();
+    srv.message_loop(&mut rx, &tx, &session, &stage, &lens, &fx_ctl(), &mut crate::keyhook::KeyCtl::detached()).unwrap();
     // on 不得动舞台：三次消息后舞台线程代数仍只有 zoom.enabled.set 那一次
     // （off 只 set_enabled(false)，不新建也不销毁线程，所以代数在循环后仍可读）。
     assert_eq!(
@@ -284,56 +295,6 @@ fn master_set_drives_gate_and_answers_health() {
     crate::input::set_master_on(false);
 }
 
-/// 批 5A：`fx.set` / `fx.style.params` 仍未实装，但 degrade 的 feature 必须是 **Overlay**
-/// （此前落 catch-all 报 Capture，把特效问题记到捕获台账上——批 1 三轮审查「能力位失真」
-/// 的同源问题）。
-#[test]
-fn fx_messages_degrade_with_overlay_feature() {
-    let srv = Server::stdio(cfg_with(probe_ok));
-    let stage = Arc::new(StageControl::with_launcher(idle_launcher));
-    let lens = lens_ctl();
-    let buf: Arc<Mutex<Cursor<Vec<u8>>>> = Arc::new(Mutex::new(Cursor::new(Vec::new())));
-    let tx: Sink = buf.clone();
-    let session = Arc::new(Mutex::new(Session::default()));
-    let mut rx = inbound_stream(&[
-        hello_msg(),
-        SidecarInbound::FxSet(FxSet {
-            highlight_ring: true,
-            spotlight: false,
-            ripple: true,
-        }),
-        SidecarInbound::FxStyleParams(FxStyleParams {
-            params: serde_json::json!({}),
-            error: None,
-        }),
-    ]);
-    srv.message_loop(&mut rx, &tx, &session, &stage, &lens, &mut crate::keyhook::KeyCtl::detached())
-        .unwrap();
-    let outs = drain_outbound(&buf);
-    let degr: Vec<_> = outs
-        .iter()
-        .filter_map(|m| match m {
-            SidecarOutbound::Degrade(d) => Some(d.clone()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        degr.len(),
-        2,
-        "fx.set 与 fx.style.params 应各回一条 degrade，得到 {outs:?}"
-    );
-    for d in &degr {
-        assert_eq!(
-            d.feature,
-            gs_protocol::messages::CapabilityId::Overlay,
-            "特效类消息的 degrade 必须记在 Overlay 能力上：{}",
-            d.detail
-        );
-        assert!(d.detail.contains("批 5B 未实装"), "文案要点明批次：{}", d.detail);
-    }
-    lens.shutdown();
-}
-
 /// 批 3：`input.textFocus.set` 从「落到 other 臂回 M1 未实装」改为真消费——门写进
 /// `input`，鼠标与键盘钩子下一帧读到同一结论（PRD §8.3 / FR-15:267）。
 #[test]
@@ -351,7 +312,7 @@ fn input_text_focus_set_lands_in_shared_gate() {
         SidecarInbound::InputTextFocusSet(gs_protocol::messages::InputTextFocusSet { focused: true }),
         SidecarInbound::InputTextFocusSet(gs_protocol::messages::InputTextFocusSet { focused: false }),
     ]);
-    srv.message_loop(&mut rx, &tx, &session, &stage, &lens, &mut crate::keyhook::KeyCtl::detached()).unwrap();
+    srv.message_loop(&mut rx, &tx, &session, &stage, &lens, &fx_ctl(), &mut crate::keyhook::KeyCtl::detached()).unwrap();
     let outs = drain_outbound(&buf);
     assert!(
         !outs.iter().any(|m| matches!(m, SidecarOutbound::Degrade(d)
@@ -432,7 +393,7 @@ fn config_update_lands_params_hold_button_and_release() {
             config: serde_json::json!({ "zoom.defaultScale": 1.0 }),
         }),
     ]);
-    srv.message_loop(&mut rx, &tx, &session, &stage, &lens, &mut crate::keyhook::KeyCtl::detached())
+    srv.message_loop(&mut rx, &tx, &session, &stage, &lens, &fx_ctl(), &mut crate::keyhook::KeyCtl::detached())
         .expect("config.update 不应打断消息循环");
     let (v, p) = stage
         .zoom_params_if_changed(None)

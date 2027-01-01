@@ -91,12 +91,7 @@ export const DRAW_STYLE = {
   fadeInMs: 300
 } as const;
 
-/** 光标特效默认参数（曲边环）。 */
-export const RING_DEFAULTS = {
-  innerRadiusLogicalPx: 26,
-  thicknessLogicalPx: 6,
-  amplitude: 0.18,
-  frequency: 6,
-  smoothness: 0.6,
-  color: "#FF9500"
-} as const;
+// 批 5B 删除 `RING_DEFAULTS`：全仓零引用（`grep RING_DEFAULTS src/` 只命中定义处），
+// 且它的数值与 PRD 打架。特效出厂值的唯一真相源是 `settings.ts` 的
+// `SETTING_DEFAULTS["fx.ringParams"]`；sidecar 侧键缺失时的兜底在
+// `native/crates/gs-win/src/fxpaint.rs` 的 `RingStyle::default()`，两处数值已对齐 PRD:357。

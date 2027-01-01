@@ -107,6 +107,81 @@ describe("放大镜请求（批 5A）", () => {
 	});
 });
 
+describe("光标特效请求（批 5B）", () => {
+	it("fxSet / fxStyle 按参数落帧，载荷不带总开关", () => {
+		const { outbox, sent } = bind("online");
+		outbox.fxSet(true, false, true);
+		outbox.fxStyle({ innerRadiusLogicalPx: 30, frequency: 8 });
+		expect(sent.map((s) => s.code)).toEqual([MessageType.FxSet, MessageType.FxStyleParams]);
+		expect(sent[0]!.body).toEqual({ highlightRing: true, ripple: false, spotlight: true });
+		expect(sent[1]!.body).toEqual({
+			params: { innerRadiusLogicalPx: 30, frequency: 8 },
+			error: null,
+		});
+		expect(outbox.lastFxPayload()).toEqual({ highlightRing: true, ripple: false, spotlight: true });
+	});
+
+	it("握手期的特效帧被门闩挡下，重连后 resend() 补发最近一次开关与样式", () => {
+		// 场景：sidecar 重启期间用户改特效 → 不补发就是「设置页勾着、屏幕上没有环」
+		const { outbox } = bind("handshaking");
+		outbox.fxSet(true, true, false);
+		outbox.fxStyle({ thicknessLogicalPx: 10 });
+		const late: Sent[] = [];
+		outbox.setClient(makeOnline(late));
+		outbox.resend();
+		expect(late.filter((s) => s.code === MessageType.FxSet)).toHaveLength(1);
+		const style = late.find((s) => s.code === MessageType.FxStyleParams);
+		expect(style).toBeDefined();
+		expect(style!.body.params).toEqual({ thicknessLogicalPx: 10 });
+	});
+
+	it("从未发过特效请求时 resend() 不多发一帧（避免把默认值当成用户意图）", () => {
+		const { outbox, sent } = bind("online");
+		outbox.resend();
+		expect(sent.filter((s) => s.code === MessageType.FxSet)).toHaveLength(0);
+		expect(sent.filter((s) => s.code === MessageType.FxStyleParams)).toHaveLength(0);
+	});
+
+	it("载荷读取器返回副本：调用方改副本不得污染 resend 的补发内容", () => {
+		const { outbox } = bind("online");
+		outbox.fxStyle({ innerRadiusLogicalPx: 30 });
+		const p = outbox.lastFxStylePayload();
+		p!.params.innerRadiusLogicalPx = 999;
+		p!.error = "篡改";
+		const late: Sent[] = [];
+		outbox.setClient(makeOnline(late));
+		outbox.resend();
+		const style = late.find((s) => s.code === MessageType.FxStyleParams);
+		expect(style!.body).toEqual({ params: { innerRadiusLogicalPx: 30 }, error: null });
+	});
+
+	it("fxStyle 槽内存的是拷贝：调用方事后改原对象不得改变补发内容", () => {
+		// 不变式收在 outbox 内部，不靠调用点记得展开（OCR 批 5B 中危 8）
+		const { outbox } = bind("online");
+		const params: Record<string, unknown> = { innerRadiusLogicalPx: 30 };
+		outbox.fxStyle(params);
+		params.innerRadiusLogicalPx = 999;
+		const late: Sent[] = [];
+		outbox.setClient(makeOnline(late));
+		outbox.resend();
+		const style = late.find((s) => s.code === MessageType.FxStyleParams);
+		expect(style!.body.params).toEqual({ innerRadiusLogicalPx: 30 });
+	});
+
+	it("嵌套 ripple 子对象也拷贝：改内层不得污染补发帧", () => {
+		// `FxStyleBody.params` 允许嵌套对象，浅拷贝挡不住内层篡改（同批 低危 15）
+		const { outbox } = bind("online");
+		outbox.fxStyle({ innerRadiusLogicalPx: 30, ripple: { durationMs: 300 } });
+		const p = outbox.lastFxStylePayload();
+		(p!.params.ripple as Record<string, unknown>).durationMs = 9999;
+		const late: Sent[] = [];
+		outbox.setClient(makeOnline(late));
+		outbox.resend();
+		const style = late.find((s) => s.code === MessageType.FxStyleParams);
+		expect(style!.body.params).toEqual({ innerRadiusLogicalPx: 30, ripple: { durationMs: 300 } });
+	});
+});
+
 function makeOnline(sent: Sent[]): SidecarClient {
 	return {
 		currentState: "online",

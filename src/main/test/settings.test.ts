@@ -8,7 +8,7 @@ import { mkdtempSync, existsSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { SETTING_DEFAULTS, SETTING_ENUMS, sanitizeSettings, type SettingKey } from "@guidesense/shared";
+import { SETTING_DEFAULTS, SETTING_ENUMS, sanitizeSettings, settingFieldRange, type SettingKey } from "@guidesense/shared";
 import { SettingsStore, loadSettingsFrom, saveSettingsTo } from "../src/settings.js";
 
 const dirs: string[] = [];
@@ -125,6 +125,25 @@ describe("sanitizeSettings", () => {
 		expect("ghost" in settings["fx.ringParams"]).toBe(false);
 		expect(settings["fx.ringParams"].thicknessLogicalPx).toBe(SETTING_DEFAULTS["fx.ringParams"].thicknessLogicalPx);
 		expect(issues.some((i) => i.key === "fx.ringParams" && i.reason === "invalid")).toBe(true);
+	});
+
+	it("特效区间镜像 sidecar 夹取上界（内径 160 / 幅度 0.5）", () => {
+		// 上界收到装得进特效层的量级：内径 200 + 幅度 1.0 的最坏组合要 380+ 逻辑像素半尺寸，
+		// 而 `fxpaint.rs` 的 `SIDE_MAX_LOGICAL` 只有 600（半 300），环会被缓冲边缘切平。
+		const { settings } = sanitizeSettings({
+			"fx.ringParams": { innerRadiusLogicalPx: 200, amplitude: 0.9 },
+		});
+		expect(settings["fx.ringParams"].innerRadiusLogicalPx).toBe(160);
+		expect(settings["fx.ringParams"].amplitude).toBe(0.5);
+	});
+
+	it("比率类子字段有小数步进，否则 number 输入按 step=1 跳", () => {
+		// OCR 批 5B 中危 9：出厂 amplitude/smoothness 是小数，无 step 时处于 stepMismatch，
+		// 微调箭头只能在 0/1 之间跳。
+		expect(settingFieldRange("fx.ringParams", "amplitude")?.[2]).toBe(0.05);
+		expect(settingFieldRange("fx.ringParams", "smoothness")?.[2]).toBe(0.05);
+		expect(settingFieldRange("fx.ringParams", "innerRadiusLogicalPx")?.[2]).toBeUndefined();
+		expect(settingFieldRange("magnifier.sizeLogicalPx", "width")?.[2]).toBe(10);
 	});
 
 	it("非对象输入不炸：null/数组/字符串一律回默认", () => {

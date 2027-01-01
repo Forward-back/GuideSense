@@ -31,6 +31,7 @@ use crate::driver::{self, SharedViewState, Sink};
 use crate::input::{self, InputSource, InstalledHook};
 use crate::keyhook::{self, KeyCtl};
 use crate::lensctl::{self, LensCtl};
+use crate::fxctl::{self, hide_flag_from_json, style_from_json, FxCtl, FxReq};
 #[cfg(test)]
 use crate::stage::StageRuntime;
 use crate::stage::{self, StageControl};
@@ -59,6 +60,8 @@ pub struct ServerConfig {
     /// 放大镜线程入口（批 5A；默认 lensctl::run_lens_loop，单测注入无窗 fake
     /// 以免在开发机/CI 上弹真放大镜窗）。
     pub lens_launcher: lensctl::LensLauncher,
+    /// 批 5B：光标特效线程入口注入点（单测换 fake，不在 CI 里建真 layered 窗）。
+    pub fx_launcher: fxctl::FxLauncher,
     /// 系统放大镜可用性探测（默认 `gs_win::magnifier::initialize_supported`，查
     /// Magnification.dll 导出）。hello_ack 的 `capabilities.magnifier` 位与
     /// `magnifier.set` 的能力门**共用这一处**（OCR 批 5A：二者不得各查各的，否则出现
@@ -78,6 +81,7 @@ impl Default for ServerConfig {
             capture_probe: stage::probe_capture_cached,
             stage_launcher: stage::run_stage_loop,
             lens_launcher: lensctl::run_lens_loop,
+            fx_launcher: fxctl::run_fx_loop,
             magnifier_probe: magnifier::initialize_supported,
         }
     }
@@ -212,14 +216,17 @@ impl Server {
         let session = Arc::new(Mutex::new(Session::default()));
         let stage = Arc::new(StageControl::with_launcher(self.cfg.stage_launcher));
         let lens = Arc::new(LensCtl::with_launcher(self.cfg.lens_launcher));
+        let fx = Arc::new(FxCtl::with_launcher(self.cfg.fx_launcher));
         let stdin = std::io::stdin();
         let mut rx = stdin.lock();
         // stdio 兜底路径不建 driver 线程，也就不装键盘钩子（批 3）：用一个不会装钩的
         // 空控制器满足消息循环的总开关语义。
         let mut key_ctl = keyhook::KeyCtl::detached();
-        let _ = self.message_loop(&mut rx, &tx, &session, &stage, &lens, &mut key_ctl);
+        let _ = self
+            .message_loop(&mut rx, &tx, &session, &stage, &lens, &fx, &mut key_ctl);
         stage.shutdown();
         lens.shutdown();
+        fx.shutdown();
     }
 
     /// 服务一个已握手连接（泵 + 读循环 + 心跳 + 驱动线程）。
@@ -236,6 +243,8 @@ impl Server {
         let stage = Arc::new(StageControl::with_launcher(self.cfg.stage_launcher));
         // 批 5A：放大镜控制面（自有 UI 线程，独立于舞台线程，见 lensctl.rs 文档）。
         let lens = Arc::new(LensCtl::with_launcher(self.cfg.lens_launcher));
+        // 批 5B：光标特效控制面（独立线程 + 自有 layered 窗，见 fxctl.rs 文档）。
+        let fx = Arc::new(FxCtl::with_launcher(self.cfg.fx_launcher));
 
         // M2：真实鼠标输入。仅当显式开启（input_hook）且非演示、且驱动在跑时建通道 +
         // 装全局钩子。默认不装——装 WH_MOUSE_LL 会扰动真实输入，产品侧由 GS_INPUT_HOOK=1 开。
@@ -249,6 +258,7 @@ impl Server {
             session.clone(),
             conn_stop.clone(),
             lens.clone(),
+            fx.clone(),
         ));
         if want_hook {
             let (source, sink) = input::new_input_pump(input::CHANNEL_CAP);
@@ -319,7 +329,8 @@ impl Server {
             ));
         }
 
-        let result = self.message_loop(&mut rx, &tx, &session, &stage, &lens, &mut key_ctl);
+        let result = self
+            .message_loop(&mut rx, &tx, &session, &stage, &lens, &fx, &mut key_ctl);
 
         // 收尾顺序：置停止标志 → join 心跳/驱动（无残留写者）→ 停钩子（WM_QUIT+限时 join，泵线程内
         // unhook，不悬挂）→ 舞台线程（stop_session 先行，再毁窗口与设备，WP3b）→ 停泵关句柄。
@@ -341,6 +352,7 @@ impl Server {
         }
         stage.shutdown();
         lens.shutdown();
+        fx.shutdown();
         pump.shutdown();
         result
     }
@@ -351,6 +363,7 @@ impl Server {
         session: Arc<Mutex<Session>>,
         conn_stop: Arc<AtomicBool>,
         lens: Arc<LensCtl>,
+        fx: Arc<FxCtl>,
     ) -> JoinHandle<()> {
         let started = self.started;
         let frames = self.frames_emitted.clone();
@@ -361,6 +374,8 @@ impl Server {
             let mut seq: u32 = 1;
             // 放大镜故障是否已上报过：只在边沿推一次 Degrade，恢复后重新武装（OCR 批 5A）。
             let mut mag_bad = false;
+            // 特效层建窗失败的边沿上报，同一套口径（批 5B）。
+            let mut fx_bad = false;
             loop {
                 // 心跳间隔内分段 sleep：连接结束时快速退出。
                 let mut waited = Duration::ZERO;
@@ -395,6 +410,28 @@ impl Server {
                     Some(_) => {}
                     None => mag_bad = false,
                 }
+                // 批 5B：特效层开不起来（非交互会话、DIB 分配失败）同样只在边沿推一次，
+                // 否则用户勾了高亮环却看不到任何东西，控制平面还以为特效正常。
+                let fs = fx.status();
+                match fx_degrade_detail(fx.request().visible(), fs.visible, fs.last_error.as_deref()) {
+                    Some(detail) if !fx_bad => {
+                        fx_bad = true;
+                        eprintln!("[sidecar] 光标特效未生效 → Degrade: {detail}");
+                        let d = SidecarOutbound::Degrade(Degrade {
+                            feature: gs_protocol::messages::CapabilityId::Overlay,
+                            reason: ErrorCode::Win32Error,
+                            detail,
+                            suggestion:
+                                "关掉再打开任一特效可重试（连续失败 5 次后 sidecar 暂停自动重试）；放大镜与整屏缩放不受影响"
+                                    .into(),
+                        });
+                        if send_outbound(&tx, &d, 0, seq).is_err() {
+                            return;
+                        }
+                    }
+                    Some(_) => {}
+                    None => fx_bad = false,
+                }
                 let h = build_health(&session, &view_state, started, &frames, None);
                 if send_outbound(&tx, &SidecarOutbound::Health(h), 0, seq).is_err() {
                     break; // 管道已断
@@ -411,8 +448,14 @@ impl Server {
         session: &Arc<Mutex<Session>>,
         stage: &Arc<StageControl>,
         lens: &Arc<LensCtl>,
+        fx: &FxCtl,
         key_ctl: &mut KeyCtl,
     ) -> Result<(), ServeError> {
+        // 批 5B：特效请求的影子状态。`fx.set` 只带三个开关、`fx.style.params` 只带样式、
+        // `master.set` 只带总开关，三份输入在这里合成一份 `FxReq` 再下发——任何一侧都不
+        // 独占状态，也就不会出现「谁后发谁把别人的字段清零」。
+        let mut fx_base = FxReq::default();
+        let mut master_on = false;
         loop {
             let f = match read_frame(rx) {
                 Ok(f) => f,
@@ -632,10 +675,12 @@ impl Server {
                     //   现在 `input::hook_proc` 把 `!master_on()` 也并入抑制条件。）
                     // - on：只保证钩子在场，**不动舞台**：缩放启用仍由 `zoom.enabled.set`
                     //   决定，总开关管的是「GuideSense 是否在场拦截输入」。
- // 应答从「恒回 M1 未实装 degrade」改成 health：`inputHooks` 位就是
+                    // 应答从「恒回 M1 未实装 degrade」改成 health：`inputHooks` 位就是
                     // 本次操作的结论，控制平面据此决定 globalShortcut 兜底去留。
                     if msg.enabled {
+                        master_on = true;
                         input::set_master_on(true);
+                        fx.set(fx_effective(&fx_base, true));
                         if let Err(e) = key_ctl.enable() {
                             eprintln!("[sidecar-server] master.set(true) 装键盘钩子失败: {e}");
                             let d = SidecarOutbound::Degrade(Degrade {
@@ -649,6 +694,7 @@ impl Server {
                             send_outbound(tx, &d, 0, 1)?;
                         }
                     } else {
+                        master_on = false;
                         input::set_master_on(false);
                         key_ctl.disable();
                         stage.set_enabled(false);
@@ -656,6 +702,8 @@ impl Server {
                         // 「关即全部停用」）。控制平面其实也会跟着发 magnifier.set(false)，
                         // 这里是 sidecar 侧的兜底：不依赖对端顺序，避免关掉总开关后透镜还挂着。
                         lens.stop();
+                        // 特效同一条口径（批 5B）：关层但留线程，重开总开关即刻恢复跟随。
+                        fx.stop();
                     }
                     let h = build_health(
                         session,
@@ -713,17 +761,85 @@ impl Server {
                         send_outbound(tx, &SidecarOutbound::Health(h), FLAG_REPLY, f.seq)?;
                     }
                 }
-                m @ (SidecarInbound::FxSet(_) | SidecarInbound::FxStyleParams(_)) => {
-                    // 批 5B/5C 待实装：光标特效层还没接线。feature 报 **Overlay** 而不是
-                    // 落到 catch-all 的 Capture（批 1 三轮审查「能力位失真」同源：degrade
-                    // 条目要指对能力，否则控制平面把特效问题记到捕获台账上）。
-                    let d = SidecarOutbound::Degrade(Degrade {
-                        feature: gs_protocol::messages::CapabilityId::Overlay,
-                        reason: ErrorCode::CapabilityUnavailable,
-                        detail: format!("批 5B 未实装 {}", kind_name_of(&m)),
-                        suggestion: "光标特效层在批 5B 接入；设置项仍由控制平面持久化".into(),
-                    });
-                    send_outbound(tx, &d, FLAG_REPLY, f.seq)?;
+                SidecarInbound::FxSet(msg) => {
+                    // 批 5B：三个开关落到特效线程的请求槽（真消费点 `fxctl.rs`）。与
+                    // magnifier 同口径：本拍回的 `Health` 只说明「参数已收下」，建层在
+                    // 线程里异步发生；运行时失败由心跳按边沿推 `Degrade{Overlay}`。
+                    fx_base.ring = msg.highlight_ring;
+                    fx_base.ripple = msg.ripple;
+                    fx_base.spotlight = msg.spotlight;
+                    fx.set(fx_effective(&fx_base, master_on));
+                    if msg.spotlight {
+                        // 聚光本批只做数据面（协议有字段、绘制未实装）。这条在请求边界
+                        // 当场说清，不等心跳边沿——用户勾上后半天没反馈最难查。
+                        let d = SidecarOutbound::Degrade(Degrade {
+                            feature: gs_protocol::messages::CapabilityId::Overlay,
+                            reason: ErrorCode::CapabilityUnavailable,
+                            detail: "聚光（spotlight）本版本未实装，已忽略该项".into(),
+                            suggestion: "高亮环与涟漪照常生效；聚光随批 5C 形状通道一起做".into(),
+                        });
+                        // flags 0（同 master.set 臂）：随后 Health 才带 FLAG_REPLY，
+                        // 一个 seq 挂两个应答会让控制平面误判。
+                        send_outbound(tx, &d, 0, 1)?;
+                    }
+                    let h = build_health(
+                        session,
+                        &self.view_state,
+                        self.started,
+                        &self.frames_emitted,
+                        Some(f.seq),
+                    );
+                    send_outbound(tx, &SidecarOutbound::Health(h), FLAG_REPLY, f.seq)?;
+                }
+                SidecarInbound::FxStyleParams(msg) => {
+                    // 样式通道 = IPC 全量参数（owner 问答卡口径）。脏键逐条夹取并留话，
+                    // 不整帧作废；脚本失败（`error` 非空）回落内置默认并回 Degrade —
+                    // 这正是 `gs-protocol/src/messages.rs:236` 注释定的语义。
+                    // 脚本失败与脏键要分开说：前者是**整份样式重置**，后者是逐项夹取，
+                    // 建议文案不同（OCR 批 5B 中危 5）。`ErrorCode` 里没有「脚本失败」这一码，
+                    // 新增要改协议并重生成 TS 类型，代价大于收益，故用 detail/suggestion 区分。
+                    let script_failed = msg.error.is_some();
+                    let notes = match &msg.error {
+                        Some(err) => {
+                            fx_base.style = Default::default();
+                            fx_base.ripple_style = Default::default();
+                            vec![format!("特效脚本失败，已回落内置默认样式: {err}")]
+                        }
+                        None => {
+                            let (ring, ripple, mut notes) = style_from_json(&msg.params);
+                            fx_base.style = ring;
+                            fx_base.ripple_style = ripple;
+                            let (hide, hide_note) = hide_flag_from_json(&msg.params);
+                            if let Some(h) = hide {
+                                fx_base.hide_system_cursor = h;
+                            }
+                            notes.extend(hide_note);
+                            notes
+                        }
+                    };
+                    fx.set(fx_effective(&fx_base, master_on));
+                    if notes.is_empty() {
+                        let h = build_health(
+                            session,
+                            &self.view_state,
+                            self.started,
+                            &self.frames_emitted,
+                            Some(f.seq),
+                        );
+                        send_outbound(tx, &SidecarOutbound::Health(h), FLAG_REPLY, f.seq)?;
+                    } else {
+                        let d = SidecarOutbound::Degrade(Degrade {
+                            feature: gs_protocol::messages::CapabilityId::Overlay,
+                            reason: ErrorCode::InvalidJson,
+                            detail: notes.join("；"),
+                            suggestion: if script_failed {
+                                "脚本这次没给出可用样式，已整份回落内置默认；修好脚本或关掉自定义即恢复".into()
+                            } else {
+                                "越界的样式项已按默认值处理，其余参数照常生效".into()
+                            },
+                        });
+                        send_outbound(tx, &d, FLAG_REPLY, f.seq)?;
+                    }
                 }
                 other => {
                     // M1 未实装的控制消息：不致命，回 degrade 说明。
@@ -862,6 +978,33 @@ pub(crate) fn magnifier_degrade_detail(
     }
 }
 
+/// 总开关与用户开关合成一份特效请求（批 5B 的唯一合成点）。
+///
+/// 为什么在消息循环里合成，而不是把 master 位塞进 `FxReq` 让线程自己判：`FxReq` 表达的是
+/// 「这一拍该画什么」，总开关表达的是「GuideSense 是否在在场拦截输入」——后者还同时管着
+/// 两个钩子与舞台。混进请求会让特效线程变成总开关的第二个执行点，两处读同一原子迟早分叉。
+pub(crate) fn fx_effective(base: &FxReq, master_on: bool) -> FxReq {
+    FxReq {
+        enabled: master_on,
+        ..base.clone()
+    }
+}
+
+/// 特效降级判定（纯函数，与 `magnifier_degrade_detail` 同构）：
+/// 只有「按请求该看见」而「线程报没画出来」且留有失败原因时才推 Degrade。
+/// `visible` 单独为 false 不算故障——刚下发还没轮到下一拍是常态。
+pub(crate) fn fx_degrade_detail(
+    want_visible: bool,
+    visible: bool,
+    last_error: Option<&str>,
+) -> Option<String> {
+    if want_visible && !visible {
+        last_error.map(str::to_owned)
+    } else {
+        None
+    }
+}
+
 fn build_health(
     session: &Arc<Mutex<Session>>,
     view_state: &SharedViewState,
@@ -911,3 +1054,9 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "server_lens_tests.rs"]
 mod lens_tests;
+
+/// 批 5B 的特效用例（`fx.set` / `fx.style.params` 消费链路与降级真值表）拆在外侧文件，
+/// 同样是本模块的子模块，故服务端私有项照常可见。
+#[cfg(test)]
+#[path = "server_fx_tests.rs"]
+mod fx_tests;

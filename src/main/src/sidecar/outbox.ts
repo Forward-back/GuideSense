@@ -12,7 +12,7 @@
 
 import { MessageType } from "./frames.js";
 import type { SidecarClient } from "./client.js";
-import type { MagnifierSetBody, RenderAnnotation, RegisteredWindow } from "./types.js";
+import type { FxSetBody, FxStyleBody, MagnifierSetBody, RenderAnnotation, RegisteredWindow } from "./types.js";
 
 export class Outbox {
 	private client: SidecarClient | null = null;
@@ -26,6 +26,10 @@ export class Outbox {
 	 *  sidecar 重启后 `LensReq` 回到「关 + 1.75x/280×210」，
 	 *  不补发就会出现「设置页开着、屏幕上没有透镜」的静默漂移（同 `lastTextFocus` 那条理由）。 */
 	private lastMagnifier: MagnifierSetBody | null = null;
+	/** 最后一次特效开关与样式（批 5B）。同放大镜一类：sidecar 重启即失忆，
+	 *  不补发就会出现「设置页勾着高亮环、屏幕上没有环」的静默漂移。 */
+	private lastFx: FxSetBody | null = null;
+	private lastFxStyle: FxStyleBody | null = null;
 	private pendingAcks = new Map<number, string>();
 
 	/** 换绑当前连接；tx seq 每客户端从 0 重启，旧连接的在途回执记账一律作废。 */
@@ -93,6 +97,30 @@ export class Outbox {
 		this.send(MessageType.InputTextFocusSet, "input.textFocus.set", { focused });
 	}
 
+	/** 光标特效三开关（`fx.highlightRing` / `fx.clickRipple` / `fx.spotlight`）。 */
+	fxSet(highlightRing: boolean, ripple: boolean, spotlight: boolean): void {
+		this.lastFx = { highlightRing, ripple, spotlight };
+		this.send(MessageType.FxSet, "fx.set", this.lastFx);
+	}
+
+	/** 特效样式参数（`fx.ringParams`）。`error` 传非空即命令 sidecar 回落默认样式。 */
+	fxStyle(params: Record<string, unknown>, error: string | null = null): void {
+		// 槽里存副本，不存调用方对象：本类不变式是「`last*` 只能由本类方法改写」，
+		// 否则调用方事后改 `params` 会污染重连补发的那一帧（OCR 批 5B 中危 8）。
+		this.lastFxStyle = { params: structuredClone(params), error };
+		this.send(MessageType.FxStyleParams, "fx.style.params", this.lastFxStyle);
+	}
+
+	/** 读取最近一次特效载荷（返回副本，理由同 `lastMagnifierPayload`）。 */
+	lastFxPayload(): FxSetBody | null {
+		return this.lastFx ? { ...this.lastFx } : null;
+	}
+
+	lastFxStylePayload(): FxStyleBody | null {
+		// 深拷贝：`params` 允许嵌套 `ripple` 子对象，浅拷贝会让调用方改到槽里的内层（同 中危 8）。
+		return this.lastFxStyle ? structuredClone(this.lastFxStyle) : null;
+	}
+
 	acked(replyTo: number): void {
 		this.pendingAcks.delete(replyTo); // 送达确认（骨架只做簿记）
 	}
@@ -118,6 +146,13 @@ export class Outbox {
 		// （`master.set` / `zoom.enabled.set` 有同样的重启漂移，属批 6 前的既有缺口，本批不动。）
 		if (this.lastMagnifier) {
 			this.send(MessageType.MagnifierSet, "magnifier.set", this.lastMagnifier);
+		}
+		// 批 5B：特效开关与样式同属「重启即失忆」，两条都补发（先开关后样式，与首启顺序一致）。
+		if (this.lastFx) {
+			this.send(MessageType.FxSet, "fx.set", this.lastFx);
+		}
+		if (this.lastFxStyle) {
+			this.send(MessageType.FxStyleParams, "fx.style.params", this.lastFxStyle);
 		}
 	}
 }

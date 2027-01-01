@@ -81,6 +81,31 @@ export type MagnifierSetBody = {
 	height: number;
 };
 
+/**
+ * `fx.set` 载荷（批 5B；真相源 `gs-protocol` 的 `FxSet`，字段名逐字对齐）。
+ * 三个都是**特效自身开关**：总开关 `enabled` 不在载荷里，由 sidecar 在 `master.set`
+ * 处唯一合成（见 `native/crates/gs-sidecar/src/server.rs` 的 `fx_effective`），
+ * 免得两个执行点各自决定特效可见性。聚光本版本只记不画，sidecar 会另回一条 Degrade。
+ *
+ * 同样写成 type 别名而不是 interface（`Outbox.send()` 需要隐式索引签名，见上条注释）。
+ */
+export type FxSetBody = {
+	highlightRing: boolean;
+	ripple: boolean;
+	spotlight: boolean;
+};
+
+/**
+ * `fx.style.params` 载荷（批 5B）。`params` 取设置页 `fx.ringParams` 原形状
+ * （`innerRadiusLogicalPx` / `thicknessLogicalPx` / `amplitude` / `frequency` /
+ * `smoothness` / `color`，外加可选 `ripple` 子对象）；越界值由 sidecar 夹取并回 Degrade。
+ * `error` 非空即「脚本报错，回落内置默认样式」——本批由设置页链路下发时恒为 null。
+ */
+export type FxStyleBody = {
+	params: Record<string, unknown>;
+	error: string | null;
+};
+
 export interface ZoomEnabledSetBody {
 	enabled: boolean;
 }
