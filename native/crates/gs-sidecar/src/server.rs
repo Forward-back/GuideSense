@@ -841,6 +841,51 @@ impl Server {
                         send_outbound(tx, &d, FLAG_REPLY, f.seq)?;
                     }
                 }
+                SidecarInbound::ShapeSet(msg) => {
+                    // 批 5C C1：统一形状消息按 target 分流（owner 第七轮追加卡 Q5）。
+                    use gs_protocol::messages::ShapeTarget;
+                    match msg.target {
+                        ShapeTarget::Magnifier => {
+                            // 明显不可用的多边形在请求边界当场拒绝，不等线程下一拍才发现——
+                            // 形状留在上一份，控制平面能立刻看到原因（尺寸相关的夹取诊断由线程
+                            // 写进 last_error，随心跳上报，理由见 `MagnifierSet` 臂的口径修正）。
+                            let unusable = msg.shape.as_ref().is_some_and(|s| {
+                                s.kind == gs_protocol::messages::ShapeKind::Polygon
+                                    && s.vertices.len() < 6
+                            });
+                            if unusable {
+                                let d = SidecarOutbound::Degrade(Degrade {
+                                    feature: gs_protocol::messages::CapabilityId::Magnifier,
+                                    reason: ErrorCode::InvalidJson,
+                                    detail: "多边形顶点少于 3 个，形状未生效".into(),
+                                    suggestion: "vertices 是 x,y 交替的归一化数组，至少 6 个分量".into(),
+                                });
+                                send_outbound(tx, &d, FLAG_REPLY, f.seq)?;
+                            } else {
+                                lens.set_shape(msg.shape);
+                                let h = build_health(
+                                    session,
+                                    &self.view_state,
+                                    self.started,
+                                    &self.frames_emitted,
+                                    Some(f.seq),
+                                );
+                                send_outbound(tx, &SidecarOutbound::Health(h), FLAG_REPLY, f.seq)?;
+                            }
+                        }
+                        ShapeTarget::Spotlight => {
+                            // 聚光的绘制本批 C2 才落地，形状参数先不接受：存一份没人读的状态
+                            // 会让控制平面误以为生效（同 `FxSet` 里 spotlight 的处置口径）。
+                            let d = SidecarOutbound::Degrade(Degrade {
+                                feature: gs_protocol::messages::CapabilityId::Overlay,
+                                reason: ErrorCode::CapabilityUnavailable,
+                                detail: "聚光形状本版本未生效（聚光绘制尚未实装）".into(),
+                                suggestion: "形状真相源已就绪，随批 5C C2 聚光遮罩一并生效".into(),
+                            });
+                            send_outbound(tx, &d, FLAG_REPLY, f.seq)?;
+                        }
+                    }
+                }
                 other => {
                     // M1 未实装的控制消息：不致命，回 degrade 说明。
                     let d = SidecarOutbound::Degrade(Degrade {
@@ -934,6 +979,7 @@ fn kind_name_of(v: &SidecarInbound) -> &'static str {
         SidecarInbound::ZoomEnabledSet(_) => "zoom.enabled.set",
         SidecarInbound::ZoomReset(_) => "zoom.reset",
         SidecarInbound::FxStyleParams(_) => "fx.style.params",
+        SidecarInbound::ShapeSet(_) => "shape.set",
         SidecarInbound::AnnotationAddAnchor(_) => "annotation.addAnchor",
         SidecarInbound::AnnotationReleaseAnchor(_) => "annotation.releaseAnchor",
         SidecarInbound::AnnotationRestoreAnchor(_) => "annotation.restoreAnchor",

@@ -3,7 +3,7 @@
  *
  * ⚠ 本文件 MessageType 是 TS 侧唯一枚举处，必须与
  *   native/crates/gs-protocol/src/{kind.rs(MsgKind::code),consts.rs} 逐值一致：
- *   0x01..=0x11 上行（Electron → sidecar），0x80..=0x89 下行（sidecar → Electron）。
+ *   0x01..=0x12 上行（Electron → sidecar），0x80..=0x89 下行（sidecar → Electron）。
  *   漂移由 scripts/check-protocol.mjs 与 tests/integration/sidecar.test.ts 拦截。
  *   新增消息只允许在既有表追加编码值，已分配值永不复用（线兼容）。
  *
@@ -36,6 +36,7 @@ export const MessageType = {
 	InputTextFocusSet: 0x0f,
 	WindowsRegister: 0x10,
 	Shutdown: 0x11,
+	ShapeSet: 0x12,
 	HelloAck: 0x80,
 	InputShortcut: 0x81,
 	InputPassthrough: 0x82,
@@ -73,6 +74,7 @@ const WIRE_NAMES: Readonly<Record<number, string>> = {
 	0x0f: "input.textFocus.set",
 	0x10: "windows.register",
 	0x11: "shutdown",
+	0x12: "shape.set",
 	0x80: "hello_ack",
 	0x81: "input.shortcut",
 	0x82: "input.passthrough",

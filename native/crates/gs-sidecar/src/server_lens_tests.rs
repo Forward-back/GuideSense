@@ -12,7 +12,7 @@ use std::io::Cursor;
 use crate::server::tests::{
     cfg_with, drain_outbound, fx_ctl, hello_msg, idle_launcher, inbound_stream, lens_ctl, probe_ok,
 };
-use gs_protocol::messages::MagnifierSet;
+use gs_protocol::messages::{MagnifierSet, ShapeKind, ShapeSet, ShapeSpec, ShapeTarget};
 
 /// 放大镜可用性定值（`fn()` 指针不能捕获变量，故用两个具名 fn）：能力门的两条分支
 /// 都要能在开发机/CI 上确定性地演，不跟本机有没有 Magnification.dll 变脸色
@@ -155,4 +155,151 @@ fn magnifier_degrade_detail_truth_table() {
         None,
         "用户没要求开放大镜，就不该报这条故障"
     );
+}
+
+/// 批 5C C1：`shape.set{target:magnifier}` 真消费——形状写进放大镜共享请求并回 health，
+/// 不再落进「M1 未实装」catch-all。区域贴附本身在放大镜线程里异步发生（同 `magnifier.set`
+/// 的口径修正），故这里只断言交接与应答。
+#[test]
+fn shape_set_for_magnifier_lands_and_answers_health() {
+    let srv = Server::stdio(cfg_lens(true));
+    let stage = Arc::new(StageControl::with_launcher(idle_launcher));
+    let lens = lens_ctl();
+    let buf: Arc<Mutex<Cursor<Vec<u8>>>> = Arc::new(Mutex::new(Cursor::new(Vec::new())));
+    let tx: Sink = buf.clone();
+    let session = Arc::new(Mutex::new(Session::default()));
+    let star = ShapeSpec {
+        kind: ShapeKind::Star,
+        corner_radius_logical: 0.0,
+        star_points: 5,
+        star_inner_ratio: 0.45,
+        vertices: Vec::new(),
+    };
+    let mut rx = inbound_stream(&[
+        hello_msg(),
+        SidecarInbound::ShapeSet(ShapeSet {
+            target: ShapeTarget::Magnifier,
+            shape: Some(star.clone()),
+        }),
+    ]);
+    srv.message_loop(
+        &mut rx,
+        &tx,
+        &session,
+        &stage,
+        &lens,
+        &fx_ctl(),
+        &mut crate::keyhook::KeyCtl::detached(),
+    )
+    .unwrap();
+    assert_eq!(lens.shape().as_ref(), Some(&star), "形状要原样交到放大镜控制面");
+    let outs = drain_outbound(&buf);
+    assert!(
+        outs.iter()
+            .any(|m| matches!(m, SidecarOutbound::Health(h) if h.reply_to == Some(2))),
+        "shape.set 应回 health 快照，得到 {outs:?}"
+    );
+    assert!(
+        !outs.iter().any(|m| matches!(m, SidecarOutbound::Degrade(d)
+            if d.detail.contains("未实装"))),
+        "shape.set 已实装，不该回 M1 未实装 degrade"
+    );
+    assert_eq!(stage.generation(), 0, "shape.set 不得起停舞台");
+    lens.shutdown();
+}
+
+/// 明显不可用的多边形（分量少于 6 = 顶点少于 3）必须在请求边界当场拒绝，且**不覆盖**已有形状：
+/// 否则控制面收到健康应答，放大镜却悄悄回落到默认圆角，没人知道是哪一步丢的。
+#[test]
+fn shape_set_rejects_unusable_polygon_and_keeps_previous() {
+    let srv = Server::stdio(cfg_lens(true));
+    let stage = Arc::new(StageControl::with_launcher(idle_launcher));
+    let lens = lens_ctl();
+    let keep = ShapeSpec {
+        kind: ShapeKind::Heart,
+        corner_radius_logical: 0.0,
+        star_points: 5,
+        star_inner_ratio: 0.5,
+        vertices: Vec::new(),
+    };
+    lens.set_shape(Some(keep.clone()));
+    let buf: Arc<Mutex<Cursor<Vec<u8>>>> = Arc::new(Mutex::new(Cursor::new(Vec::new())));
+    let tx: Sink = buf.clone();
+    let session = Arc::new(Mutex::new(Session::default()));
+    let mut rx = inbound_stream(&[
+        hello_msg(),
+        SidecarInbound::ShapeSet(ShapeSet {
+            target: ShapeTarget::Magnifier,
+            shape: Some(ShapeSpec {
+                kind: ShapeKind::Polygon,
+                corner_radius_logical: 0.0,
+                star_points: 0,
+                star_inner_ratio: 0.0,
+                vertices: vec![0.0, 0.0, 1.0],
+            }),
+        }),
+    ]);
+    srv.message_loop(
+        &mut rx,
+        &tx,
+        &session,
+        &stage,
+        &lens,
+        &fx_ctl(),
+        &mut crate::keyhook::KeyCtl::detached(),
+    )
+    .unwrap();
+    let outs = drain_outbound(&buf);
+    assert!(
+        outs.iter().any(|m| matches!(m, SidecarOutbound::Degrade(d)
+            if d.feature == gs_protocol::messages::CapabilityId::Magnifier
+                && d.reason == gs_protocol::messages::ErrorCode::InvalidJson)),
+        "少于 3 个顶点应回 Magnifier/InvalidJson degrade，得到 {outs:?}"
+    );
+    assert_eq!(lens.shape().as_ref(), Some(&keep), "被拒绝的形状不得覆盖上一份");
+    lens.shutdown();
+}
+
+/// 聚光绘制本批 C2 才落地，`target:spotlight` 先明确回 degrade，不存一份没人读的状态
+/// （存了会让控制平面误判为已生效，同 `fx.set` 里 spotlight 的处置口径）。
+#[test]
+fn shape_set_for_spotlight_degrades_until_spotlight_lands() {
+    let srv = Server::stdio(cfg_lens(true));
+    let stage = Arc::new(StageControl::with_launcher(idle_launcher));
+    let lens = lens_ctl();
+    let buf: Arc<Mutex<Cursor<Vec<u8>>>> = Arc::new(Mutex::new(Cursor::new(Vec::new())));
+    let tx: Sink = buf.clone();
+    let session = Arc::new(Mutex::new(Session::default()));
+    let mut rx = inbound_stream(&[
+        hello_msg(),
+        SidecarInbound::ShapeSet(ShapeSet {
+            target: ShapeTarget::Spotlight,
+            shape: Some(ShapeSpec {
+                kind: ShapeKind::Circle,
+                corner_radius_logical: 0.0,
+                star_points: 5,
+                star_inner_ratio: 0.5,
+                vertices: Vec::new(),
+            }),
+        }),
+    ]);
+    srv.message_loop(
+        &mut rx,
+        &tx,
+        &session,
+        &stage,
+        &lens,
+        &fx_ctl(),
+        &mut crate::keyhook::KeyCtl::detached(),
+    )
+    .unwrap();
+    let outs = drain_outbound(&buf);
+    assert!(
+        outs.iter().any(|m| matches!(m, SidecarOutbound::Degrade(d)
+            if d.feature == gs_protocol::messages::CapabilityId::Overlay
+                && d.detail.contains("未生效"))),
+        "聚光形状应回 degrade 说明，得到 {outs:?}"
+    );
+    assert!(lens.shape().is_none(), "聚光形状不该串台写进放大镜");
+    lens.shutdown();
 }

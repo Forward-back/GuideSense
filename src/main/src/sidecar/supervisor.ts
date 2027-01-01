@@ -18,7 +18,7 @@ import { ReconnectBudget } from "./backoff.js";
 import { Outbox } from "./outbox.js";
 import { tokenToU64 } from "./token.js";
 import { degradeFromMessage, mergeDegraded, upsertDegrade } from "./degrade.js";
-import type { Capabilities, DegradeInfo, RenderAnnotation } from "./types.js";
+import type { Capabilities, DegradeInfo, RenderAnnotation, ShapeSetBody } from "./types.js";
 import type { ErrorCode } from "@guidesense/shared";
 import type { SidecarSnapshot, SidecarStatus, SupervisorDeps, SupervisorEvents } from "./status.js";
 
@@ -303,6 +303,15 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 	/** 批 5B：特效样式，载荷形状取设置页 `fx.ringParams`；越界夹取在 sidecar 侧并回 Degrade。 */
 	sendFxStyle(params: Record<string, unknown>, error: string | null = null): void {
 		this.outbox.fxStyle(params, error);
+	}
+
+	/**
+	 * 批 5C C1：统一形状通道。`target:"magnifier"` 由放大镜线程贴到透镜窗口区域，
+	 * `"spotlight"` 本批只回 Degrade（聚光绘制随 C2 落地）。`shape:null` = 回默认圆角矩形。
+	 * 顶点归一化到 `[-1,1]`、半径逻辑像素，**夹取与非法判定在 sidecar 侧**，这里不重复校验。
+	 */
+	sendShape(target: ShapeSetBody["target"], shape: ShapeSetBody["shape"]): void {
+		this.outbox.shapeSet(target, shape);
 	}
 
 	/** 关停：管道发 shutdown（reason 入载荷），超时后 kill 兜底，绝不留孤儿进程。 */

@@ -1,0 +1,132 @@
+Review complete: 11 finding(s) across 22 selected item(s).
+
+─── src/main/src/sidecar/types.ts:120-121 ───
+[maintainability · low] `ShapeSpecBody` / `ShapeSetBody` 手写镜像了 `gs-protocol` 的 `ShapeSpec` /
+`ShapeSet`（含 `kind` 的 7 个字面量联合），而本批 `src/shared/src/protocol/generated/` 已经产出了 `ShapeKind` /
+`ShapeTarget` / `ShapeSpec` / `ShapeSet`。手写联合一旦与 Rust 侧枚举漂移（新增一种形状）不会有任何编译期报错。建议至少复用生成的 `ShapeKind`
+/ `ShapeTarget`（`import type { ShapeKind, ShapeTarget } from "@guidesense/shared"`），保持
+`ShapeSetBody` 的 type 别名形态即可（仍满足 `Outbox.send()` 的隐式索引签名要求）。
+
+  export type ShapeSpecBody = {
+- 	kind: "rect" | "roundRect" | "circle" | "ellipse" | "star" | "heart" | "polygon";
++ 	kind: ShapeKind;
+
+
+─── native/crates/gs-protocol/src/messages.rs:687-689 ───
+[test · low] The new `ShapeSet` test case only exercises the `Star` variant with `shape: Some(..)`.
+Two protocol facts added by this batch are left unlocked: (1) `ShapeKind`'s wire strings — these are
+hand-mirrored in `src/main/src/sidecar/types.ts` (`"rect" | "roundRect" | "circle" | "ellipse" |
+"star" | "heart" | "polygon"`), a duplicate of the Rust truth source, so a serde rename change would
+silently desync and only be caught at runtime as `InvalidJson`; (2) the reset path `shape: None`
+(serialized as `"shape": null`), which is the primary way the control plane clears a custom shape.
+Suggest adding assertions for `ShapeKind` wire names and a `ShapeTarget::Magnifier` / `shape: None`
+round-trip case.
+
+
+
+─── native/crates/gs-sidecar/src/server.rs:865-865 ───
+[performance · low] `msg` is moved into this match arm and not used afterwards, so
+`msg.shape.clone()` clones the `Option<ShapeSpec>` (including its `vertices: Vec<f32>` allocation)
+for no reason. `LensShared::set_shape` takes ownership, so move it directly. Note also that the
+returned `bool` (documented on `LensCtl::set_shape` as "上层据此决定是否附诊断") is discarded here — either use
+it or drop the claim from the doc comment.
+
+-                                 lens.set_shape(msg.shape.clone());
++                                 lens.set_shape(msg.shape);
+
+
+─── native/crates/gs-win/src/shape.rs:129-129 ───
+[maintainability · low] 与同函数下方的圆角路径不对称：圆角分支在 `CreateRoundRectRgn` 前显式 `SetLastError(0)`
+以便失败时拿到确定的错误码，多边形分支没有清。若 `CreatePolygonRgn` 返回空句柄但未写 last error（GDI 的失败路径行为并非逐一保证），这里
+`GetLastError()` 会回上一次调用的残留码，诊断串里的 GetLastError 值就失真。建议在多边形分支同样先清一次，保持两条路径口径一致。
+
++             unsafe { SetLastError(WIN32_ERROR(0)) };
+              let rgn = unsafe { CreatePolygonRgn(&pts, ALTERNATE) };
+
+
+─── native/crates/gs-win/src/shape.rs:115-115 ───
+[maintainability · low] `build_region` 把裸 `HRGN` 交给调用方并要求「不用就 `DeleteObject`」，而 `HRGN` 是 `Copy` 且无
+Drop，任何提前返回/忘记清理的路径都会静默泄漏 GDI 对象（本文件的测试辅助函数 `dispose` 与下面的星形测试就是这个代价的体现——见
+`build_region_star_uses_polygon_path` 未销毁区域）。后续 C2 的遮罩层会新增调用点，建议用一个带 `Drop` 的轻量 newtype
+包装区域对象（`Option<OwnedRgn>`，`SetWindowRgn` 成功时调用 `into_raw()` 移交所有权），把「必须手动销毁」从注释约定变成编译期不可遗漏。
+
+
+
+─── native/crates/gs-win/src/shape.rs:301-301 ───
+[test · low] 这里创建的多边形区域没有销毁就丢掉了，与同文件其它测试（`dispose` 辅助函数的说明「用完立刻销毁，避免累积 GDI
+对象」）不一致。测试进程内每次运行都会留下一个无人释放的 HRGN。
+
+-         assert!(!rgn.expect("星形应有区域").0.is_null());
++         let created = rgn.expect("星形应有区域");
++         assert!(!created.0.is_null());
++         dispose(Some(created));
+
+
+─── src/main/src/sidecar/outbox.ts:35-35 ───
+[bug · medium] `shape.set` 载荷里带 `target`（`magnifier` / `spotlight` 是两个互不相干的形状槽），但这里只用一个 `lastShape`
+槽记账：调用方先发 magnifier 形状、再发 spotlight 形状后，magnifier 的那份会被直接顶掉，重连时 `resend()` 只会补发 spotlight
+一条，放大镜形状就永久丢失（静默漂移，正是本注释要规避的那类问题）。建议按 target 分槽（如 `private lastShape:
+Partial<Record<ShapeSetBody["target"], ShapeSetBody>>`），`resend()` 对已记账的每个 target 各补发一条；当前 C1
+仅放大镜生效时不易暴露，但 C2 接入聚光后会直接踩到。
+
+- 	private lastShape: ShapeSetBody | null = null;
++ 	private lastShape: Partial<Record<ShapeSetBody["target"], ShapeSetBody>> = {};
+
+
+─── native/crates/gs-win/src/shapegeom.rs:64-64 ───
+[maintainability · medium] 半径在 `Star` / `Heart` 上被静默丢弃，与两边声明都不一致：本文件 `polygon`
+的文档写明「星形与心形的尖角保持尖锐，传进来的半径被忽略**并出诊断**」，`gs_protocol::ShapeSpec::corner_radius_logical` 更写明「仅 `Rect` /
+`RoundRect` / `Star` / `Heart` 读它」（协议是单一真相源）。当前 `star_points` / `heart_points` 既不读半径也不推任何
+note，调用方（`shape::build_region` → `Health.notes`）看不到「你的圆角请求没生效」这条诊断，属静默失配。要么在 `Star` / `Heart` 分支对
+`corner_radius_logical > 0` 补一条 note（与 `Rect` 的「直角矩形忽略圆角半径」同口径），要么回头修协议文档把半径的适用范围收敛到 `Rect` /
+`RoundRect`。
+
+-         ShapeKind::Star => star_points(cx, cy, rx, ry, spec, &mut notes),
++         ShapeKind::Star => {
++             note_ignored_radius(spec, ShapeKind::Star, &mut notes);
++             star_points(cx, cy, rx, ry, spec, &mut notes)
++         }
+
+
+─── native/crates/gs-sidecar/src/lensctl.rs:136-139 ───
+[bug · medium] Combined with the loop's `shape_applied = Some(gen)` (recorded even when
+`apply_shape_raw` returns `Err`, per the "one attempt per request" rule), this early return makes a
+failed application unrecoverable: if `SetWindowRgn` fails transiently, the control plane's natural
+retry — resending the same `ShapeSpec` — hits this `== spec` check, never bumps `shape_gen`, and is
+a no-op. The shape stays at the previous form until the lens is reopened (size/DPI change) or a
+different shape is sent. Consider bumping `shape_gen` unconditionally (or on a retry of the same
+spec) and using the returned `changed` bool only for diagnostics, or resetting `shape_applied` when
+the thread records an apply failure.
+
+
+
+─── native/crates/gs-win/src/shapegeom.rs:108-113 ───
+[bug · critical] 圆弧角区间整体偏了 90°，生成的顶点不是圆角矩形。屏幕坐标 y 向下时，`(w-r, r)` 是**右上**角弧心，其边界弧是
+270°→360°（(w-r,0)→(w,r)）；当前传 180°→270° 画的是弧心左上方的四分之一圆，点集完全落在矩形内部。四个角同样错位后，相邻弧端之间会连出横贯整幅的直线：例如
+w=350/h=210/r=20 时，1 号弧止于 (330,0)、2 号弧起于 (330,170)，右边界被拉到 x=330（不是 350），再由 2→3 号弧端连出 y=190 的横切线，最终
+Win32 区域是一个凹陷的怪异图形而非圆角矩形。现有测试只校验 `points.len() > 8` 与
+`points_in_box`，抓不到这个问题；建议同时把测试补强为「弧点必须落在各自角象限内」（如右上角点须满足 x ≥ w-r 且 y ≤ r）。
+
+      let corners = [
+-         (w - r, r, 180.0f32, 270.0), // 左上
+-         (w - r, h - r, 270.0, 360.0), // 右下... 见下方注释：这里是右上→右下的顺序
+-         (r, h - r, 0.0, 90.0), // 左下
+-         (r, r, 90.0, 180.0), // 左上回到起点
++         (w - r, r, 270.0f32, 360.0), // 右上：(w-r,0) → (w,r)
++         (w - r, h - r, 0.0, 90.0),   // 右下：(w,h-r) → (w-r,h)
++         (r, h - r, 90.0, 180.0),     // 左下：(r,h) → (0,h-r)
++         (r, r, 180.0, 270.0),        // 左上：(0,r) → (r,0)
+      ];
+
+
+─── native/crates/gs-sidecar/src/lensctl.rs:313-313 ───
+[bug · critical] This new branch can never run: the `Lens::open` success arm (lines 248-265) never
+stores the opened handle into `lens`. It only calls `l.update` / `l.zoom` and then drops `l` at the
+end of the arm; `Lens::Drop` calls `close()` (`gs-win/src/lens.rs:777-781`), so the host window is
+destroyed the same tick and `lens` stays `None` for the whole loop. Consequences of the diff as
+written: (1) the shape is never applied (this block is skipped every tick, and `shape_applied` stays
+`None`), and (2) the `else if let Some(l) = lens.as_mut()` follow path below (`l.update`,
+`set_zoom`) is dead as well. Add `lens = Some(l);` in the `Ok` arm (e.g. right after
+`shared.note_open(want);`) so the loop actually keeps the handle it just created.
+
+

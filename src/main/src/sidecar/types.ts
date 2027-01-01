@@ -106,6 +106,25 @@ export type FxStyleBody = {
 	error: string | null;
 };
 
+/**
+ * `shape.set` 载荷（批 5C C1；真相源 `gs-protocol` 的 `ShapeSet`，字段名按 serde camelCase 镜像）。
+ * `target` 决定形状归属：`magnifier` 本批真生效，`spotlight` 由 sidecar 回 Degrade（随 C2 落地）。
+ * `shape: null` = 清除自定义形状、回到默认圆角矩形（放大镜线程下一拍重贴）。
+ * 顶点是归一化到外接方 `[-1, 1]` 的 x,y 交替数组；半径才是逻辑像素，上限由 sidecar 夹到短边一半。
+ */
+export type ShapeSetBody = {
+	target: "magnifier" | "spotlight";
+	shape: ShapeSpecBody | null;
+};
+
+export type ShapeSpecBody = {
+	kind: "rect" | "roundRect" | "circle" | "ellipse" | "star" | "heart" | "polygon";
+	cornerRadiusLogical: number;
+	starPoints: number;
+	starInnerRatio: number;
+	vertices: number[];
+};
+
 export interface ZoomEnabledSetBody {
 	enabled: boolean;
 }

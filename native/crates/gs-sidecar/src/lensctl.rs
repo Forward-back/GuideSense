@@ -8,7 +8,8 @@
 //! join 超时后 detach + `Drop` 兜底，另加 `launcher` 函数指针注入，使单测不弹真窗。
 //!
 //! **跨边界一律裸句柄**：`gs-sidecar` 零 `windows` 依赖（见 `stage.rs` 的「HWND 传递终态」
-//! 注释），圆角裁剪通过 `gs_win::shape::apply_rounded_raw(usize, ...)` 完成——句柄统一用
+//! 注释），外形裁剪通过 `gs_win::shape::apply_shape_raw(usize, ...)` 完成（批 5C 起；批 5A
+//! 只有 `apply_rounded_raw` 圆角一条路）——句柄统一用
 //! `usize`（对齐 `capture::CaptureItem::create_for_raw_hwnd` 的既有口径，一个 crate 一种裸句柄类型）。
 //!
 //! **参数来源**：`magnifier.set`（协议 0x04，宽高为**逻辑像素**）。不走
@@ -20,11 +21,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use gs_protocol::ShapeSpec;
 use gs_win::lens::{
     clamp_zoom, cursor_position, monitor_bounds, pick_bounds, pump_messages, take_quit_request,
     CursorMode, Lens, LensMode, LensOptions,
 };
-use gs_win::shape::{apply_rounded_raw, DEFAULT_CORNER_RADIUS_LOGICAL};
+use gs_win::shape::apply_shape_raw;
 
 /// 跟随节拍。spike 实测 `WM_TIMER` 16ms 只有约 40Hz（`lens.rs:22-23`），故用 sleep 循环。
 pub const TICK: Duration = Duration::from_millis(16);
@@ -70,6 +72,11 @@ pub struct LensShared {
     pub(crate) last_error: Mutex<Option<String>>,
     /// 已放弃重试的窗口键（连败到 `MAX_OPEN_RETRY`）；等于当前键时本拍不再尝试建窗。
     pub(crate) giveup: Mutex<Option<Applied>>,
+    /// 批 5C 形状通道：控制面下发的放大镜外形（`None` = 默认圆角矩形，即批 5A 行为）。
+    /// 单独存而不塞进 `LensReq`：`ShapeSpec` 带 `Vec`，而请求体是 `Copy`、每拍解引用取值。
+    pub(crate) shape: Mutex<Option<ShapeSpec>>,
+    /// 形状代次（每次 `set_shape` 自增）。线程只比世代，变化时才重贴区域——稳态零分配。
+    pub(crate) shape_gen: AtomicU64,
     pub(crate) stop: AtomicBool,
     pub(crate) running: AtomicBool,
     pub(crate) open: AtomicBool,
@@ -123,6 +130,29 @@ impl LensShared {
         *self.giveup.lock().unwrap_or_else(PoisonError::into_inner) = key;
     }
 
+    /// 写入新形状并推进代次；返回值只表示内容是否与上一份不同（供上层诊断，不决定是否重贴）。
+    /// 毒化锁取内层值：形状是普通数据，读到最近一次写入即可（同 `request` 口径）。
+    pub fn set_shape(&self, spec: Option<ShapeSpec>) -> bool {
+        let mut guard = self.shape.lock().unwrap_or_else(PoisonError::into_inner);
+        let changed = *guard != spec;
+        *guard = spec;
+        drop(guard);
+        // 同值也抬代次是有意的：一次 `shape.set` 就是一次「请贴这个形状」的请求。上一次贴附
+        // 若瞬时失败（`SetWindowRgn` 会），控制面重发同值必须能重试；只在真变化时抬会让失败
+        // 永久维持原形（OCR 批 5C C1）。代价是一次 GDI 调用，由用户操作驱动，不在每拍热路径。
+        self.shape_gen.fetch_add(1, Ordering::SeqCst);
+        changed
+    }
+
+    /// 取当前形状（建窗与换代时贴区域用）。
+    pub fn shape_snapshot(&self) -> Option<ShapeSpec> {
+        self.shape.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    pub fn shape_gen(&self) -> u64 {
+        self.shape_gen.load(Ordering::SeqCst)
+    }
+
     /// 累计跟随帧数。
     pub fn bump_updates(&self) {
         self.updates.fetch_add(1, Ordering::Relaxed);
@@ -158,6 +188,15 @@ fn close_lens(lens: &mut Option<Lens>, shared: &LensShared) {
 pub fn run_lens_loop(shared: &Arc<LensShared>) {
     let mut lens: Option<Lens> = None;
     let mut applied: Option<Applied> = None;
+    // 已贴形状的代次（批 5C）。`None` = 当前窗口还没贴过（刚建窗），需要贴一次。
+    let mut shape_applied: Option<u64> = None;
+    // 形状贴附失败的重试状态（批 5C / OCR C1）：失败按 `RETRY_BACKOFF` 退避，最多
+    // `SHAPE_MAX_RETRY` 次，之后等下一次 `shape.set` 抬代次——既不「一次失败就永久原形」，
+    // 也不每拍重试风暴（同建窗放弃态口径）。
+    const SHAPE_MAX_RETRY: u32 = 3;
+    let mut shape_gen_seen: Option<u64> = None;
+    let mut shape_fails: u32 = 0;
+    let mut shape_retry_at: Option<std::time::Instant> = None;
     let mut last_zoom = f32::NAN;
     let mut open_fails: u32 = 0;
     let mut zoom_retry_ticks: u32 = 0;
@@ -172,6 +211,9 @@ pub fn run_lens_loop(shared: &Arc<LensShared>) {
             if lens.is_some() {
                 close_lens(&mut lens, shared);
                 applied = None;
+                shape_applied = None;
+                shape_fails = 0;
+                shape_retry_at = None;
             }
             std::thread::sleep(IDLE_TICK);
             continue;
@@ -202,6 +244,9 @@ pub fn run_lens_loop(shared: &Arc<LensShared>) {
         if need_reopen(applied, want) {
             close_lens(&mut lens, shared);
             applied = None;
+            shape_applied = None;
+            shape_fails = 0;
+            shape_retry_at = None;
             let opts = LensOptions {
                 width: want.width_px,
                 height: want.height_px,
@@ -219,6 +264,10 @@ pub fn run_lens_loop(shared: &Arc<LensShared>) {
                         shared.bump_updates();
                     }
                     last_zoom = l.zoom();
+                    // 必须把句柄存回 `lens`：`Lens::Drop` 会 `close()` 毁窗，不存等于建完当拍
+                    // 就拆窗，后续每拍 `update` / 倍率与形状贴附全都走不到（OCR 批 5C C1 复现的
+                    // 批 5A 遗留缺陷：透镜只在建窗那一拍存在）。
+                    lens = Some(l);
                     open_fails = 0;
                     zoom_retry_ticks = 0;
                     zoom_err_pending = false;
@@ -226,19 +275,9 @@ pub fn run_lens_loop(shared: &Arc<LensShared>) {
                     shared.note_open(want);
                     shared.clear_error();
                     shared.set_giveup(None);
-                    if let Err(code) = apply_rounded_raw(
-                        l.host_handle_raw(),
-                        want.width_px,
-                        want.height_px,
-                        DEFAULT_CORNER_RADIUS_LOGICAL,
-                        want.dpi,
-                    ) {
-                        // 圆角失败不致命：放大镜功能正常，只是直角，记诊断不关窗。
-                        // 必须排在 `clear_error` 之后，否则会被一起抹掉。
-                        shared.note_error(format!(
-                            "SetWindowRgn 圆角裁剪失败（GetLastError={code}，放大镜呈直角）"
-                        ));
-                    }
+                    // 区域裁剪（圆角/形状）统一在下面的代次块里贴：新窗口 `shape_applied`
+                    // 已被清成 `None`，同一拍内即会应用当前形状。失败不致命——放大镜功能
+                    // 正常，只是直角，记诊断不关窗（必须排在 `clear_error` 之后，否则会被抹掉）。
                 }
                 Err(e) => {
                     open_fails += 1;
@@ -280,6 +319,54 @@ pub fn run_lens_loop(shared: &Arc<LensShared>) {
             if let Some(c) = cursor {
                 l.update(c, bounds);
                 shared.bump_updates();
+            }
+        }
+
+        // 形状代次块（批 5C / `shape.set`）：在「刚建窗」「控制面下发过形状」或「上次贴附失败
+        // 且已到退避时间」时贴区域，稳态每拍仅两次整数比较，不进 GDI、不分配字符串
+        // （热路径约束同 `ZOOM_RETRY_TICKS` 那段）。
+        let gen = shared.shape_gen();
+        if shape_gen_seen != Some(gen) {
+            shape_gen_seen = Some(gen);
+            shape_fails = 0;
+            shape_retry_at = None;
+            shape_applied = None;
+        }
+        let due = shape_retry_at.map_or(true, |t| t.elapsed() >= RETRY_BACKOFF);
+        if due && shape_applied != Some(gen) && shape_fails < SHAPE_MAX_RETRY {
+            if let Some(l) = lens.as_ref() {
+                let spec = shared.shape_snapshot();
+                match apply_shape_raw(
+                    l.host_handle_raw(),
+                    want.width_px,
+                    want.height_px,
+                    spec.as_ref(),
+                    want.dpi,
+                ) {
+                    Ok(notes) => {
+                        // 夹紧/忽略/回落等诊断按 owner 口径直进 `last_error`（同一串话术口径）。
+                        if !notes.is_empty() {
+                            shared.note_error(format!("放大镜形状：{}", notes.join("；")));
+                        }
+                        shape_applied = Some(gen);
+                        shape_fails = 0;
+                        shape_retry_at = None;
+                    }
+                    Err(code) => {
+                        shape_fails += 1;
+                        shared.note_error(format!(
+                            "SetWindowRgn 形状裁剪失败（第 {shape_fails} 次，GetLastError={code}，维持当前外形）"
+                        ));
+                        shape_retry_at = Some(std::time::Instant::now());
+                        if shape_fails >= SHAPE_MAX_RETRY {
+                            eprintln!(
+                                "[lens] 形状裁剪连续 {shape_fails} 次失败，本形状不再重试（再发一次 shape.set 可恢复）"
+                            );
+                            // 认输到下一次代次变化：占住 `shape_applied`，避免每拍空转重试。
+                            shape_applied = Some(gen);
+                        }
+                    }
+                }
             }
         }
 
@@ -338,6 +425,22 @@ impl LensCtl {
         }
         self.spawn();
         true
+    }
+
+    /// 设定放大镜外形（批 5C / `shape.set`，target=magnifier）。`None` = 回到默认圆角矩形。
+    /// 返回 `true` = 内容与上一份不同（仅诊断用；代次一律推进，同值重发也能重试贴附）。
+    /// 线程下一拍贴区域，不阻塞控制面。
+    pub fn set_shape(&self, spec: Option<ShapeSpec>) -> bool {
+        // 形状改动不该被建窗放弃态压住：与 `set_params` 同样重新起算。
+        let changed = self.shared.set_shape(spec);
+        // 清放弃态不看 `changed`：同值重发也是一次「请贴这个形状」的请求，压在建窗放弃态上就永远没机会重试。
+        self.shared.set_giveup(None);
+        changed
+    }
+
+    /// 当前外形（诊断/回显用）。
+    pub fn shape(&self) -> Option<ShapeSpec> {
+        self.shared.shape_snapshot()
     }
 
     fn spawn(&self) {

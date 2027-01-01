@@ -8,6 +8,7 @@
 //! - [capture] / [stage]：M1.5 迁移（util/capture/wincap.rs）的 WGC 捕获管线与 D3D11 舞台呈现；
 //! - [lens] / [track]：P1 迁移（lens.rs / track.rs）的 WC_MAGNIFIER 透镜与模板匹配跟踪内核；
 //! - [shape]：批 5A 放大镜宿主窗的圆角裁剪（裸句柄入口，供 gs-sidecar 调用）；
+//! - [shapegeom]：批 5C 形状通道的纯几何（`ShapeSpec` → 归一化多边形顶点），区域与遮罩两条路共用；
 //! - [fxpaint] / [fxlayer]：批 5B 光标特效的纯像素计算与 per-pixel alpha 特效层窗口；
 //! - [magnifier] / [overlay]：M1 保留的最小 FFI 探测与窗口层占位（§6 决策注释）。
 //!
@@ -28,6 +29,7 @@ pub mod overlay;
 pub mod pipe;
 pub mod spring;
 pub mod shape;
+pub mod shapegeom;
 pub mod stage;
 pub mod state;
 pub mod track;

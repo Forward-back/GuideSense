@@ -28,6 +28,8 @@ pub enum MsgKind {
     ZoomReset,
     /// fx.style.params（0x08）
     FxStyleParams,
+    /// shape.set（0x12）
+    ShapeSet,
     /// annotation.addAnchor（0x09）
     AnnotationAddAnchor,
     /// annotation.releaseAnchor（0x0A）
@@ -89,6 +91,7 @@ impl MsgKind {
             MsgKind::InputTextFocusSet => 0x0F,
             MsgKind::WindowsRegister => 0x10,
             MsgKind::Shutdown => 0x11,
+            MsgKind::ShapeSet => 0x12,
             MsgKind::HelloAck => 0x80,
             MsgKind::InputShortcut => 0x81,
             MsgKind::InputPassthrough => 0x82,
@@ -122,6 +125,7 @@ impl MsgKind {
             0x0F => MsgKind::InputTextFocusSet,
             0x10 => MsgKind::WindowsRegister,
             0x11 => MsgKind::Shutdown,
+            0x12 => MsgKind::ShapeSet,
             0x80 => MsgKind::HelloAck,
             0x81 => MsgKind::InputShortcut,
             0x82 => MsgKind::InputPassthrough,
@@ -156,6 +160,7 @@ impl MsgKind {
             MsgKind::InputTextFocusSet => "input.textFocus.set",
             MsgKind::WindowsRegister => "windows.register",
             MsgKind::Shutdown => "shutdown",
+            MsgKind::ShapeSet => "shape.set",
             MsgKind::HelloAck => "hello_ack",
             MsgKind::InputShortcut => "input.shortcut",
             MsgKind::InputPassthrough => "input.passthrough",
@@ -179,7 +184,7 @@ impl MsgKind {
 mod tests {
     use super::*;
 
-    const ALL: [MsgKind; 27] = [
+    const ALL: [MsgKind; 28] = [
         MsgKind::Hello,
         MsgKind::ConfigUpdate,
         MsgKind::MasterSet,
@@ -197,6 +202,7 @@ mod tests {
         MsgKind::InputTextFocusSet,
         MsgKind::WindowsRegister,
         MsgKind::Shutdown,
+        MsgKind::ShapeSet,
         MsgKind::HelloAck,
         MsgKind::InputShortcut,
         MsgKind::InputPassthrough,

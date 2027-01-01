@@ -11,12 +11,15 @@
 //!
 //! 区域作用于宿主窗，`WC_MAGNIFIER` 子窗随之被裁剪，四角透明露出桌面。
 
+use gs_protocol::{ShapeKind, ShapeSpec};
 use windows::Win32::Foundation::{
-    GetLastError, SetLastError, HWND, ERROR_INVALID_WINDOW_HANDLE, WIN32_ERROR,
+    GetLastError, SetLastError, HWND, ERROR_INVALID_WINDOW_HANDLE, POINT, WIN32_ERROR,
 };
 use windows::Win32::Graphics::Gdi::{
-    CreateRoundRectRgn, DeleteObject, SetWindowRgn, HGDIOBJ,
+    ALTERNATE, CreatePolygonRgn, CreateRoundRectRgn, DeleteObject, HRGN, HGDIOBJ, SetWindowRgn,
 };
+
+use crate::shapegeom;
 
 /// 默认圆角半径（逻辑像素）。改这一处即可全局调整放大镜观感。
 pub const DEFAULT_CORNER_RADIUS_LOGICAL: f32 = 16.0;
@@ -86,6 +89,112 @@ pub fn apply_rounded_raw(
     Ok(())
 }
 
+/// 放大镜的默认形状（批 5A 口径：16 逻辑像素圆角矩形）。批 5C 形状通道用它做回落目标。
+pub fn default_magnifier_spec() -> ShapeSpec {
+    ShapeSpec {
+        kind: ShapeKind::RoundRect,
+        corner_radius_logical: DEFAULT_CORNER_RADIUS_LOGICAL,
+        star_points: 5,
+        star_inner_ratio: 0.5,
+        vertices: Vec::new(),
+    }
+}
+
+/// 按形状构造窗口区域，**不**应用（给透镜宿主复用：建窗与改尺寸时都要拿到区域对象）。
+///
+/// `Ok((Some(rgn), notes))` = 新区域对象，所有权归调用方——交给 `SetWindowRgn` 成功即移交，
+/// 否则必须 `DeleteObject`；`Ok((None, notes))` = 直角/非法输入，调用方应**清除**区域；
+/// `Err(code)` = GDI 错误码。`notes` 是夹紧/忽略/回落的中文诊断话术，可直接进 `Health.notes`。
+///
+/// `spec == None` 等价于 `default_magnifier_spec()`（批 5A 口径），保证「不发形状消息 = 老行为」。
+pub fn build_region(
+    w: i32,
+    h: i32,
+    spec: Option<&ShapeSpec>,
+    dpi: u32,
+) -> Result<(Option<HRGN>, Vec<String>), u32> {
+    let fallback = default_magnifier_spec();
+    let s = spec.unwrap_or(&fallback);
+    let mut notes = Vec::new();
+    let mut radius_logical = s.corner_radius_logical;
+    if !matches!(s.kind, ShapeKind::Rect | ShapeKind::RoundRect) {
+        let geom = shapegeom::polygon(s, w as f32, h as f32, dpi);
+        notes.extend(geom.notes);
+        if geom.points.len() >= 3 {
+            let pts: Vec<POINT> = shapegeom::points_to_i32(&geom.points)
+                .into_iter()
+                .map(|(x, y)| POINT { x, y })
+                .collect();
+            // SAFETY: pts 是本地非空切片，CreatePolygonRgn 只读它；ALTERNATE 是 GDI 默认奇偶填充。
+            // 与圆角分支同口径先清 last error：GDI 的失败路径不保证逐个写错误码，不清就会把
+            // 上一次调用的残留码报进诊断（OCR 批 5C C1）。
+            unsafe { SetLastError(WIN32_ERROR(0)) };
+            let rgn = unsafe { CreatePolygonRgn(&pts, ALTERNATE) };
+            if rgn.0.is_null() {
+                return Err(unsafe { GetLastError() }.0);
+            }
+            return Ok((Some(rgn), notes));
+        }
+        // 顶点不可用：宁可不裁也不把窗口裁空，回落默认圆角。
+        notes.push("形状顶点不足，已回默认圆角矩形".to_string());
+        radius_logical = DEFAULT_CORNER_RADIUS_LOGICAL;
+    } else if s.kind == ShapeKind::Rect {
+        if s.corner_radius_logical > 0.0 {
+            notes.push("直角矩形忽略圆角半径".to_string());
+        }
+        radius_logical = 0.0;
+    }
+    let r = corner_radius(radius_logical, dpi, w, h);
+    if r <= 0 {
+        return Ok((None, notes));
+    }
+    // SAFETY: 先清 LastError——Win32 成功路径不保证写它，不清可能拿到上一次调用的残留码。
+    unsafe { SetLastError(WIN32_ERROR(0)) };
+    // SAFETY: w/h/r 均为上面算出的正值且 r ≤ 短边一半；第 3/4 参数按 Win32 约定是椭圆角两轴直径。
+    let rgn = unsafe { CreateRoundRectRgn(0, 0, w, h, r * 2, r * 2) };
+    if rgn.0.is_null() {
+        return Err(unsafe { GetLastError() }.0);
+    }
+    Ok((Some(rgn), notes))
+}
+
+/// 把 `ShapeSpec` 应用为窗口区域（裸句柄入口；`None` = 默认圆角矩形）。
+///
+/// 为什么只有区域、没有 alpha：`WC_MAGNIFIER` 是宿主窗的**子窗**，父窗的 layered alpha
+/// 不裁子窗，只有 `SetWindowRgn` 会连子窗一起裁（见 `shapegeom` 模块头与 `lens.rs` 窗型）。
+/// 代价与批 5A 相同——区域是 1 位硬边、**无抗锯齿**；软边版本只在自绘层（特效层 / 聚光遮罩）成立。
+pub fn apply_shape_raw(
+    hwnd: usize,
+    w: i32,
+    h: i32,
+    spec: Option<&ShapeSpec>,
+    dpi: u32,
+) -> Result<Vec<String>, u32> {
+    let (rgn, notes) = build_region(w, h, spec, dpi)?;
+    if let Err(code) = set_region(hwnd, rgn) {
+        if let Some(r) = rgn {
+            // SAFETY: SetWindowRgn 失败不接管所有权，此处销毁本函数创建的对象。
+            let _ = unsafe { DeleteObject(HGDIOBJ(r.0)) };
+        }
+        return Err(code);
+    }
+    Ok(notes)
+}
+
+/// `SetWindowRgn` 收口：零句柄先挡下，返回值决定是否报错。
+/// 区域所有权语义见 `apply_rounded_raw` / `apply_shape_raw` 调用点注释。
+fn set_region(hwnd: usize, rgn: Option<HRGN>) -> Result<(), u32> {
+    if hwnd == 0 {
+        return Err(ERROR_INVALID_WINDOW_HANDLE.0);
+    }
+    let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+    // SAFETY: hwnd 存活；Some(rgn) 成功时系统接管区域，None 不产生需销毁的对象。
+    if unsafe { SetWindowRgn(hwnd, rgn, true) } == 0 {
+        return Err(unsafe { GetLastError() }.0);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,6 +220,114 @@ mod tests {
         assert_eq!(corner_radius(-4.0, 120, 350, 262), 0);
         assert_eq!(corner_radius(16.0, 120, 0, 262), 0);
         assert_eq!(corner_radius(16.0, 120, 350, -1), 0);
+    }
+
+    /// `build_region` 返回的区域所有权在调用方，测试里用完立刻销毁，避免累积 GDI 对象。
+    fn dispose(rgn: Option<HRGN>) {
+        if let Some(r) = rgn {
+            // SAFETY: r 是本测试刚创建、尚未交给窗口的区域对象。
+            unsafe { let _ = DeleteObject(HGDIOBJ(r.0)); };
+        }
+    }
+
+    /// 默认形状必须是批 5A 的圆角矩形口径，且半径常量单源。
+    #[test]
+    fn default_spec_is_round_rect_with_shared_radius() {
+        let s = default_magnifier_spec();
+        assert_eq!(s.kind, ShapeKind::RoundRect);
+        assert_eq!(s.corner_radius_logical, DEFAULT_CORNER_RADIUS_LOGICAL);
+        assert!(s.vertices.is_empty());
+    }
+
+    /// `None` 与「批 5A 老请求」必须产出同一区域参数：区域非空即视为按默认圆角走通。
+    #[test]
+    fn build_region_without_spec_creates_round_region() {
+        let (rgn, notes) = build_region(350, 262, None, 120).expect("GDI 区域创建应成功");
+        let created = rgn.expect("默认圆角应有区域");
+        assert!(!created.0.is_null());
+        dispose(Some(created));
+        assert!(notes.is_empty(), "默认形状不该出诊断：{notes:?}");
+    }
+
+    /// 直角矩形 = 清除区域（返回 `None`），带半径请求要给出忽略诊断；不能悄悄留旧区域。
+    #[test]
+    fn build_region_rect_clears_and_reports() {
+        let sq = ShapeSpec {
+            kind: ShapeKind::Rect,
+            corner_radius_logical: 12.0,
+            star_points: 5,
+            star_inner_ratio: 0.5,
+            vertices: Vec::new(),
+        };
+        let (rgn, notes) = build_region(350, 262, Some(&sq), 120).unwrap();
+        assert!(rgn.is_none(), "直角矩形应清除区域");
+        assert_eq!(notes, vec!["直角矩形忽略圆角半径".to_string()]);
+    }
+
+    /// 顶点不足的多边形不得返回「空区域」把窗口裁没，必须回落默认圆角并说明。
+    #[test]
+    fn build_region_falls_back_when_polygon_unusable() {
+        let bad = ShapeSpec {
+            kind: ShapeKind::Polygon,
+            corner_radius_logical: 0.0,
+            star_points: 0,
+            star_inner_ratio: 0.0,
+            vertices: vec![0.0, 0.0],
+        };
+        let (rgn, notes) = build_region(350, 262, Some(&bad), 120).unwrap();
+        let created = rgn.expect("回落默认圆角应有区域");
+        assert!(!created.0.is_null());
+        dispose(Some(created));
+        assert!(notes.iter().any(|n| n.contains("顶点不足")), "缺回落诊断：{notes:?}");
+    }
+
+    /// 非法尺寸一律清除区域（尺寸未就绪时的过渡态），不产生区域对象。
+    #[test]
+    fn build_region_degenerate_size_clears() {
+        for (w, h) in [(0, 262), (350, -1)] {
+            let (rgn, _) = build_region(w, h, None, 120).unwrap();
+            assert!(rgn.is_none(), "{w}x{h} 不该造区域");
+        }
+    }
+
+    /// 星形走多边形路径：区域创建成功且无回落诊断。
+    #[test]
+    fn build_region_star_uses_polygon_path() {
+        let star = ShapeSpec {
+            kind: ShapeKind::Star,
+            corner_radius_logical: 0.0,
+            star_points: 5,
+            star_inner_ratio: 0.45,
+            vertices: Vec::new(),
+        };
+        let (rgn, notes) = build_region(350, 262, Some(&star), 120).unwrap();
+        let created = rgn.expect("星形应有区域");
+        assert!(!created.0.is_null());
+        // 用完立刻销毁：区域是 GDI 对象，`HRGN` 是 `Copy` 且无 Drop，漏一次就是静默泄漏。
+        dispose(Some(created));
+        assert!(!notes.iter().any(|n| n.contains("顶点不足")), "不该回落：{notes:?}");
+    }
+
+    /// 零句柄时三种入口都必须回 1400，不得崩（默认 / 多边形 / 顶点不足的多边形各走一遍）。
+    #[test]
+    fn shape_entry_rejects_null_handle() {
+        assert_eq!(apply_shape_raw(0, 350, 262, None, 120), Err(1400));
+        let star = ShapeSpec {
+            kind: ShapeKind::Star,
+            corner_radius_logical: 0.0,
+            star_points: 5,
+            star_inner_ratio: 0.45,
+            vertices: Vec::new(),
+        };
+        assert_eq!(apply_shape_raw(0, 350, 262, Some(&star), 120), Err(1400));
+        let bad_polygon = ShapeSpec {
+            kind: ShapeKind::Polygon,
+            corner_radius_logical: 0.0,
+            star_points: 0,
+            star_inner_ratio: 0.0,
+            vertices: vec![0.0, 0.0],
+        };
+        assert_eq!(apply_shape_raw(0, 350, 262, Some(&bad_polygon), 120), Err(1400));
     }
 
     /// 零句柄必须是彻底的空操作（透镜已关闭时上层仍会调一次，不得崩、不得误裁他窗）。

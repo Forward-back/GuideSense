@@ -245,6 +245,69 @@ pub struct FxStyleParams {
     pub error: Option<String>,
 }
 
+/// ShapeKind：统一形状枚举（批 5C）。放大镜与聚光共用同一套形状真相源，
+/// 避免两边各写一套形状口径而漂移（owner 第七轮追加卡 Q5 定案）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ShapeKind {
+    /// 直角矩形。
+    Rect,
+    /// 圆角矩形（默认形状）。
+    RoundRect,
+    /// 正圆（外接方内切）。
+    Circle,
+    /// 椭圆（填满外接矩形）。
+    Ellipse,
+    /// 星形（角数与内外径比见 `ShapeSpec`）。
+    Star,
+    /// 心形。
+    Heart,
+    /// 自定义多边形，顶点走 `ShapeSpec::vertices`。
+    Polygon,
+}
+
+/// 多边形顶点分量上限（x,y 交替，故最多 `SHAPE_VERTICES_MAX / 2` 个顶点）。
+/// 消费方超限即截断并出诊断，防脚本灌爆。
+pub const SHAPE_VERTICES_MAX: usize = 128;
+
+/// ShapeSpec：形状规格。顶点一律**归一化到外接方 [-1, 1]**（右/下为正），
+/// 由消费方按自身外接矩形放大；半径才是逻辑像素（不随尺寸缩放）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ShapeSpec {
+    pub kind: ShapeKind,
+    /// 圆角半径，逻辑像素。**仅 `Rect` / `RoundRect` 读它**——星形、心形、圆、椭圆与自定义
+    /// 多边形都是顶点轮廓，GDI 区域对多边形没有圆角概念，传了会被忽略并回一条诊断；
+    /// 0 = 直角，负数与非有限值由消费方按 0 处理，上限夹到短边一半。
+    pub corner_radius_logical: f32,
+    /// 星形角数，仅 `Star` 读；消费方夹到 3..=12。
+    pub star_points: u32,
+    /// 星形内外径比，仅 `Star` 读；消费方夹到 (0, 1]。
+    pub star_inner_ratio: f32,
+    /// 归一化顶点序列（x,y 交替）。仅 `Polygon` 读；奇数尾项忽略，超限截断。
+    #[ts(type = "number[]")]
+    pub vertices: Vec<f32>,
+}
+
+/// ShapeTarget：形状消息的作用对象。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ShapeTarget {
+    /// 局部放大镜（§8.1）。
+    Magnifier,
+    /// 光标聚光（§8.3）。
+    Spotlight,
+}
+
+/// shape.set（上行 0x12）：统一形状设置。`shape = None` 回到该目标的默认形状
+/// （放大镜 = 16 逻辑像素圆角矩形，见 `shape.rs`；聚光 = 圆 + 羽化）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ShapeSet {
+    pub target: ShapeTarget,
+    pub shape: Option<ShapeSpec>,
+}
+
 /// annotation.addAnchor：创建锚点。坐标为创建时刻的**演示屏物理像素**（§7.1 templateOrigin）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -476,6 +539,8 @@ pub enum SidecarInbound {
     ZoomReset(ZoomReset),
     #[serde(rename = "fx.style.params")]
     FxStyleParams(FxStyleParams),
+    #[serde(rename = "shape.set")]
+    ShapeSet(ShapeSet),
     #[serde(rename = "annotation.addAnchor")]
     AnnotationAddAnchor(AnnotationAddAnchor),
     #[serde(rename = "annotation.releaseAnchor")]
@@ -533,6 +598,7 @@ impl SidecarInbound {
             SidecarInbound::ZoomEnabledSet(_) => MsgKind::ZoomEnabledSet,
             SidecarInbound::ZoomReset(_) => MsgKind::ZoomReset,
             SidecarInbound::FxStyleParams(_) => MsgKind::FxStyleParams,
+            SidecarInbound::ShapeSet(_) => MsgKind::ShapeSet,
             SidecarInbound::AnnotationAddAnchor(_) => MsgKind::AnnotationAddAnchor,
             SidecarInbound::AnnotationReleaseAnchor(_) => MsgKind::AnnotationReleaseAnchor,
             SidecarInbound::AnnotationRestoreAnchor(_) => MsgKind::AnnotationRestoreAnchor,
@@ -620,6 +686,26 @@ mod tests {
                 MsgKind::FxStyleParams,
             ),
             (
+                SidecarInbound::ShapeSet(ShapeSet {
+                    target: ShapeTarget::Magnifier,
+                    shape: Some(ShapeSpec {
+                        kind: ShapeKind::Star,
+                        corner_radius_logical: 0.0,
+                        star_points: 5,
+                        star_inner_ratio: 0.45,
+                        vertices: vec![],
+                    }),
+                }),
+                MsgKind::ShapeSet,
+            ),
+            (
+                SidecarInbound::ShapeSet(ShapeSet {
+                    target: ShapeTarget::Spotlight,
+                    shape: None,
+                }),
+                MsgKind::ShapeSet,
+            ),
+            (
                 SidecarInbound::AnnotationAddAnchor(AnnotationAddAnchor {
                     annotation_id: "a".into(),
                     anchor_point: Point2d { x: 1.0, y: 2.0 },
@@ -678,6 +764,50 @@ mod tests {
             let back: SidecarInbound = serde_json::from_value(v).unwrap();
             assert_eq!(back, msg);
         }
+    }
+
+    /// `ShapeKind` 的 wire 串与 `ShapeSpec` 的字段名在 TS 侧是**手写镜像**
+    /// （`src/main/src/sidecar/types.ts` 的 `ShapeSpecBody`，该文件口径不 import 生成物），
+    /// 漂移只会在运行时表现为 `InvalidJson`，故在真相源一侧钉死。
+    #[test]
+    fn shape_wire_strings_locked() {
+        let kinds = [
+            (ShapeKind::Rect, "rect"),
+            (ShapeKind::RoundRect, "roundRect"),
+            (ShapeKind::Circle, "circle"),
+            (ShapeKind::Ellipse, "ellipse"),
+            (ShapeKind::Star, "star"),
+            (ShapeKind::Heart, "heart"),
+            (ShapeKind::Polygon, "polygon"),
+        ];
+        for (k, want) in kinds {
+            assert_eq!(serde_json::to_value(k).unwrap(), serde_json::json!(want), "{k:?}");
+        }
+        let s = ShapeSpec {
+            kind: ShapeKind::Circle,
+            corner_radius_logical: 16.0,
+            star_points: 5,
+            star_inner_ratio: 0.45,
+            vertices: vec![0.0, 1.0],
+        };
+        assert_eq!(
+            serde_json::to_value(&s).unwrap(),
+            // 数值一律按 f32 落地再升 f64 比对：`0.45` 经 f32 是 0.44999998807907104，
+            // 写十进制字面量会让本测永远红（TS 侧同理，别按 `=== 0.45` 校验回读值）。
+            serde_json::json!({
+                "kind": "circle",
+                "cornerRadiusLogical": 16.0_f32 as f64,
+                "starPoints": 5,
+                "starInnerRatio": 0.45_f32 as f64,
+                "vertices": [0.0_f32 as f64, 1.0_f32 as f64],
+            })
+        );
+        // 复位路径：`shape: null` 必须解成 `None`（控制面靠它清掉自定义形状）。
+        let back: ShapeSet =
+            serde_json::from_value(serde_json::json!({ "target": "spotlight", "shape": null }))
+                .unwrap();
+        assert!(back.shape.is_none(), "null 要解成 None，不能悄悄回默认形状");
+        assert_eq!(back.target, ShapeTarget::Spotlight);
     }
 
     /// 下行联合同样锁 tag；并确认 ViewState wire 取值是 §9.3 的产品态。

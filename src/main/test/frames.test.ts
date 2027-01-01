@@ -4,6 +4,9 @@
  */
 
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { HEADER_BYTES, MAX_PAYLOAD_BYTES } from "@guidesense/shared";
 import {
 	FLAG_REPLY,
@@ -40,10 +43,10 @@ describe("帧头布局（§9.2，小端）", () => {
 });
 
 describe("kind 码表（镜像 native kind.rs）", () => {
-	it("上行 0x01..0x11、下行 0x80..0x89，值唯一", () => {
+	it("上行 0x01..0x12、下行 0x80..0x89，值唯一", () => {
 		const codes = Object.values(MessageType);
-		expect(new Set(codes).size).toBe(27);
-		expect(codes.filter((c) => c >= 0x01 && c <= 0x11).length).toBe(17);
+		expect(new Set(codes).size).toBe(28);
+		expect(codes.filter((c) => c >= 0x01 && c <= 0x12).length).toBe(18);
 		expect(codes.filter((c) => c >= 0x80).length).toBe(10);
 	});
 
@@ -53,6 +56,7 @@ describe("kind 码表（镜像 native kind.rs）", () => {
 		expect(wireName(0x0e)).toBe("annotation.render.sync");
 		expect(wireName(0x0f)).toBe("input.textFocus.set");
 		expect(wireName(0x11)).toBe("shutdown");
+		expect(wireName(0x12)).toBe("shape.set");
 		expect(wireName(0x80)).toBe("hello_ack");
 		expect(wireName(0x84)).toBe("view.frame");
 		expect(wireName(0x88)).toBe("health");
@@ -143,5 +147,44 @@ describe("守卫", () => {
 	it("seq u32 回绕", () => {
 		expect(nextSeq(0xffffffff)).toBe(0);
 		expect(nextSeq(0)).toBe(1);
+	});
+});
+
+/**
+ * 跨语言镜像守卫（批 5C C1，OCR low 10）。
+ * `src/main/src/sidecar/types.ts` 的 `ShapeSpecBody.kind` 是**手写**镜像 Rust 枚举，
+ * 漂移不会报错，只会在运行时表现为 `InvalidJson`（与 `MsgKind` 数值漂移同类风险）。
+ * 这里拿生成物当真相源比对字面量集合：改 Rust 枚举后跑 `gen:protocol`，本测即红。
+ */
+describe("形状枚举的 Rust 真相源与 TS 手写镜像一致", () => {
+	const repoRoot = path.resolve(fileURLToPath(import.meta.url), "../../../..");
+	const generated = readFileSync(
+		path.join(repoRoot, "src/shared/src/protocol/generated/ShapeKind.ts"),
+		"utf8",
+	);
+	const mirrorSrc = readFileSync(path.join(repoRoot, "src/main/src/sidecar/types.ts"), "utf8");
+
+	function literals(union: string): string[] {
+		return [...new Set((union.match(/"[^"]+"/g) ?? []).map((s) => s.slice(1, -1)))].sort();
+	}
+
+	it("ShapeKind 生成物与 ShapeSpecBody.kind 字面量集合相等", () => {
+		const gen = generated.match(/export type ShapeKind\s*=\s*([^;]+);/);
+		expect(gen, "生成物里找不到 ShapeKind 联合，检查 gen:protocol 是否跑过").not.toBeNull();
+		// 只取 ShapeSpecBody 这一块，别撞上标注的 `kind`（rect|ellipse|arrow|polyline）。
+		const iface = mirrorSrc.match(/export type ShapeSpecBody = \{[\s\S]*?\n\}/);
+		expect(iface, "types.ts 里找不到 ShapeSpecBody").not.toBeNull();
+		const mirror = iface![0].match(/kind:\s*([^;]+);/);
+		expect(mirror, "ShapeSpecBody 里没有 kind 联合").not.toBeNull();
+		expect(literals(mirror![1])).toEqual(literals(gen![1]));
+		expect(literals(gen![1])).toEqual([
+			"circle",
+			"ellipse",
+			"heart",
+			"polygon",
+			"rect",
+			"roundRect",
+			"star",
+		]);
 	});
 });

@@ -182,6 +182,117 @@ describe("光标特效请求（批 5B）", () => {
 	});
 });
 
+describe("形状请求（批 5C C1）", () => {
+	it("shapeSet 按参数落帧，载荷就是 target + shape", () => {
+		const { outbox, sent } = bind("online");
+		outbox.shapeSet("magnifier", {
+			kind: "star",
+			cornerRadiusLogical: 16,
+			starPoints: 5,
+			starInnerRatio: 0.45,
+			vertices: [],
+		});
+		expect(sent).toHaveLength(1);
+		expect(sent[0]!.code).toBe(MessageType.ShapeSet);
+		expect(sent[0]!.kind).toBe("shape.set");
+		expect(sent[0]!.body).toEqual({
+			target: "magnifier",
+			shape: { kind: "star", cornerRadiusLogical: 16, starPoints: 5, starInnerRatio: 0.45, vertices: [] },
+		});
+	});
+
+	it("shape:null 是「清除形状」这一明确意图，门闩期被挡下后仍要补发", () => {
+		// 与「从未发过」不同：不记账就会让 sidecar 重启后留着旧形状，静默漂移
+		const { outbox } = bind("handshaking");
+		outbox.shapeSet("magnifier", null);
+		const late: Sent[] = [];
+		outbox.setClient(makeOnline(late));
+		outbox.resend();
+		const shape = late.find((s) => s.code === MessageType.ShapeSet);
+		expect(shape).toBeDefined();
+		expect(shape!.body).toEqual({ target: "magnifier", shape: null });
+	});
+
+	it("补发排在 magnifier.set 之后：先有透镜再贴形状，与首启顺序一致", () => {
+		const { outbox } = bind("handshaking");
+		outbox.magnifierSet(true, 1.75, 320, 240);
+		outbox.shapeSet("magnifier", {
+			kind: "circle",
+			cornerRadiusLogical: 0,
+			starPoints: 5,
+			starInnerRatio: 0.5,
+			vertices: [],
+		});
+		const late: Sent[] = [];
+		outbox.setClient(makeOnline(late));
+		outbox.resend();
+		const codes = late.map((s) => s.code);
+		expect(codes.indexOf(MessageType.MagnifierSet)).toBeLessThan(codes.indexOf(MessageType.ShapeSet));
+	});
+
+	it("槽内存深拷贝：调用方事后改顶点数组不得污染补发帧", () => {
+		// 放大镜每拍读这个槽，被篡改就等于用户没画过的形状跑到屏幕上
+		const { outbox } = bind("online");
+		const vertices = [0, 0, 1, 0, 0, 1];
+		outbox.shapeSet("magnifier", {
+			kind: "polygon",
+			cornerRadiusLogical: 0,
+			starPoints: 0,
+			starInnerRatio: 0,
+			vertices,
+		});
+		vertices.push(1, 1);
+		const late: Sent[] = [];
+		outbox.setClient(makeOnline(late));
+		outbox.resend();
+		const shape = late.find((s) => s.code === MessageType.ShapeSet);
+		expect((shape!.body.shape as { vertices: number[] }).vertices).toEqual([0, 0, 1, 0, 0, 1]);
+		expect((outbox.lastShapePayload()!.shape as { vertices: number[] }).vertices).toHaveLength(6);
+	});
+
+	it("两个 target 各占一槽：聚光的形状不得顶掉放大镜的（重连两条都要补发）", () => {
+		// 共用一槽时先下发的那份会静默丢失，C2 接聚光后必踩（OCR 批 5C C1 中危 3）
+		const { outbox } = bind("online");
+		outbox.shapeSet("magnifier", {
+			kind: "star",
+			cornerRadiusLogical: 16,
+			starPoints: 5,
+			starInnerRatio: 0.45,
+			vertices: [],
+		});
+		outbox.shapeSet("magnifier", {
+			kind: "circle",
+			cornerRadiusLogical: 0,
+			starPoints: 5,
+			starInnerRatio: 0.5,
+			vertices: [],
+		});
+		outbox.shapeSet("spotlight", {
+			kind: "heart",
+			cornerRadiusLogical: 0,
+			starPoints: 5,
+			starInnerRatio: 0.5,
+			vertices: [],
+		});
+		const late: Sent[] = [];
+		outbox.setClient(makeOnline(late));
+		outbox.resend();
+		const shapes = late.filter((s) => s.code === MessageType.ShapeSet).map((s) => s.body);
+		expect(shapes).toHaveLength(2);
+		expect(shapes[0]).toEqual({ target: "magnifier", shape: { kind: "circle", cornerRadiusLogical: 0, starPoints: 5, starInnerRatio: 0.5, vertices: [] } });
+		expect(shapes[1]).toEqual({ target: "spotlight", shape: { kind: "heart", cornerRadiusLogical: 0, starPoints: 5, starInnerRatio: 0.5, vertices: [] } });
+		expect((outbox.lastShapePayload("magnifier")!.shape as { kind: string }).kind).toBe("circle");
+		expect((outbox.lastShapePayload("spotlight")!.shape as { kind: string }).kind).toBe("heart");
+	});
+
+	it("从未发过形状请求时 resend() 不多发一帧（不把默认圆角当成用户意图）", () => {
+		const { outbox, sent } = bind("online");
+		outbox.resend();
+		expect(sent.filter((s) => s.code === MessageType.ShapeSet)).toHaveLength(0);
+		expect(outbox.lastShapePayload()).toBeNull();
+	});
+});
+
 function makeOnline(sent: Sent[]): SidecarClient {
 	return {
 		currentState: "online",

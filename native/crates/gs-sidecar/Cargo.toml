@@ -11,3 +11,4 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 gs-protocol = { workspace = true }
 gs-win = { workspace = true }
+# 批 5C C3（JS 脚本沙箱）才引入 rquickjs；提前声明会变成未使用依赖（本批 C1 不带）。

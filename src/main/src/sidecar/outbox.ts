@@ -12,7 +12,7 @@
 
 import { MessageType } from "./frames.js";
 import type { SidecarClient } from "./client.js";
-import type { FxSetBody, FxStyleBody, MagnifierSetBody, RenderAnnotation, RegisteredWindow } from "./types.js";
+import type { FxSetBody, FxStyleBody, MagnifierSetBody, RenderAnnotation, RegisteredWindow, ShapeSetBody } from "./types.js";
 
 export class Outbox {
 	private client: SidecarClient | null = null;
@@ -30,6 +30,9 @@ export class Outbox {
 	 *  不补发就会出现「设置页勾着高亮环、屏幕上没有环」的静默漂移。 */
 	private lastFx: FxSetBody | null = null;
 	private lastFxStyle: FxStyleBody | null = null;
+	/** 最后一次形状请求（批 5C C1）。放大镜/特效形状存在 sidecar 线程里，重启即失忆，
+	 *  与放大镜同属「不补发就静默漂移」的一类，故这里记账、`resend()` 补发。 */
+	private lastShape = new Map<ShapeSetBody["target"], ShapeSetBody>();
 	private pendingAcks = new Map<number, string>();
 
 	/** 换绑当前连接；tx seq 每客户端从 0 重启，旧连接的在途回执记账一律作废。 */
@@ -121,6 +124,25 @@ export class Outbox {
 		return this.lastFxStyle ? structuredClone(this.lastFxStyle) : null;
 	}
 
+	/** 形状通道（批 5C C1）：`target:"magnifier"` 真生效，`"spotlight"` 由 sidecar 回 Degrade 到 C2。
+	 *  槽里存**深拷贝**——`vertices` 是数组，调用方事后 push 会改写重连要补发的那一帧（同中危 8 的理由）。
+	 *  按 target 分槽：magnifier 与 spotlight 是两个互不相干的形状，共用一槽会让先下发的那份在
+	 *  重连补发时被顶掉，放大镜形状静默丢失（OCR 批 5C C1；C2 接聚光后必踩）。 */
+	shapeSet(target: ShapeSetBody["target"], shape: ShapeSetBody["shape"]): void {
+		const payload: ShapeSetBody = { target, shape: shape ? structuredClone(shape) : null };
+		this.lastShape.set(target, payload);
+		this.send(MessageType.ShapeSet, "shape.set", payload);
+	}
+
+	/** 最近一次形状载荷（返回副本，理由同 `lastMagnifierPayload`）。省略 `target` 取最后写入的那个。 */
+	lastShapePayload(target?: ShapeSetBody["target"]): ShapeSetBody | null {
+		const hit =
+			target === undefined
+				? Array.from(this.lastShape.values()).pop() ?? null
+				: this.lastShape.get(target) ?? null;
+		return hit ? structuredClone(hit) : null;
+	}
+
 	acked(replyTo: number): void {
 		this.pendingAcks.delete(replyTo); // 送达确认（骨架只做簿记）
 	}
@@ -153,6 +175,15 @@ export class Outbox {
 		}
 		if (this.lastFxStyle) {
 			this.send(MessageType.FxStyleParams, "fx.style.params", this.lastFxStyle);
+		}
+		// 批 5C C1：形状存在 sidecar 的放大镜/特效线程里，重启即失忆，排在 magnifier.set 之后补发，
+		// 让「先有透镜、再贴形状」与首启顺序一致（放大镜线程每拍比对形状，乱序也不会贴错）。
+		// 固定 magnifier → spotlight 顺序补发，两个 target 各发各的槽（Map 插入序会让后发的顶掉先发的）。
+		for (const target of ["magnifier", "spotlight"] as const) {
+			const payload = this.lastShape.get(target);
+			if (payload) {
+				this.send(MessageType.ShapeSet, "shape.set", payload);
+			}
 		}
 	}
 }
