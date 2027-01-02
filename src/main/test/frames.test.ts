@@ -14,12 +14,17 @@ import {
 	FrameReader,
 	MessageType,
 	SCRIPT_STATES,
+	WINDOW_INVALID_REASONS,
+	WINDOW_LIST_MAX,
+	WINDOW_UNFIT_REASONS,
 	decodeFrames,
 	encodeFrame,
 	nextSeq,
 	wireName,
 	scriptStatusFromPayload,
 	spotShownFromPayload,
+	windowInvalidatedFromPayload,
+	windowListFromPayload,
 } from "../src/sidecar/frames.js";
 
 describe("帧头布局（§9.2，小端）", () => {
@@ -46,12 +51,14 @@ describe("帧头布局（§9.2，小端）", () => {
 });
 
 describe("kind 码表（镜像 native kind.rs）", () => {
-	it("上行 0x01..0x13、下行 0x80..0x8B，值唯一", () => {
+	it("上行 0x01..0x15、下行 0x80..0x8D，值唯一", () => {
 		const codes = Object.values(MessageType);
-		// 批 5C C3：+script.set(0x13) / +script.status(0x8b)
-		expect(new Set(codes).size).toBe(31);
+		// 批 6B：+window.list.req(0x14) / +window.target.set(0x15)
+		//        / +window.list(0x8c) / +window.invalidated(0x8d)
+		expect(new Set(codes).size).toBe(35);
+		// 0x13/0x14/0x15 不计入下面那条 0x01..0x12 的旧口径（那是批 5C 之前的边界）
 		expect(codes.filter((c) => c >= 0x01 && c <= 0x12).length).toBe(18);
-		expect(codes.filter((c) => c >= 0x80).length).toBe(12);
+		expect(codes.filter((c) => c >= 0x80).length).toBe(14);
 	});
 
 	it("wireName 点号消息名与 §9.3 表格抽查一致，未分配值为 undefined", () => {
@@ -71,6 +78,15 @@ describe("kind 码表（镜像 native kind.rs）", () => {
 		expect(wireName(0x8a)).toBe("fx.spot.shown");
 		expect(MessageType.ScriptStatus).toBe(0x8b);
 		expect(wireName(0x8b)).toBe("script.status");
+		// 批 6B：显式选定演示窗口（真相源 kind.rs 的 WindowListReq/WindowTargetSet/WindowList/WindowInvalidated）
+		expect(MessageType.WindowListReq).toBe(0x14);
+		expect(wireName(0x14)).toBe("window.list.req");
+		expect(MessageType.WindowTargetSet).toBe(0x15);
+		expect(wireName(0x15)).toBe("window.target.set");
+		expect(MessageType.WindowList).toBe(0x8c);
+		expect(wireName(0x8c)).toBe("window.list");
+		expect(MessageType.WindowInvalidated).toBe(0x8d);
+		expect(wireName(0x8d)).toBe("window.invalidated");
 		expect(wireName(0x00)).toBeUndefined();
 		expect(wireName(0x40)).toBeUndefined();
 		expect(wireName(0xfe)).toBeUndefined();
@@ -312,5 +328,73 @@ describe("script.status 载荷解析（批 5C C3）", () => {
 		expect(union, "生成物里找不到 ScriptState 联合，检查 gen:protocol 是否跑过").not.toBeNull();
 		const literals = [...new Set((union![1].match(/"[^"]+"/g) ?? []).map((s) => s.slice(1, -1)))].sort();
 		expect([...SCRIPT_STATES].sort()).toEqual(literals);
+	});
+});
+
+/**
+ * `window.list`（0x8C）/ `window.invalidated`（0x8D）载荷解析（批 6B）。
+ * 口径同上面两个 describe：帧体是从管道解出来的外部输入，在编解码层收口；判据不符返回 `null`，
+ * 宁可不显示也不猜——设置页拿这份列表决定钉住哪个 HWND，猜错等于钉到一个对面没报过的窗口。
+ * 更细的判据矩阵（句柄边界、逐字段缺失、闸门与补发）在 `window-target.test.ts`。
+ */
+describe("window.list / window.invalidated 载荷解析（批 6B）", () => {
+	/** 协议允许的合法条目：负 origin（副屏在主屏左侧，`window.rs:19`）。 */
+	const base = {
+		hwnd: 0x1234,
+		title: "讲解稿 - Notepad",
+		process: "notepad.exe",
+		origin: [-1920, 0] as [number, number],
+		size: [2560, 1440] as [number, number],
+		foreground: true,
+		unfit: null,
+	};
+
+	it("负 origin 合法：副屏在主屏左侧时客户区左上角就是负数，不得当成脏数据判死", () => {
+		const info = windowListFromPayload({ windows: [base], foregroundHwnd: 0x1234, seq: 1 })!;
+		expect(info.windows[0]!.origin).toEqual([-1920, 0]);
+	});
+
+	it("size 为 0 合法：零客户区的窗口照样列出，靠 unfit 标灰（ADR-0009 决策 3 不过滤）", () => {
+		const info = windowListFromPayload({
+			windows: [{ ...base, size: [0, 0], unfit: "zeroClient" }],
+			foregroundHwnd: 0,
+			seq: 2,
+		})!;
+		expect(info.windows[0]!.size).toEqual([0, 0]);
+		expect(info.windows[0]!.unfit).toBe("zeroClient");
+		expect(info.foregroundHwnd).toBe(0); // 0 = 取不到前台（window.rs:35），不是脏值
+	});
+
+	it("条目数超过 WINDOW_LIST_MAX 整帧判死（镜像 windowlist.rs:50，不做静默截断）", () => {
+		const at = Array.from({ length: WINDOW_LIST_MAX }, (_, i) => ({ ...base, hwnd: i + 1 }));
+		expect(windowListFromPayload({ windows: at, foregroundHwnd: 1, seq: 1 })!.windows).toHaveLength(WINDOW_LIST_MAX);
+		const over = Array.from({ length: WINDOW_LIST_MAX + 1 }, (_, i) => ({ ...base, hwnd: i + 1 }));
+		expect(windowListFromPayload({ windows: over, foregroundHwnd: 1, seq: 1 })).toBeNull();
+	});
+
+	it("任一条目不合法就整帧作废（不做「丢掉坏条目」的半收口）", () => {
+		const bad = { hwnd: 0, title: "x", process: "x.exe", origin: [0, 0], size: [1, 1], foreground: false };
+		expect(windowListFromPayload({ windows: [base, bad], foregroundHwnd: 1, seq: 1 })).toBeNull();
+	});
+
+	it("window.invalidated 收口三因与句柄；未知原因判死", () => {
+		expect(windowInvalidatedFromPayload({ hwnd: 4660, reason: "acquisitionFailed" })).toEqual({
+			hwnd: 4660,
+			reason: "acquisitionFailed",
+		});
+		expect(windowInvalidatedFromPayload({ hwnd: 4660, reason: "Acquisition_Failed" })).toBeNull();
+		expect(windowInvalidatedFromPayload({ hwnd: 0, reason: "closed" })).toBeNull();
+	});
+
+	it("手写枚举与生成物字面量集合相等（改 Rust 枚举后 gen:protocol 即红，口径同上面的 ScriptState）", () => {
+		const repoRoot = path.resolve(fileURLToPath(import.meta.url), "../../../..");
+		const literalsOf = (file: string, typeName: string): string[] => {
+			const gen = readFileSync(path.join(repoRoot, "src/shared/src/protocol/generated", file), "utf8");
+			const union = gen.match(new RegExp(`export type ${typeName}\\s*=\\s*([^;]+);`));
+			expect(union, `生成物里找不到 ${typeName}，检查 gen:protocol 是否跑过`).not.toBeNull();
+			return [...new Set((union![1].match(/"[^"]+"/g) ?? []).map((s) => s.slice(1, -1)))].sort();
+		};
+		expect([...WINDOW_INVALID_REASONS].sort()).toEqual(literalsOf("WindowInvalidReason.ts", "WindowInvalidReason"));
+		expect([...WINDOW_UNFIT_REASONS].sort()).toEqual(literalsOf("WindowUnfitReason.ts", "WindowUnfitReason"));
 	});
 });

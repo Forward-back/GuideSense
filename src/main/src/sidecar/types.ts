@@ -26,6 +26,15 @@ export interface Capabilities {
 	 */
 	scriptSandbox?: boolean;
 	/**
+	 * 显式选定演示窗口可用（批 6B，`window.list.req`/`window.target.set` 通道）。
+	 * **可选**：老 sidecar 的 `hello_ack` 不带这个键，读出来就是 `undefined`；
+	 * 消费方判据必须写 `=== true`，别把缺字段当能力位（同上面 `scriptSandbox` 的口径，
+	 * 真源 `native/crates/gs-protocol` 的 `capabilities.window_target`）。
+	 * false 时设置页应隐藏选择器，`outbox.windowListReq()`/`windowTargetSet()` 也不落帧——
+	 * 不带这四条消息的 sidecar 收到未知帧头会解码失败回 `Fatal{InvalidJson}` 断连。
+	 */
+	windowTarget?: boolean;
+	/**
 	 * 输入钩子在场（`WH_MOUSE_LL` + `WH_KEYBOARD_LL`，批 3 随总开关装/摘）。
 	 * false ⇒ 主进程的 `globalShortcut` 必须继续兜底快捷键（两边都不生效是最坏组合）。
 	 */
@@ -149,6 +158,18 @@ export type ShapeSpecBody = {
 export type ScriptSetBody = {
 	source: string | null;
 	gen: number;
+};
+
+/**
+ * `window.target.set` 载荷（批 6B；真相源 `native/crates/gs-protocol/src/window.rs:75` 的
+ * `WindowTargetSet`，serde camelCase 镜像）。`hwnd: null` = 解除钉住、回自动跟随前台
+ * （`stage_target.rs` 的 `pinned == 0` 那一档），不是「取消这次请求」。
+ * 对向的 `window.list` / `window.invalidated`（下行 0x8C/0x8D）同 `script.status` 的口径：
+ * 不在这里建镜像类型，由 `frames.ts` 的解析函数在编解码层收口成强类型。
+ * 写成 type 别名而不是 interface（`Outbox.send()` 需要隐式索引签名，见上条注释）。
+ */
+export type WindowTargetSetBody = {
+	hwnd: number | null;
 };
 
 export interface ZoomEnabledSetBody {

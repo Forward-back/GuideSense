@@ -42,7 +42,7 @@ use crate::stage::{self, StageControl};
 use gs_win::capture::CaptureProbe;
 
 use crate::server_degrade::decode_inbound;
-use crate::{server_config, server_degrade, server_fx, server_lens, server_zoom};
+use crate::{server_config, server_degrade, server_fx, server_lens, server_window, server_zoom};
 
 /// 降级真值表拆在 `server_degrade.rs`，仍经 `server::` 路径供臂模块、`server_conn.rs` 与测试的 `use super::*` 取用（`decode_inbound`/`kind_name_of` 同文件但不必再导出，只有 `server_degrade` 自己用）。
 pub(crate) use crate::server_degrade::{fx_degrade_detail, fx_effective, magnifier_degrade_detail};
@@ -382,6 +382,13 @@ impl Server {
                 }
                 SidecarInbound::ShapeSet(msg) => server_lens::on_shape_set(&mut ctx, f.seq, msg)?,
                 SidecarInbound::ScriptSet(msg) => server_fx::on_script_set(&mut ctx, f.seq, msg)?,
+                // 批 6B（ADR-0009）：Plan B 目标显式选择——候选列表与钉住目标都由这里消费。
+                SidecarInbound::WindowListReq(msg) => {
+                    server_window::on_window_list_req(&mut ctx, f.seq, msg)?
+                }
+                SidecarInbound::WindowTargetSet(msg) => {
+                    server_window::on_window_target_set(&mut ctx, f.seq, msg)?
+                }
                 other => server_degrade::on_other(&mut ctx, f.seq, other)?,
             };
             match outcome {

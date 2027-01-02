@@ -13,7 +13,15 @@ import { EventEmitter } from "node:events";
 import { spawn, type ChildProcess } from "node:child_process";
 import { PROTOCOL_VERSION } from "@guidesense/shared";
 import { SidecarClient } from "./client.js";
-import { FrameCodecError, MessageType, scriptStatusFromPayload, shortcutFromPayload, spotShownFromPayload } from "./frames.js";
+import {
+	FrameCodecError,
+	MessageType,
+	scriptStatusFromPayload,
+	shortcutFromPayload,
+	spotShownFromPayload,
+	windowInvalidatedFromPayload,
+	windowListFromPayload,
+} from "./frames.js";
 import { ReconnectBudget } from "./backoff.js";
 import { Outbox, sidecarSettingsSnapshot } from "./outbox.js";
 import { tokenToU64 } from "./token.js";
@@ -21,6 +29,7 @@ import { degradeFromMessage, mergeDegraded, upsertDegrade } from "./degrade.js";
 import type { Capabilities, DegradeInfo, RenderAnnotation, ShapeSetBody } from "./types.js";
 import type { ErrorCode } from "@guidesense/shared";
 import type { ScriptStatusInfo, SidecarSnapshot, SidecarStatus, SupervisorDeps, SupervisorEvents } from "./status.js";
+import type { WindowInvalidatedInfo, WindowListInfo } from "./frames.js";
 
 /**
  * Fatal 中只有这三类是「配置或版本层面」的拒绝，重连不会自愈，停在 rejected 等人工处理。
@@ -50,6 +59,14 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 	/** 批 5C C3：最近一次 `script.status`（设置页的回显真相）。换连接/换进程清零——
 	 *  新 sidecar 还不知道脚本好坏，留着旧值会让设置页在最坏情况下显示「生效中」。 */
 	private scriptStatus: ScriptStatusInfo | null = null;
+	/**
+	 * 批 6B：最近一次 `window.list` 快照与最近一次 `window.invalidated`。清零口径照 `scriptStatus`
+	 * （见下面 `setStatus` 里的作废集中处）——条目里的 `hwnd` 只在发它的那个 sidecar 进程里有意义，
+	 * 旧列表留在快照上，新进程起来后用户点一下就会钉到一个野句柄。
+	 * ⚠ 与 `Outbox.lastWindowTarget`（用户的钉住意图）**不是一回事**：那个要跨连接存活，这两个不活。
+	 */
+	private windowList: WindowListInfo | null = null;
+	private windowInvalidated: WindowInvalidatedInfo | null = null;
 	private readonly budget = new ReconnectBudget();
 	private readonly outbox = new Outbox();
 	private restartTimer: NodeJS.Timeout | null = null;
@@ -68,6 +85,9 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 			windowsEdition: this.ack?.windowsEdition ?? null,
 			degraded: mergeDegraded(this.ack?.degraded ?? [], this.liveDegrades),
 			scriptStatus: this.scriptStatus,
+			windowList: this.windowList,
+			windowInvalidated: this.windowInvalidated,
+			windowTarget: this.outbox.lastWindowTargetPayload(),
 		};
 	}
 
@@ -79,7 +99,14 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 		// `protocolVersion` 不符这几条分支都只调 `setStatus("rejected", …)` 就走人，
 		// 于是 `getSnapshot()` 会带着**上一连接**的 `scriptStatus`（很可能是 `running`）
 		// 交给设置页，sidecar 都死了还显示「生效中」——正是本字段注释要避免的情形。
-		if (status !== "online") this.scriptStatus = null;
+		if (status !== "online") {
+			this.scriptStatus = null;
+			// 批 6B：候选列表与失效通知同一条作废路径（理由见上面字段注释）。
+			// 这里清的只是**对面回过的内容**，`outbox` 里的钉住意图不得清——那是跨连接要保住的
+			// 用户选择（`Outbox.resend()` 的窗口分支靠它）。
+			this.windowList = null;
+			this.windowInvalidated = null;
+		}
 		this.emit("status", this.getSnapshot());
 	}
 
@@ -88,6 +115,8 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 		this.budget.reset();
 		this.liveDegrades = [];
 		this.scriptStatus = null;
+		this.windowList = null; // 批 6B：同 `scriptStatus`，新进程还没报过候选窗口
+		this.windowInvalidated = null;
 		this.spawnChild();
 		this.scheduleConnect(0);
 	}
@@ -185,6 +214,12 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 			// 顺序错了闸门就等于没装：对面是不带 `scriptSandbox` 的老 sidecar 时第一条 `0x13`
 			// 照发 → `Fatal{InvalidJson}` → 白多一轮 restarting + 重连（OCR 批 5C C3 高危）。
 			this.outbox.setScriptAllowed(ack.capabilities.scriptSandbox === true);
+			// 批 6B：窗口目标能力位同一处定档，理由与上面完全一样——本回调末尾的 `outbox.resend()`
+			// 会补发钉住的 `hwnd`（`0x15`），闸门晚一步就等于发给不带该消息的老 sidecar，
+			// 对面解码失败回 `Fatal{InvalidJson}` 断连。判据写 `=== true`：老 sidecar 的
+			// `hello_ack.capabilities` 里**没有** `windowTarget` 这个键，`undefined` 不是能力位为假，
+			// 但按真处理会把帧发给一个不认识它的对面（`types.ts` 的 `Capabilities` 注释）。
+			this.outbox.setWindowTargetAllowed(ack.capabilities.windowTarget === true);
 			this.setStatus("online", "");
 			// 断线恢复补发（§9.4）：窗口注册 → 全量配置 → 最近批注快照
 			this.registerWindows();
@@ -225,6 +260,27 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 				if (st) {
 					this.scriptStatus = st;
 					this.emit("scriptStatus", st);
+				}
+			} else if (msg.kind === "window.list") {
+				// 批 6B：候选窗口快照（0x8C，用户请求时回一条，非每拍）。载荷在 `frames.ts` 的
+				// `windowListFromPayload()` 收口：条目缺字段、句柄非正或超 2^53、条数超
+				// `WINDOW_LIST_MAX`、`unfit` 取值不认识 ⇒ 整帧判死，**不落槽也不转发**
+				// （口径同下面的 `script.status`：不拿半份列表去渲染选择器）。
+				// 本层不打日志：条目带 `title`，属屏幕内容范畴（AGENTS.md 安全基线 + ADR-0009 补充 6）。
+				const list = windowListFromPayload(msg as unknown as Record<string, unknown>);
+				if (list) {
+					this.windowList = list;
+					this.emit("windowList", list);
+				}
+			} else if (msg.kind === "window.invalidated") {
+				// 批 6B：钉住目标失效（0x8D 的边沿）。sidecar 已自己回退成自动跟随，本层不补救：
+				// 既不重发 `window.target.set`（会立刻再失效，形成往返），也不清 `outbox` 的钉住意图
+				// （清了就丢用户上下文，他无从知道刚才选的是哪个，见 `status.ts` 的 `windowInvalidated`）。
+				// 载荷只有 `hwnd` + `reason`，没有标题，可整份转发与落日志。
+				const inv = windowInvalidatedFromPayload(msg as unknown as Record<string, unknown>);
+				if (inv) {
+					this.windowInvalidated = inv;
+					this.emit("windowInvalidated", inv);
 				}
 			} else if (msg.kind === "input.shortcut") {
 				// 批 3：钩子解析出的快捷键动作（Rust 是真相源，动作表漂移由单测钉住）。
@@ -279,6 +335,8 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 		this.ack = null;
 		this.liveDegrades = []; // 旧连接的降级不跨连接存活：重连后由新 hello_ack + 新 degrade 帧重报
 		this.scriptStatus = null; // 同上：新进程还没装载过脚本，旧结果不得回显
+		this.windowList = null; // 批 6B：同上，旧候选列表里的句柄在新进程里没有意义
+		this.windowInvalidated = null;
 		const delay = this.budget.planFailure();
 		if (delay === null) {
 			this.setStatus("offline", `${detail}; retries exhausted in window, use tray→retry`);
@@ -351,6 +409,31 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 	 */
 	sendScript(source: string): boolean {
 		return this.outbox.scriptSet(source);
+	}
+
+	/**
+	 * 批 6B：请求候选窗口列表（`window.list.req` 0x14）。返回值表示**闸门是否放行**
+	 * （`capabilities.windowTarget === true`），不代表已写进管道：未 online 时这帧就是丢了，
+	 * `resend()` 也不补发请求——补一份上个连接的 Z 序列表比不发更糟（理由见 `Outbox.windowListReq()`）。
+	 * 应答是异步的一条 `window.list`，走 `windowList` 事件 + 快照，调用方不等它。
+	 * 本层不枚举窗口、不校验条目：列表由 sidecar 现取（`native/crates/gs-win/src/windowlist.rs`），
+	 * 控制面只转载荷；**标题不落日志**（AGENTS.md 安全基线 + ADR-0009 补充 6），要打由 `index.ts` 打计数。
+	 */
+	requestWindowList(): boolean {
+		return this.outbox.windowListReq();
+	}
+
+	/**
+	 * 批 6B：钉住 / 解除钉住演示窗口（`window.target.set` 0x15）。`hwnd = null` = 回自动跟随前台
+	 * （协议里的 None，`window.rs:72`），不是「撤回本次请求」。
+	 * 返回值同 `requestWindowList()`：只表示闸门放行。句柄的存活与可捕获性**判定在 Rust 侧**
+	 * （`stage_target.rs:36-37`「本类型只存不判」，失效判定与回退在舞台线程，失效后回
+	 * `window.invalidated`），这里不重复校验、失败也不回滚意图——回滚会把用户的选择变成猜测。
+	 * 意图记在 `Outbox.lastWindowTarget` 并随 `resend()` 跨连接存活；控制面自始至终只持有
+	 * 一个数字句柄，**不落任何窗口标题**。
+	 */
+	setWindowTarget(hwnd: number | null): boolean {
+		return this.outbox.windowTargetSet(hwnd);
 	}
 
 	/**

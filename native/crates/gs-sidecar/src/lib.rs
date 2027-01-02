@@ -18,8 +18,10 @@ pub mod server_config;
 pub mod server_degrade;
 pub mod server_fx;
 pub mod server_lens;
+pub mod server_window;
 pub mod server_zoom;
 pub mod snapshot;
 pub mod stage;
+mod stage_target;
 
 pub use server::{ServeError, Server, ServerConfig};

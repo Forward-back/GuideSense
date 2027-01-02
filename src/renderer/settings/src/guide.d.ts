@@ -1,6 +1,6 @@
 /** window.guideSense 最小声明（权威形状在 src/preload/src/channels.ts；同 overlay 包的说明）。 */
 
-import type { ScriptState, SettingIssue, Settings } from "@guidesense/shared";
+import type { ScriptState, SettingIssue, Settings, WindowInvalidReason, WindowListEntry } from "@guidesense/shared";
 
 /** sanitize 回报的问题：权威形状就是 shared 的 SettingIssue（channels.ts 用的也是它）。
  *  原先这里手写一份 `reason: string` 的副本，联合类型被抹平后 `settings.issue.<reason>`
@@ -23,6 +23,16 @@ type GdScriptStatus = {
 	reason: string | null;
 };
 
+/** 候选窗口快照（批 6B）。权威形状在 channels.ts 的 `WindowListDto`，条目直接用生成物
+ *  `WindowListEntry`（真相源 `native/crates/gs-protocol/src/window.rs:44`）。
+ *  两条界面口径：`title` 属屏幕内容范畴——只渲染进列表，**不要**写进 `console`（ADR-0009 补充 6；
+ *  `process` 可以打）；`unfit` 非空的条目是「列出但不可当选」，要置灰 + 说明原因，不要过滤掉
+ *  （ADR-0009 决策 3）。`foregroundHwnd` 为 0 = sidecar 当下取不到前台窗口。 */
+type GdWindowList = { windows: WindowListEntry[]; foregroundHwnd: number; seq: number };
+
+/** 钉住目标失效（批 6B）。sidecar 已自行回退自动跟随，本页据此清选中态并给文案。 */
+type GdWindowInvalidated = { hwnd: number; reason: WindowInvalidReason };
+
 interface GdApi {
 	getSettings(): Promise<{ settings: Settings; issues?: GdIssue[]; backedUpTo?: string }>;
 	setSettings(partial: Record<string, unknown>): Promise<GdResult>;
@@ -31,12 +41,27 @@ interface GdApi {
 	 *  `capabilities` 为 `null` 表示 sidecar 还没握手（此时按「不支持」处理，见 `script-panel.tsx`）。 */
 	getSidecarStatus(): Promise<{
 		scriptStatus: GdScriptStatus | null;
-		capabilities: { scriptSandbox?: boolean } | null;
+		// 批 6B：打开页面时补上「上一次列出的候选 / 失效通知 / 当前钉住谁」，
+		// 免得刚打开只能看到一个空列表（推送只在到达那一刻有）。
+		windowList: GdWindowList | null;
+		windowInvalidated: GdWindowInvalidated | null;
+		windowTarget: number | null;
+		capabilities: { scriptSandbox?: boolean; windowTarget?: boolean } | null;
 	}>;
 	/** sidecar 状态/能力变更推送（权威形状 `SidecarSnapshotDto`，这里只取判据需要的一段）。 */
-	onSidecarStatus(cb: (s: { capabilities: { scriptSandbox?: boolean } | null }) => void): () => void;
+	onSidecarStatus(cb: (s: { capabilities: { scriptSandbox?: boolean; windowTarget?: boolean } | null }) => void): () => void;
 	/** `script.status` 边沿（保存后实时刷新用）。 */
 	onScriptStatusChanged(cb: (i: GdScriptStatus) => void): () => void;
+
+	/** 批 6B：请求枚举一次候选窗口。返回值只说「是否受理」（闸门没过/离线时为 `ok:false` + 原因），
+	 *  条目要等 `onWindowListChanged`。 */
+	requestWindowList(): Promise<GdResult>;
+	/** 批 6B：钉住某个窗口当舞台；传 `null` 取消钉住、回到自动跟随前台窗口。 */
+	setWindowTarget(hwnd: number | null): Promise<GdResult>;
+	/** `window.list` 到达（候选列表刷新）。 */
+	onWindowListChanged(cb: (i: GdWindowList) => void): () => void;
+	/** `window.invalidated` 到达（钉住的目标没了）。 */
+	onWindowInvalidated(cb: (i: GdWindowInvalidated) => void): () => void;
 }
 
 declare global {

@@ -17,6 +17,8 @@ import type { ScriptSet } from "./ScriptSet.js";
 import type { SessionEnd } from "./SessionEnd.js";
 import type { ShapeSet } from "./ShapeSet.js";
 import type { Shutdown } from "./Shutdown.js";
+import type { WindowListRequest } from "./WindowListRequest.js";
+import type { WindowTargetSet } from "./WindowTargetSet.js";
 import type { WindowsRegister } from "./WindowsRegister.js";
 import type { ZoomEnabledSet } from "./ZoomEnabledSet.js";
 import type { ZoomReset } from "./ZoomReset.js";
@@ -24,4 +26,4 @@ import type { ZoomReset } from "./ZoomReset.js";
 /**
  * 上行联合。变体名 = Rust 类型名；serde rename 给出 §9.3 点号消息名。
  */
-export type SidecarInbound = { "kind": "hello" } & Hello | { "kind": "config.update" } & ConfigUpdate | { "kind": "master.set" } & MasterSet | { "kind": "magnifier.set" } & MagnifierSet | { "kind": "fx.set" } & FxSet | { "kind": "zoom.enabled.set" } & ZoomEnabledSet | { "kind": "zoom.reset" } & ZoomReset | { "kind": "fx.style.params" } & FxStyleParams | { "kind": "shape.set" } & ShapeSet | { "kind": "script.set" } & ScriptSet | { "kind": "annotation.addAnchor" } & AnnotationAddAnchor | { "kind": "annotation.releaseAnchor" } & AnnotationReleaseAnchor | { "kind": "annotation.restoreAnchor" } & AnnotationRestoreAnchor | { "kind": "annotation.clear" } & AnnotationClear | { "kind": "session.end" } & SessionEnd | { "kind": "annotation.render.sync" } & AnnotationRenderSync | { "kind": "input.textFocus.set" } & InputTextFocusSet | { "kind": "windows.register" } & WindowsRegister | { "kind": "shutdown" } & Shutdown;
+export type SidecarInbound = { "kind": "hello" } & Hello | { "kind": "config.update" } & ConfigUpdate | { "kind": "master.set" } & MasterSet | { "kind": "magnifier.set" } & MagnifierSet | { "kind": "fx.set" } & FxSet | { "kind": "zoom.enabled.set" } & ZoomEnabledSet | { "kind": "zoom.reset" } & ZoomReset | { "kind": "fx.style.params" } & FxStyleParams | { "kind": "shape.set" } & ShapeSet | { "kind": "script.set" } & ScriptSet | { "kind": "window.list.req" } & WindowListRequest | { "kind": "window.target.set" } & WindowTargetSet | { "kind": "annotation.addAnchor" } & AnnotationAddAnchor | { "kind": "annotation.releaseAnchor" } & AnnotationReleaseAnchor | { "kind": "annotation.restoreAnchor" } & AnnotationRestoreAnchor | { "kind": "annotation.clear" } & AnnotationClear | { "kind": "session.end" } & SessionEnd | { "kind": "annotation.render.sync" } & AnnotationRenderSync | { "kind": "input.textFocus.set" } & InputTextFocusSet | { "kind": "windows.register" } & WindowsRegister | { "kind": "shutdown" } & Shutdown;

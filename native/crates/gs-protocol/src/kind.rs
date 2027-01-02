@@ -46,6 +46,10 @@ pub enum MsgKind {
     AnnotationRenderSync,
     /// input.textFocus.set（0x0F）
     InputTextFocusSet,
+    /// window.list.req（上行 0x14，无载荷：请求列出可当选为舞台的顶层窗口，批 6B）
+    WindowListReq,
+    /// window.target.set（上行 0x15，设定舞台目标 HWND，None = 回自动跟随前台，批 6B）
+    WindowTargetSet,
     /// windows.register（0x10）
     WindowsRegister,
     /// shutdown（0x11）
@@ -74,6 +78,10 @@ pub enum MsgKind {
     FxSpotShown,
     /// script.status（下行 0x8B，脚本装载结果/停用原因，只送设置页）
     ScriptStatus,
+    /// window.list（下行 0x8C，可选窗口快照，按 Z 序自上而下，批 6B）
+    WindowList,
+    /// window.invalidated（下行 0x8D，显式目标失效并已自动回退，批 6B）
+    WindowInvalidated,
 }
 
 impl MsgKind {
@@ -97,6 +105,8 @@ impl MsgKind {
             MsgKind::InputTextFocusSet => 0x0F,
             MsgKind::WindowsRegister => 0x10,
             MsgKind::Shutdown => 0x11,
+            MsgKind::WindowListReq => 0x14,
+            MsgKind::WindowTargetSet => 0x15,
             MsgKind::ShapeSet => 0x12,
             MsgKind::ScriptSet => 0x13,
             MsgKind::HelloAck => 0x80,
@@ -111,6 +121,8 @@ impl MsgKind {
             MsgKind::Fatal => 0x89,
             MsgKind::FxSpotShown => 0x8A,
             MsgKind::ScriptStatus => 0x8B,
+            MsgKind::WindowList => 0x8C,
+            MsgKind::WindowInvalidated => 0x8D,
         }
     }
 
@@ -136,6 +148,8 @@ impl MsgKind {
             0x11 => MsgKind::Shutdown,
             0x12 => MsgKind::ShapeSet,
             0x13 => MsgKind::ScriptSet,
+            0x14 => MsgKind::WindowListReq,
+            0x15 => MsgKind::WindowTargetSet,
             0x80 => MsgKind::HelloAck,
             0x81 => MsgKind::InputShortcut,
             0x82 => MsgKind::InputPassthrough,
@@ -148,6 +162,8 @@ impl MsgKind {
             0x89 => MsgKind::Fatal,
             0x8A => MsgKind::FxSpotShown,
             0x8B => MsgKind::ScriptStatus,
+            0x8C => MsgKind::WindowList,
+            0x8D => MsgKind::WindowInvalidated,
             _ => return None,
         })
     }
@@ -174,6 +190,8 @@ impl MsgKind {
             MsgKind::Shutdown => "shutdown",
             MsgKind::ShapeSet => "shape.set",
             MsgKind::ScriptSet => "script.set",
+            MsgKind::WindowListReq => "window.list.req",
+            MsgKind::WindowTargetSet => "window.target.set",
             MsgKind::HelloAck => "hello_ack",
             MsgKind::InputShortcut => "input.shortcut",
             MsgKind::InputPassthrough => "input.passthrough",
@@ -186,6 +204,8 @@ impl MsgKind {
             MsgKind::Fatal => "fatal",
             MsgKind::FxSpotShown => "fx.spot.shown",
             MsgKind::ScriptStatus => "script.status",
+            MsgKind::WindowList => "window.list",
+            MsgKind::WindowInvalidated => "window.invalidated",
         }
     }
 
@@ -199,7 +219,7 @@ impl MsgKind {
 mod tests {
     use super::*;
 
-    const ALL: [MsgKind; 31] = [
+    const ALL: [MsgKind; 35] = [
         MsgKind::Hello,
         MsgKind::ConfigUpdate,
         MsgKind::MasterSet,
@@ -219,6 +239,8 @@ mod tests {
         MsgKind::Shutdown,
         MsgKind::ShapeSet,
         MsgKind::ScriptSet,
+        MsgKind::WindowListReq,
+        MsgKind::WindowTargetSet,
         MsgKind::HelloAck,
         MsgKind::InputShortcut,
         MsgKind::InputPassthrough,
@@ -231,6 +253,8 @@ mod tests {
         MsgKind::Fatal,
         MsgKind::FxSpotShown,
         MsgKind::ScriptStatus,
+        MsgKind::WindowList,
+        MsgKind::WindowInvalidated,
     ];
 
     /// code ↔ from_code 双射，且上行/下行段不许串门。

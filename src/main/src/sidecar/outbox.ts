@@ -12,7 +12,7 @@
 
 import { MessageType } from "./frames.js";
 import type { SidecarClient } from "./client.js";
-import type { FxSetBody, FxStyleBody, MagnifierSetBody, RenderAnnotation, RegisteredWindow, ShapeSetBody, ScriptSetBody } from "./types.js";
+import type { FxSetBody, FxStyleBody, MagnifierSetBody, RenderAnnotation, RegisteredWindow, ShapeSetBody, ScriptSetBody, WindowTargetSetBody } from "./types.js";
 
 /**
  * 送给 sidecar 的设置快照：**剥掉 `fx.script`**（批 5C C3）。
@@ -67,6 +67,16 @@ export class Outbox {
 	 *  关掉时 `scriptSet()` 直接不动槽、不加代际——一份发不出去也不该记账的脚本，
 	 *  留着只会让「升级到带脚本能力的 sidecar」之后重放一个用户早已丢弃的草稿。 */
 	private scriptAllowed = true;
+	/** 最后一次钉住的舞台目标（批 6B）。`null` = 从没钉过，或用户显式解钉回自动跟随——
+	 *  两者在 sidecar 侧是同一个状态（`stage_target.rs` 的 `pinned == 0`），故 `resend()` 一并跳过。
+	 *  ⚠ **不随 `setClient()` 作废**：这是用户意图，要跨连接存活（理由见 `resend()` 里的窗口分支）。 */
+	private lastWindowTarget: number | null = null;
+	/** 对面是否带 `window.target.set`（批 6B）。由 `SidecarSupervisor` 在收到 `hello_ack` 时按
+	 *  `capabilities.windowTarget === true` 定档；默认放行，因为首连前根本没有对面可发——
+	 *  口径与理由同上面的 `scriptAllowed`（老 sidecar 收到未知帧头会回 `Fatal{InvalidJson}` 断连）。
+	 *  关掉时两个窗口方法都不落帧、`windowTargetSet()` 也不进槽：一个发不出去也不该记账的钉选，
+	 *  留着只会让「升级到带该能力的 sidecar」之后重放一个用户早已放弃的目标。 */
+	private windowTargetAllowed = true;
 	private pendingAcks = new Map<number, string>();
 
 	/** 换绑当前连接；tx seq 每客户端从 0 重启，旧连接的在途回执记账一律作废。 */
@@ -79,6 +89,11 @@ export class Outbox {
 	/** 由 supervisor 在 `hello_ack` 后调用：对面不带脚本能力就掐掉这条通道（防 `Fatal` 断连）。 */
 	setScriptAllowed(allowed: boolean): void {
 		this.scriptAllowed = allowed;
+	}
+
+	/** 由 supervisor 在 `hello_ack` 后调用：对面不带窗口目标能力就掐掉这两条通道（批 6B，防 `Fatal` 断连）。 */
+	setWindowTargetAllowed(allowed: boolean): void {
+		this.windowTargetAllowed = allowed;
 	}
 
 	private track(seq: number | null | undefined, label: string): void {
@@ -218,6 +233,36 @@ export class Outbox {
 		return this.lastScript ? { ...this.lastScript } : null;
 	}
 
+	/**
+	 * 候选窗口枚举请求（批 6B，`window.list.req` 0x14，载荷恒为 `{}`）。返回值表示**闸门是否放行**
+	 * （不等于已写进管道：未 online 时 `send()` 丢弃），口径同 `scriptSet()` 的第一行注释。
+	 * **故意不进 `resend()`**：这是一句「现在给我一份快照」的按需请求，重连时补发一份**上个连接**的
+	 * Z 序列表比不发更糟（用户会钉到一个已经不在的窗口上）。设置页重开或点刷新会再要一次。
+	 */
+	windowListReq(): boolean {
+		if (!this.windowTargetAllowed) return false;
+		return this.send(MessageType.WindowListReq, "window.list.req", {});
+	}
+
+	/**
+	 * 钉住 / 解除钉住演示窗口（批 6B，`window.target.set` 0x15）。`hwnd = null` = 解钉回自动跟随
+	 * （协议里的 None，`window.rs:72`），不是「撤回这次请求」。返回值同上：只表示闸门放行。
+	 * 与 `scriptSet()` 的另一处区别：窗口目标**没有代际可分配**——Rust 侧是幂等的单值写入
+	 * （`native/crates/gs-sidecar/src/stage_target.rs:38` 的 `set_target`），故只需记最后一个值，
+	 * 重复补发也无害。句柄的存活与可捕获性判定全在 sidecar 侧，本层不校验、也不碰标题。
+	 */
+	windowTargetSet(hwnd: number | null): boolean {
+		if (!this.windowTargetAllowed) return false;
+		this.lastWindowTarget = hwnd;
+		const body: WindowTargetSetBody = { hwnd };
+		return this.send(MessageType.WindowTargetSet, "window.target.set", body);
+	}
+
+	/** 当前钉住意图（`null` = 自动跟随）。设置页初值与 `resend()` 都读它；标量无需返回副本。 */
+	lastWindowTargetPayload(): number | null {
+		return this.lastWindowTarget;
+	}
+
 	acked(replyTo: number): void {
 		this.pendingAcks.delete(replyTo); // 送达确认（骨架只做簿记）
 	}
@@ -275,6 +320,22 @@ export class Outbox {
 			if (this.send(MessageType.ScriptSet, "script.set", this.lastScript)) {
 				this.scriptSentGen = this.lastScript.gen;
 			}
+		}
+		// 批 6B：钉住的演示窗口排在最末补发。这一条与上面的 `script.set` **理由相反**，别把那边的口径抄过来：
+		// 脚本有**设置来源**——`index.ts` 的 online 边沿会跑 `onSettingsChanged()` → `dispatchScript()`
+		// 重发一帧，所以本分支在重连路径上通常是无操作、只是「离线期间改过」的兜底。钉住值没有这种来源：
+		// 它不进 settings（ADR-0009 补充 5：跨重启不持久化，HWND 不跨进程有效），控制面里唯一的副本
+		// 就是 `lastWindowTarget`，`resend()` 是它唯一的再送达路径。
+		// 具体对上谁：钉住态在 sidecar 侧是**进程级**单份 `PROC_TARGET`，换连接不会丢
+		// （`native/crates/gs-sidecar/src/stage_target.rs:14-15`「重连会新建 StageControl，而已选定的
+		// 演示窗口不该随连接生命周期丢失」）——真正会丢的是 sidecar **进程**被重拉（崩溃恢复、托盘重试、
+		// 总开关重开走到 `spawnChild`）：新进程 `PROC_TARGET` 归 0 即自动跟随，而这边还记着用户钉过谁。
+		// 不补发的表现就是「重连一次，演示窗口静默跟丢」，且 UI 上看不出区别。
+		// 同进程重连时这一帧是幂等重写同一个句柄（`set_target` 单值写入），无害，故不记代际也不去重。
+		// 反过来说 `window.list.req` 不补发（见该方法注释）：请求是「此刻给我一份快照」，
+		// 补一份上个连接的 Z 序列表比不发更糟。
+		if (this.windowTargetAllowed && this.lastWindowTarget !== null) {
+			this.send(MessageType.WindowTargetSet, "window.target.set", { hwnd: this.lastWindowTarget });
 		}
 	}
 }

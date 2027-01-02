@@ -31,6 +31,8 @@ import {
 	onScriptStatus,
 	onSettingsChanged,
 	onSpotShownEdge,
+	onWindowInvalidated,
+	onWindowList,
 	resetSpotEdgeState,
 	resetScriptDispatchState,
 	t,
@@ -140,6 +142,20 @@ function bootstrap(): void {
 		appState.sidecar.on("scriptStatus", (info) => {
 			console.log(`[main] script.status state=${info.state} gen=${info.gen}`);
 			onScriptStatus(info);
+		});
+		// 批 6B：候选窗口快照（`window.list`）。日志只有 `count=`/`foregroundHwnd=`/`seq=`——
+		// 条目里的 `title` 属屏幕内容范畴，AGENTS.md 安全基线与 ADR-0009 补充 6 都要求不落
+		// （`process` 允许落，但这条每收一次列表就一行，够了，不铺）。
+		appState.sidecar.on("windowList", (info) => {
+			const fg = info.foregroundHwnd; // 0 = sidecar 当下取不到前台窗口
+			console.log(`[main] window.list count=${info.windows.length} foregroundHwnd=${fg} seq=${info.seq}`);
+			onWindowList(info);
+		});
+		// 批 6B：钉住的目标没了（`window.invalidated`）。对面已自行回退自动跟随，这里只转发与记日志；
+		// 载荷两个字段都是枚举量（句柄 + 原因），没有标题，可以落。
+		appState.sidecar.on("windowInvalidated", (info) => {
+			console.log(`[main] window.invalidated hwnd=${info.hwnd} reason=${info.reason}`);
+			onWindowInvalidated(info);
 		});
 		appState.sidecar.start();
 	} else {

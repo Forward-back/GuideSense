@@ -9,7 +9,7 @@ import { resolveToolbarVisibility } from "./toolbar-policy.js";
 import { SPOT_BAND_REASSERT_MS, needsTopmostBandReassert, spotEdgeKey } from "./spotlight-policy.js";
 import { magnifierShapeSpec, spotStyleParams } from "./shape-policy.js";
 import type { HotkeyHandlers } from "./hotkeys.js";
-import type { AppSnapshotDto, ScriptStatusDto, SidecarSnapshotDto, ToolStateDto } from "@guidesense/preload/out/channels.js";
+import type { AppSnapshotDto, ScriptStatusDto, SidecarSnapshotDto, ToolStateDto, WindowInvalidatedDto, WindowListDto } from "@guidesense/preload/out/channels.js";
 import type { AnnotationHistory } from "./annotation/history.js";
 import type { SettingsStore } from "./settings.js";
 import type { SidecarSupervisor } from "./sidecar/supervisor.js";
@@ -50,6 +50,11 @@ export function offlineSnapshot(): SidecarSnapshotDto {
 		windowsEdition: null,
 		degraded: [],
 		scriptStatus: null,
+		// 批 6B：候选窗口与钉住态在 sidecar 没起来时一律空着（`windowTarget:null` = 自动跟随，
+		// 与「还没握手」在 UI 上都该按「不可选」处理，判据看 `capabilities.windowTarget === true`）。
+		windowList: null,
+		windowInvalidated: null,
+		windowTarget: null,
 	};
 }
 
@@ -219,6 +224,29 @@ export function onScriptStatus(info: ScriptStatusDto): void {
 }
 
 /**
+ * 批 6B：sidecar 回过候选窗口快照（`window.list`）→ 转发给渲染层。
+ * 与 `onScriptStatus` 同两条路：专用通道给已打开的设置页，快照给稍后才打开的那一页。
+ * 本层**不打日志**——条目里的 `title` 属屏幕内容范畴（AGENTS.md 安全基线 + ADR-0009 补充 6），
+ * 要打的只有 `count=`，那一句在 `index.ts` 的订阅处。也不在这里做排序/过滤/置灰判断：
+ * 载荷已在 `frames.ts` 的 `windowListFromPayload()` 收口，「怎么摆」是设置页的事。
+ */
+export function onWindowList(info: WindowListDto): void {
+	appState.windows?.broadcast(IPC_CHANNELS.windowListChanged, info);
+	emitState();
+}
+
+/**
+ * 批 6B：sidecar 报钉住目标已失效（`window.invalidated` 边沿）→ 转发。
+ * 对面已经自己回退成自动跟随，所以这里**不做任何补救**：不重发 `window.target.set`、
+ * 不清 `Outbox` 的钉住意图（清了用户就不知道自己刚才选的是哪个，见 `status.ts` 的 `windowInvalidated`）。
+ * 载荷只有 `hwnd` + `reason`（无标题），日志在 `index.ts` 打这两个枚举量。
+ */
+export function onWindowInvalidated(info: WindowInvalidatedDto): void {
+	appState.windows?.broadcast(IPC_CHANNELS.windowInvalidated, info);
+	emitState();
+}
+
+/**
  * 聚光上屏后重排本进程置顶带的待办定时器（合并连发，见 `onSettingsChanged` 处注释）。
  * 只保留最后一次性待办：sidecar 重连后 `index.ts` 会再走一遍 `onSettingsChanged`，
  * 层被重建时同样靠这里补排，故无需另设重连钩子。
@@ -381,6 +409,30 @@ export function buildIpcDeps(): IpcDeps {
 		// 通道名沿用 overlay.setInteractive（preload API 不变），语义升级为 FR-15 标注态请求
 		setOverlayInteractive: setAnnotationMode,
 		getSidecar: () => appState.sidecar?.getSnapshot() ?? offlineSnapshot(),
+		// 批 6B：两条窗口 invoke 共用三态回话而不是布尔——`sidecar not started` = supervisor 还没建，
+		// `no windowTarget capability` = `Outbox` 的闸门没过（老 sidecar），`sidecar offline` = 只有枚举
+		// 请求卡这一条。设置页要把「不支持」与「已受理」分开显示，否则用户点了按钮什么都没发生却
+		// 看不到原因。门面返回值本身只表示**闸门放行**（同 `Outbox.scriptSet` 的口径），帧是否真进管道看在线态。
+		requestWindowList: () => {
+			const sup = appState.sidecar;
+			if (!sup) return { ok: false, error: "sidecar not started" };
+			// 枚举请求是一次性的：`Outbox.resend()` **不补发**它（补发等于让 sidecar 平白再扫一遍窗口，
+			// 且列表本就该由用户点「刷新」驱动），所以离线时这帧被丢弃后不会再来。
+			// 未 online 就直接回错，别让设置页拿着 ok 干等一条永不到来的 `window.list`。
+			if (sup.getSnapshot().status !== "online") return { ok: false, error: "sidecar offline" };
+			return sup.requestWindowList()
+				? { ok: true }
+				: { ok: false, error: "sidecar has no windowTarget capability" };
+		},
+		setWindowTarget: (hwnd) => {
+			const sup = appState.sidecar;
+			if (!sup) return { ok: false, error: "sidecar not started" };
+			// 钉住与枚举请求相反，**不要求**在线：意图落在 `Outbox.lastWindowTarget`，
+			// sidecar 起来后由 `resend()` 补发（见 `outbox.ts` 批 6B 注释）。离线期间改选不该丢。
+			return sup.setWindowTarget(hwnd)
+				? { ok: true }
+				: { ok: false, error: "sidecar has no windowTarget capability" };
+		},
 		toggleMirrorZoom: () => updateSettings({ "zoom.mirrorEnabled": !(appState.store?.get()["zoom.mirrorEnabled"] ?? false) }),
 		toggleMagnifier: () => updateSettings({ "magnifier.enabled": !(appState.store?.get()["magnifier.enabled"] ?? false) }),
 	};

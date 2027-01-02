@@ -38,6 +38,7 @@ pub mod stage;
 pub mod state;
 pub mod track;
 pub mod view;
+pub mod windowlist;
 
 pub use dpi::{
     get_window_dpi, logical_to_physical, physical_to_logical, scale_from_dpi,

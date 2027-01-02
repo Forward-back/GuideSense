@@ -13,6 +13,8 @@ import {
 	type ScriptStatusDto,
 	type SidecarSnapshotDto,
 	type ToolStateDto,
+	type WindowInvalidatedDto,
+	type WindowListDto,
 } from "./channels.js";
 
 type Unsub = () => void;
@@ -55,6 +57,19 @@ const api = {
 	/** 批 5C C3：脚本装载结果边沿（`script.status`）。设置页据此显示「生效中/装载失败/已停用+原因」。 */
 	onScriptStatusChanged: (cb: (i: ScriptStatusDto) => void): Unsub =>
 		on(IPC_CHANNELS.scriptStatusChanged, (p) => cb(p as ScriptStatusDto)),
+
+	// 批 6B 显式选定演示窗口。返回值只表示「请求已受理 / 意图已登记」（`IpcResultDto`）：
+	// 列表内容走 `onWindowListChanged` 的推送，钉住态可从快照的 `windowTarget` 复核。
+	// 校验（正整数或 null）在主进程 `ipc.ts` 的 `expectHwndOrNull`，这里只守通道名（文件头口径）。
+	requestWindowList: (): Promise<IpcResultDto> => ipcRenderer.invoke(IPC_CHANNELS.windowList),
+	setWindowTarget: (hwnd: number | null): Promise<IpcResultDto> =>
+		ipcRenderer.invoke(IPC_CHANNELS.windowTargetSet, hwnd),
+	/** 候选窗口快照到达（`window.list`）。标题在此过界到界面——只渲染，别写日志（ADR-0009 补充 6）。 */
+	onWindowListChanged: (cb: (i: WindowListDto) => void): Unsub =>
+		on(IPC_CHANNELS.windowListChanged, (p) => cb(p as WindowListDto)),
+	/** 钉住的目标已失效（`window.invalidated`）：sidecar 已回退自动跟随，设置页据此清选中态并说明原因。 */
+	onWindowInvalidated: (cb: (i: WindowInvalidatedDto) => void): Unsub =>
+		on(IPC_CHANNELS.windowInvalidated, (p) => cb(p as WindowInvalidatedDto)),
 
 	toggleMirrorZoom: (): Promise<IpcResultDto> => ipcRenderer.invoke(IPC_CHANNELS.zoomMirrorToggle),
 	toggleMagnifier: (): Promise<IpcResultDto> => ipcRenderer.invoke(IPC_CHANNELS.magnifierToggle),

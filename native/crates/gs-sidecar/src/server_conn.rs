@@ -124,6 +124,7 @@ impl Server {
             conn_stop.clone(),
             lens.clone(),
             fx.clone(),
+            stage.clone(),
         ));
         if want_hook {
             let (source, sink) = input::new_input_pump(input::CHANNEL_CAP);
@@ -228,6 +229,7 @@ impl Server {
         conn_stop: Arc<AtomicBool>,
         lens: Arc<LensCtl>,
         fx: Arc<FxCtl>,
+        stage: Arc<StageControl>,
     ) -> JoinHandle<()> {
         let started = self.started;
         let frames = self.frames_emitted.clone();
@@ -302,6 +304,23 @@ impl Server {
                     }
                     Some(_) => {}
                     None => fx_bad = false,
+                }
+                // 批 6B（ADR-0009 决策 4）：钉住目标失效 → 回退自动 + 一次事件。
+                // 与放大镜/特效同一套「只在边沿推」写法；这里天然只报一次（`poll_target` 里
+                // 已把目标清成 0），所以不需要额外的 latch。停滞计数由 `poll_target` 自持。
+                let ss = stage.status_snapshot();
+                if let Some(ev) = crate::server_window::poll_target(
+                    &stage,
+                    ss.ready,
+                    ss.session_active,
+                ) {
+                    eprintln!(
+                        "[sidecar] 钉住舞台目标失效 → WindowInvalidated: {:?}",
+                        ev.reason
+                    );
+                    if send_outbound(&tx, &SidecarOutbound::WindowInvalidated(ev), 0, seq).is_err() {
+                        return;
+                    }
                 }
                 let h = build_health(&session, &view_state, started, &frames, None);
                 if send_outbound(&tx, &SidecarOutbound::Health(h), 0, seq).is_err() {
@@ -383,6 +402,13 @@ impl Server {
                 // `Some(true)`：本版本随 QuickJS 编入。控制面（`script-panel.tsx`）只在明确读到
                 // `true` 时才开自定义脚本区，`undefined`/`false` 一律按不可用隐藏（OCR 批 5C C3 中危）。
                 script_sandbox: Some(true),
+                // 批 6B：本批只落 **stage 侧**钉住数据面（`stage_target.rs` + 三处读取点），
+                // `window.list.req` / `window.target.set` 的 message_loop 臂与枚举还没接，
+                // 照实报 false——控制面按 `=== true` 才发上行 `window.*`（老 sidecar 收到
+                // 未知 kind 会 Fatal 断连）。臂落地时由那一批翻成 `Some(true)`。
+                // 批 6B 落地：`window.list.req`/`window.target.set` 两臂已进 message_loop
+                // （`server_window.rs`），钉住目标的失效回退由心跳轮询驱动 ⇒ 报 true。
+                window_target: Some(true),
             },
             windows_edition: self.cfg.windows_edition.clone(),
             degraded,

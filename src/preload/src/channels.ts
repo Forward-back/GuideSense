@@ -6,7 +6,7 @@
  * preload 包，`src/main/src/ipc.ts` 从这里 import——仍是"单一 const 对象"。
  */
 
-import type { ScriptState, SettingIssue, Settings } from "@guidesense/shared";
+import type { ScriptState, SettingIssue, Settings, WindowInvalidReason, WindowListEntry } from "@guidesense/shared";
 
 export const IPC_CHANNELS = {
 	stateGet: "state.get",
@@ -25,6 +25,15 @@ export const IPC_CHANNELS = {
 	sidecarStatusChanged: "sidecar.status.changed",
 	/** 批 5C C3：`script.status` 边沿转发（只推给设置页显示；正文与原因一律不落日志）。 */
 	scriptStatusChanged: "script.status.changed",
+	/** 批 6B：请求一次候选窗口枚举（invoke）。列表**不在这个 invoke 的返回值里**——
+	 * 同步只能带回闸门/在线态，条目要等 sidecar 回 `window.list` 帧，走下面那条推送。 */
+	windowList: "window.list",
+	/** 批 6B：钉住舞台目标（invoke）。参数 `null` = 取消钉住，回到自动跟随前台窗口。 */
+	windowTargetSet: "window.target.set",
+	/** 批 6B：`window.list` 边沿转发给设置页。标题只在这一步过界到界面，不得落日志。 */
+	windowListChanged: "window.list.changed",
+	/** 批 6B：`window.invalidated` 边沿转发（sidecar 已自行回退自动跟随，这里只清 UI 选中态）。 */
+	windowInvalidated: "window.invalidated",
 	zoomMirrorToggle: "zoom.mirror.toggle",
 	magnifierToggle: "magnifier.toggle",
 } as const;
@@ -74,6 +83,12 @@ export interface CapabilitiesDto {
 	 * 设置页判据必须是 `=== true` 才开自定义脚本区（OCR 批 5C C3 中危）。
 	 */
 	scriptSandbox?: boolean;
+	/**
+	 * 批 6B：显式选定演示窗口在场（真源 `native/crates/gs-protocol/src/messages.rs` 的
+	 * `window_target: Option<bool>`）。**可选**同上面 `scriptSandbox`：老 sidecar 缺这个键 →
+	 * `undefined`，主进程判据一律 `=== true`（`supervisor.ts` 的 ack 处），设置页据此才显示窗口选择区。
+	 */
+	windowTarget?: boolean;
 }
 
 export interface SidecarSnapshotDto {
@@ -88,6 +103,12 @@ export interface SidecarSnapshotDto {
 	degraded: DegradeInfoDto[];
 	/** 批 5C C3：最近一次脚本装载结果；`null` = 这条连接还没回过（含「没启用脚本」）。 */
 	scriptStatus: ScriptStatusDto | null;
+	/** 批 6B：这条连接最近一次的候选窗口快照；`null` = 还没回过（含「没请求过」）。 */
+	windowList: WindowListDto | null;
+	/** 批 6B：最近一次目标失效通知；`null` = 这条连接没失效过。不随「重新选一个」清除，见其定义处。 */
+	windowInvalidated: WindowInvalidatedDto | null;
+	/** 批 6B：当前钉住的 HWND，`null` = 自动跟随。真相源 `Outbox.lastWindowTarget`（不是 sidecar 回读）。 */
+	windowTarget: number | null;
 }
 
 export interface DegradeInfoDto {
@@ -109,6 +130,29 @@ export interface ScriptStatusDto {
 	/** 对应哪一次 `script.set`（控制面自增，用于把报错对回那次保存）。 */
 	gen: number;
 	reason: string | null;
+}
+
+/**
+ * 候选窗口快照（批 6B，`window.list` 帧的界面侧形状）。条目直接用生成物 `WindowListEntry`
+ * （真相源 `native/crates/gs-protocol/src/window.rs:44`）——Rust 侧改字段时这里跟着编译报错。
+ * 口径三条：`title` 属屏幕内容范畴，只渲染、**不得写日志**（ADR-0009 补充 6）；`process` 可落日志；
+ * `unfit` 非空 = 列出但**不可当选**，UI 置灰给原因而不是过滤掉（ADR-0009 决策 3）。
+ * `foregroundHwnd` 为 0 = sidecar 当下取不到前台窗口（此时没有「自动」可标）；
+ * `seq` 单调递增，用于丢弃乱序到达的旧快照（同 `annotation.render.sync` 的口径）。
+ */
+export interface WindowListDto {
+	windows: WindowListEntry[];
+	foregroundHwnd: number;
+	seq: number;
+}
+
+/**
+ * 钉住目标失效（批 6B，`window.invalidated` 边沿）。sidecar 已经自己回退成自动跟随，
+ * 控制面不做补救，只把「哪个句柄、为什么」透给设置页清选中态（`reason` 真相源 `window.rs:90`）。
+ */
+export interface WindowInvalidatedDto {
+	hwnd: number;
+	reason: WindowInvalidReason;
 }
 
 export interface AppSnapshotDto {
@@ -148,6 +192,12 @@ export const RENDERER_METHODS = [
 	"getSidecarStatus",
 	"onSidecarStatus",
 	"onScriptStatusChanged",
+	// 批 6B：显式选定演示窗口。`requestWindowList`/`setWindowTarget` 是 invoke，
+	// 另两个是订阅推送（列表到达、目标失效）。加方法必须同步这里，否则 helper 层放行而桥层拒绝。
+	"requestWindowList",
+	"setWindowTarget",
+	"onWindowListChanged",
+	"onWindowInvalidated",
 	"toggleMirrorZoom",
 	"toggleMagnifier",
 ] as const;

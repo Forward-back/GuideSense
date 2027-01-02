@@ -40,4 +40,11 @@ inputHooks: boolean,
  * （`src/main/src/sidecar/types.ts:27` 的手写镜像声明才标 `?:`），别把 `null`/`undefined`
  * 当默认可用（OCR 批 5C C3 中危）。
  */
-scriptSandbox: boolean | null, };
+scriptSandbox: boolean | null, 
+/**
+ * 是否支持**显式选定演示窗口**（`window.list.req` / `window.target.set` /
+ * `window.list` / `window.invalidated` 四条消息，§8.2，批 6B）。
+ * 同样取 `Option<bool>`：老 sidecar 的 `hello_ack` 没这个键，`bool` 会让整条 ack 解析失败；
+ * 消费方一律 `=== true` 才发上行 `window.*`（老 sidecar 收到未知 type 会回 `Fatal` 断连）。
+ */
+windowTarget: boolean | null, };

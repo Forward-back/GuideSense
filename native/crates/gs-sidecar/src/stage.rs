@@ -21,6 +21,8 @@
 //! 整个线程体，失败→status 降级+eprintln，库/服务代码零 panic 外溢）。
 //! 世代闸门（P1 OCR）：每次 enable 分配单调代；滞留/panic 的旧代线程不得再写共享
 //! status——teardown 收尾与完成信号均按代过滤，防覆写新代。
+//! 批 6B（ADR-0009）：捕获目标可由控制面显式钉住（`StageControl::set_target`，
+//! 0＝沿用上述「自动跟随前台」）。钉住态与「有效目标」判定在 `stage_target.rs`。
 //!
 //! 依赖说明（P1 修订）：sidecar 不依赖 `windows` crate，gs-win 也不 re-export windows
 //! 类型。HWND 经公开元组构造 `HWND(ptr)` / 读取 `.0` 传递——原 transmute_copy 布局桥
@@ -43,6 +45,8 @@ use gs_win::capture::{
 use gs_win::spring::Vec2;
 use gs_win::stage::{Stage, StagePlacement};
 use gs_win::view::frame_source_rect;
+
+use crate::stage_target;
 
 // ---------------------------------------------------------------------------
 // 窄 Win32 FFI（user32 四函数；sidecar 无 windows 依赖的替代）
@@ -97,6 +101,18 @@ pub fn foreground_hwnd() -> i64 {
     foreground_ptr() as i64
 }
 
+/// 批 6B「有效捕获目标」（i64 形态，与 `session_src` 比对用）：钉住时用钉住句柄，
+/// 未钉住时取当前前台窗口——默认未钉住，返回值与 `foreground_ptr() as i64` 逐位相同。
+fn effective_target() -> i64 {
+    stage_target::proc_target().effective(foreground_ptr() as i64)
+}
+
+/// 同上，裸指针形态（`probe_capture` / `try_start` 拿去建 item 与读几何）。
+/// 无目标时回 null，调用侧原有的 `is_null()` 分支语义不变。
+fn effective_ptr() -> *mut c_void {
+    effective_target() as *mut c_void
+}
+
 fn post_quit(hwnd: i64) {
     if hwnd != 0 {
         // SAFETY: hwnd 来自本线程创建的 StageWindow（存活至 WM_QUIT 处理或窗口销毁）；
@@ -143,7 +159,9 @@ pub fn probe_capture() -> CaptureProbe {
     if dpi_aware_failed() {
         notes.push("进程非 DPI 感知（SetProcessDpiAwareness 失败，捕获尺寸可能失真）".to_string());
     }
-    let fg = foreground_ptr();
+    // 批 6B：钉住时探测的是「即将被捕获的那个窗口」，否则能力位会说谎（前台是别的窗
+    // 而实际要捕的是钉住窗）。未钉住 ⇒ 原前台探测逻辑逐字不变。
+    let fg = effective_ptr();
     if !fg.is_null() {
         let p = CapturePipeline::probe_raw(fg as usize);
         if p.supported {
@@ -698,7 +716,11 @@ pub fn run_stage_loop(rt: &StageRuntime, gen: u64) {
                 eprintln!("[sidecar] stage session stopped (IDLE, 零帧率)");
             }
             if pipe.has_session() {
-                let fg = foreground_ptr() as i64;
+                // 批 6B（ADR-0009 决策 1）：**每帧**都要重取，故同样得尊重钉住值——
+                // 这里判的是「当前源是否还有效」，钉住时源就是那个 HWND，用户把前台
+                // 切去设置页点选窗口不该触发源丢失；改选新句柄则在此判不等 → 走既有
+                // source_lost→RETRY_DELAY→try_start 换源链。未钉住 ⇒ 逐帧跟前台，不变。
+                let fg = effective_target();
                 if fg == 0 || fg != rt.session_src_value() {
                     source_lost(
                         rt,
@@ -829,7 +851,9 @@ fn try_start(
     pending_first: &mut Option<(Option<Instant>, Instant)>,
     retry_at: &mut Option<Instant>,
 ) {
-    let fg = foreground_ptr();
+    // 批 6B：会话**建立**时的目标（与帧循环同源，钉住即锁窗）。null 只可能出现在
+    // 未钉住且无前台时 ⇒ 下面的「无前台窗口」重试臂与 REASON_NO_FOREGROUND 文案照旧。
+    let fg = effective_ptr();
     if fg.is_null() {
         // 批 2 预备：失败不静默（批 1 OCR 同款口径）。这条原先只写 status 不打日志，
         // `GetForegroundWindow=0`（无交互桌面）时表现为「静默重试 500ms×N 直到超时」，

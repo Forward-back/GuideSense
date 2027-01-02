@@ -3,7 +3,7 @@
  *
  * ⚠ 本文件 MessageType 是 TS 侧唯一枚举处，必须与
  *   native/crates/gs-protocol/src/{kind.rs(MsgKind::code),consts.rs} 逐值一致：
- *   0x01..=0x13 上行（Electron → sidecar），0x80..=0x8B 下行（sidecar → Electron）。
+ *   0x01..=0x15 上行（Electron → sidecar），0x80..=0x8D 下行（sidecar → Electron）。
  *   漂移由 scripts/check-protocol.mjs 与 tests/integration/sidecar.test.ts 拦截。
  *   新增消息只允许在既有表追加编码值，已分配值永不复用（线兼容）。
  *
@@ -16,7 +16,7 @@
  */
 
 import { HEADER_BYTES, MAX_PAYLOAD_BYTES, PROTOCOL_MAGIC, PROTOCOL_VERSION } from "@guidesense/shared";
-import type { ScriptState } from "@guidesense/shared";
+import type { ScriptState, WindowInvalidReason, WindowUnfitReason } from "@guidesense/shared";
 
 /** 帧头 type 字节码表（键 = camel 名，值 = native MsgKind::code()）。 */
 export const MessageType = {
@@ -40,6 +40,11 @@ export const MessageType = {
 	ShapeSet: 0x12,
 	/** 批 5C C3：用户特效脚本装载（`script.set`，kind.rs:101）。正文只走这条，不进 config.update。 */
 	ScriptSet: 0x13,
+	/** 批 6B：请求列出可当选为舞台的顶层窗口（`window.list.req`，kind.rs:108）。载荷恒为 `{}`，
+	 *  应答走下行 `window.list`（0x8C）——按需快照，不是每拍。 */
+	WindowListReq: 0x14,
+	/** 批 6B：钉住/解除钉住演示窗口（`window.target.set`，kind.rs:109）。`hwnd:null` = 回自动跟随前台。 */
+	WindowTargetSet: 0x15,
 	HelloAck: 0x80,
 	InputShortcut: 0x81,
 	InputPassthrough: 0x82,
@@ -53,6 +58,10 @@ export const MessageType = {
 	FxSpotShown: 0x8a,
 	/** 批 5C C3：脚本装载结果边沿（`script.status`，kind.rs:113；只在边沿推，非每拍）。 */
 	ScriptStatus: 0x8b,
+	/** 批 6B：候选窗口快照（`window.list`，kind.rs:124）。按 Z 序自上而下，条数有上限。 */
+	WindowList: 0x8c,
+	/** 批 6B：钉住的目标已失效、sidecar 已自行回退自动跟随（`window.invalidated`，kind.rs:125）。 */
+	WindowInvalidated: 0x8d,
 } as const;
 export type MessageTypeId = (typeof MessageType)[keyof typeof MessageType];
 
@@ -82,6 +91,8 @@ const WIRE_NAMES: Readonly<Record<number, string>> = {
 	0x11: "shutdown",
 	0x12: "shape.set",
 	0x13: "script.set",
+	0x14: "window.list.req",
+	0x15: "window.target.set",
 	0x80: "hello_ack",
 	0x81: "input.shortcut",
 	0x82: "input.passthrough",
@@ -94,6 +105,8 @@ const WIRE_NAMES: Readonly<Record<number, string>> = {
 	0x89: "fatal",
 	0x8a: "fx.spot.shown",
 	0x8b: "script.status",
+	0x8c: "window.list",
+	0x8d: "window.invalidated",
 };
 export function wireName(code: number): string | undefined {
 	return WIRE_NAMES[code];
@@ -264,4 +277,126 @@ export function scriptStatusFromPayload(
 		text = cps.length > SCRIPT_REASON_IPC_MAX ? `${cps.slice(0, SCRIPT_REASON_IPC_MAX).join("")}…` : reason;
 	}
 	return { state: state as ScriptState, gen: typeof gen === "number" && Number.isFinite(gen) ? gen : 0, reason: text };
+}
+
+/** `window.invalidated` 的三种失效原因（真相源 `native/crates/gs-protocol/src/window.rs:90`，
+ *  生成物 `WindowInvalidReason.ts` 经 `@guidesense/shared` 再导出）。引用生成物而不是手抄串，
+ *  口径同上面的 `SCRIPT_STATES`：Rust 侧改变体时这里编译报错，不会静默丢帧。 */
+export const WINDOW_INVALID_REASONS: readonly WindowInvalidReason[] = ["closed", "minimized", "acquisitionFailed"];
+export type { WindowInvalidReason };
+
+/** 窗口「列出但不可当选」的原因：类型取自生成物（真相源
+ *  `native/crates/gs-protocol/src/window.rs:65` 的 `WindowUnfitReason`，serde camelCase，
+ *  `src/shared/src/protocol/generated/WindowUnfitReason.ts`）。下面的数组是它的**运行时**副本——
+ *  联合类型在运行时不存在，收口外部载荷时要靠它判成员（同上面 `SCRIPT_STATES` 的口径）。 */
+export const WINDOW_UNFIT_REASONS: readonly WindowUnfitReason[] = ["notCapturable", "zeroClient"];
+
+/** `window.list` 的条目数上限，镜像 `native/crates/gs-win/src/windowlist.rs:50` 的
+ *  `WINDOW_LIST_MAX`（Rust 侧枚举到条数即停，正常永不超出）。这里当**可信度**判据用：
+ *  超出即说明对面不是我们认识的枚举器（协议漂移或伪造），整帧判不可信，不做静默截断。 */
+export const WINDOW_LIST_MAX = 32;
+
+/** 收口后的 `window.list` 单条目（形状镜像生成物 `WindowListEntry.ts`）。
+ *  ⚠ `title` 属屏幕内容范畴（ADR-0009 补充 6）：只送渲染层显示，**不得进运行日志**；
+ *  `process` 是进程文件名，可落日志。 */
+export interface WindowListEntryInfo {
+	hwnd: number;
+	title: string;
+	process: string;
+	/** 客户区左上角，物理像素，**可为负**（副屏在主屏左侧，`window.rs:19`）。 */
+	origin: [number, number];
+	/** 客户区尺寸，物理像素，非负整数；0 合法（`unfit:"zeroClient"` 的条目就长这样）。 */
+	size: [number, number];
+	foreground: boolean;
+	/** 非 `null` = 列出但不可当选，渲染层据此置灰并显示原因（ADR-0009 决策 3）。 */
+	unfit: WindowUnfitReason | null;
+}
+
+/** 收口后的 `window.list` 快照（形状镜像生成物 `WindowList.ts`）。 */
+export interface WindowListInfo {
+	windows: WindowListEntryInfo[];
+	/** 自动模式正在跟随的前台窗口；`0` = 取不到前台（`window.rs:35`）。 */
+	foregroundHwnd: number;
+	/** 快照序号，语义同 `annotation.render.sync.seq`：乱序到达的旧快照由消费侧丢弃。 */
+	seq: number;
+}
+
+/** 收口后的 `window.invalidated`（批 6B）：sidecar 已判出钉住目标失效并自行回退自动跟随。
+ *  形状镜像生成物 `WindowInvalidated.ts`。`hwnd` 是失效那个句柄（供 UI 对回列表条目），
+ *  **不带标题**——协议就没发（`window.rs:82`），所以这条载荷天然可以整份落日志。 */
+export interface WindowInvalidatedInfo {
+	hwnd: number;
+	reason: WindowInvalidReason;
+}
+
+/** 坐标对收口：Rust 侧是 `(i32,i32)` / `(u32,u32)`，所以必须是**两个整数**。
+ *  `allowNegative=false` 用于 `size`（尺寸不可能为负）。形状不符返回 `null` 交给调用方整帧判死。 */
+function coordPairFromValue(value: unknown, allowNegative: boolean): [number, number] | null {
+	if (!Array.isArray(value) || value.length !== 2) return null;
+	const [a, b] = value as [unknown, unknown];
+	if (typeof a !== "number" || typeof b !== "number") return null;
+	if (!Number.isInteger(a) || !Number.isInteger(b)) return null;
+	if (!allowNegative && (a < 0 || b < 0)) return null;
+	return [a, b];
+}
+
+/** `window.list` 单条目收口。句柄判据：必须是**安全整数**且 `> 0`——协议里 `hwnd` 是 u64，
+ *  超出 2^53 的值经 JS 会静默变值（`window.rs:17`），拿它去钉住会钉错窗口，宁可不收。 */
+function windowEntryFromValue(value: unknown): WindowListEntryInfo | null {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+	const e = value as Record<string, unknown>;
+	if (typeof e.hwnd !== "number" || !Number.isSafeInteger(e.hwnd) || e.hwnd <= 0) return null;
+	// 标题与进程名可为**空串**（无标题窗口仍列出；进程名取不到时给空串，`window.rs:46/49`），
+	// 但字段本身必须在且是字符串——缺字段说明载荷漂移，不能拿 `undefined` 去渲染。
+	if (typeof e.title !== "string" || typeof e.process !== "string") return null;
+	const origin = coordPairFromValue(e.origin, true);
+	const size = coordPairFromValue(e.size, false);
+	if (!origin || !size) return null;
+	if (typeof e.foreground !== "boolean") return null;
+	// `unfit` 缺键/显式 null 都按「可当选」处理（serde 对 `Option` 出 `"unfit":null`）；
+	// 但**认不出的取值判整帧不可信**——静默归一成 null 会把一个不可捕获的窗口摆成可点选，
+	// 用户点下去只会换来一次 `acquisitionFailed`。
+	if (e.unfit === undefined || e.unfit === null) {
+		return { hwnd: e.hwnd, title: e.title, process: e.process, origin, size, foreground: e.foreground, unfit: null };
+	}
+	if (typeof e.unfit !== "string" || !(WINDOW_UNFIT_REASONS as readonly string[]).includes(e.unfit)) return null;
+	return { hwnd: e.hwnd, title: e.title, process: e.process, origin, size, foreground: e.foreground, unfit: e.unfit as WindowUnfitReason };
+}
+
+/**
+ * 读取 `window.list` 的载荷（批 6B）。口径同 `scriptStatusFromPayload`：帧体是从管道解出来的
+ * 外部输入，在编解码层收口成强类型，不让 `unknown` 渗进事件层。
+ * 判死（返回 `null`，绝不 throw）：`windows` 非数组 / 条目数超 `WINDOW_LIST_MAX` /
+ * 任一条目字段缺失或类型不符 / `hwnd<=0` 或超过 2^53 / `origin`、`size` 非整数对 / `size` 为负 /
+ * `foregroundHwnd` 非安全整数 / `unfit` 取值不认识。
+ * **整帧作废而不丢单条**：设置页要按这份列表决定钉住哪个 HWND，缺一条只是看不全，
+ * 而半收口的列表会让人钉到一个「对面根本没报过」的句柄上。
+ */
+export function windowListFromPayload(msg: Record<string, unknown>): WindowListInfo | null {
+	const { windows, foregroundHwnd } = msg as { windows?: unknown; foregroundHwnd?: unknown };
+	if (!Array.isArray(windows) || windows.length > WINDOW_LIST_MAX) return null;
+	const entries: WindowListEntryInfo[] = [];
+	for (const raw of windows) {
+		const entry = windowEntryFromValue(raw);
+		if (!entry) return null;
+		entries.push(entry);
+	}
+	// `foregroundHwnd` 允许 0（取不到前台，`window.rs:35`），但不允许负数与不安全值。
+	if (typeof foregroundHwnd !== "number" || !Number.isSafeInteger(foregroundHwnd) || foregroundHwnd < 0) return null;
+	const { seq } = msg as { seq?: unknown };
+	return { windows: entries, foregroundHwnd, seq: typeof seq === "number" && Number.isFinite(seq) ? seq : 0 };
+}
+
+/**
+ * 读取 `window.invalidated` 的载荷（批 6B）。口径同上，收口在编解码层。
+ * `hwnd` 非正安全整数 ⇒ `null`；`reason` 不在三值之内 ⇒ `null`（协议漂移时宁可什么都不提示，
+ * 也不能凭猜给出一条「你的演示窗口没了」的文案）。
+ */
+export function windowInvalidatedFromPayload(
+	msg: Record<string, unknown>,
+): WindowInvalidatedInfo | null {
+	const { hwnd, reason } = msg as { hwnd?: unknown; reason?: unknown };
+	if (typeof hwnd !== "number" || !Number.isSafeInteger(hwnd) || hwnd <= 0) return null;
+	if (typeof reason !== "string" || !(WINDOW_INVALID_REASONS as readonly string[]).includes(reason)) return null;
+	return { hwnd, reason: reason as WindowInvalidReason };
 }

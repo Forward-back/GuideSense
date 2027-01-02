@@ -5,7 +5,7 @@
  */
 
 import type { SidecarStatusWire } from "@guidesense/shared";
-import type { ScriptState } from "./frames.js";
+import type { ScriptState, WindowInvalidatedInfo, WindowListInfo } from "./frames.js";
 import type { Capabilities, DegradeInfo, RenderAnnotation, RegisteredWindow } from "./types.js";
 
 /**
@@ -41,6 +41,27 @@ export interface SidecarSnapshot {
 	 * 设置页初值读快照，之后靠 `fxScriptStatus` 事件刷新。换连接时在 supervisor 里清零。
 	 */
 	scriptStatus: ScriptStatusInfo | null;
+	/**
+	 * 批 6B：最近一次 `window.list` 快照（`null` = 这条连接还没回过）。口径照 `scriptStatus`：
+	 * 挂在快照上而不只走事件，是为了「用户在 sidecar 报过列表之后才打开设置页」也看得到候选；
+	 * 设置页初值读快照，之后靠 `windowList` 事件刷新。换连接/换进程在 supervisor 里清零——
+	 * **必须清零**：条目里的 `hwnd` 只在发它的那个 sidecar 进程里有意义，旧列表留在快照上，
+	 * 新进程起来后用户点一下就钉到一个野句柄。
+	 * ⚠ 条目含 `title`（屏幕内容，ADR-0009 补充 6）：这段载荷会进 `state.changed` 的快照，
+	 * 但**不得进运行日志**——`index.ts` 那边只打 `count=`/`hwnd=`/`reason=`。
+	 */
+	windowList: WindowListInfo | null;
+	/** 批 6B：最近一次 `window.invalidated`（`null` = 这条连接没报过失效）。只给 UI 清选中态 + 提示原因，
+	 *  载荷不含标题，可整份落日志。换连接清零（同上面的理由）。 */
+	windowInvalidated: WindowInvalidatedInfo | null;
+	/**
+	 * 批 6B：控制面当前认为钉住的 HWND（`null` = 自动跟随）。真相源是 `Outbox.lastWindowTarget`，
+	 * 不是 sidecar 回报——`WindowListEntry` 里**没有** `pinned` 字段（`window.rs:44`），
+	 * 设置页要还原「哪个条目是选中态」只能从这里读。`window.invalidated` 到后 sidecar 已回退自动，
+	 * 而这一格仍停在旧句柄（那是用户意图，解钉要么由用户点，要么由下一次 `setWindowTarget`），
+	 * 所以消费侧判「已失效」要连着 `windowInvalidated` 一起看，别只信它。
+	 */
+	windowTarget: number | null;
 }
 
 export interface SupervisorDeps {
@@ -81,4 +102,17 @@ export interface SupervisorEvents {
 	 * 让快照里的 `scriptStatus` 也跟着走一遍（设置页两条路都能拿到，不挑时机）。
 	 */
 	scriptStatus: [info: ScriptStatusInfo];
+	/**
+	 * 批 6B：候选窗口快照到达（`window.list` 0x8C 的应答）。只在用户请求时来一条（按需快照，
+	 * 非每拍），本层只收口字段并转发，「怎么排、置灰哪些、显示什么文案」由设置页决定。
+	 * 消费点同 `scriptStatus`：`index.ts` 订阅后 ① broadcast 到 `window.list.changed`
+	 * 给已打开的设置页，② `emitState()` 让快照里的 `windowList` 再走一遍。
+	 */
+	windowList: [info: WindowListInfo];
+	/**
+	 * 批 6B：钉住目标失效（`window.invalidated` 0x8D 的边沿）。sidecar 侧已经自己回退自动跟随后
+	 * 才发这一条，所以本层**不做**任何补救动作（不重发 `window.target.set`、不清钉住意图），
+	 * 只转发——清了会让用户的下一次「改回原来那个窗口」丢掉上下文。
+	 */
+	windowInvalidated: [info: WindowInvalidatedInfo];
 }

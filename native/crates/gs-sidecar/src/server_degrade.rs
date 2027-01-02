@@ -29,6 +29,8 @@ fn kind_name_of(v: &SidecarInbound) -> &'static str {
         SidecarInbound::SessionEnd(_) => "session.end",
         SidecarInbound::InputTextFocusSet(_) => "input.textFocus.set",
         SidecarInbound::WindowsRegister(_) => "windows.register",
+        SidecarInbound::WindowListReq(_) => "window.list.req",
+        SidecarInbound::WindowTargetSet(_) => "window.target.set",
         _ => "unknown",
     }
 }
