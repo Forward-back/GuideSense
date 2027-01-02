@@ -16,6 +16,12 @@ const skipBuild = args.includes("--no-build");
 // 才 `GS_SIDECAR_DEBUG=1`（首编约 1–2 分钟，增量快）。
 const sidecarDebug = process.env.GS_SIDECAR_DEBUG === "1";
 const sidecarProfile = sidecarDebug ? "debug" : "release";
+// 报数时对账用的一行：卡顿类反馈若没先确认档位，结论可能整体作废（见上面注释与
+// `docs/04-进度记录.md` 2027-01-02 性能条目——debug 与 release 差约 50 倍）。
+console.log(
+  `[dev] sidecar 档位：${sidecarProfile}` +
+    (sidecarDebug ? "（GS_SIDECAR_DEBUG=1，性能数值不得用于判门槛）" : "")
+);
 const RENDERERS = { overlay: 5173, toolbar: 5174, settings: 5175 };
 const children = [];
 let closing = false;
