@@ -60,6 +60,20 @@ pub fn hide_flag_from_json(v: &Value) -> (Option<bool>, Option<String>) {
 /// 口径：缺键/类型不符/非有限值一律**保留默认并记一条诊断**（讲解者宁可看到旧参数，
 /// 也不要看到特效消失）；越界值夹到端点并记诊断。未知键静默忽略——脚本通道（批 5C）
 /// 会带自己的键，在这里报错只会把合法参数一起作废。
+/// 环参数可表示的范围，**两条通道共用**：`fx.style.params`（这里）与用户脚本 `frame()` 的产出
+/// （`fxjs::marshal`）。上界与特效层缓冲对齐（OCR 批 5B 低危 14 的推导）：`fxpaint::side_logical`
+/// 的半尺寸上限 300 逻辑像素，最坏组合（内径 160 → 中心线 161、环宽 40 取半 20、幅度 0.5 → +80.5、
+/// 呼吸 2、抗锯齿余量约 3）约 266 仍装得下。脚本通道曾放到 4096/512，`apply_frame` 直接写进
+/// `RingStyle`，超界的环中心线落在缓冲之外 → 屏幕上什么都不画，而 `health.frames` 照跳、
+/// 设置页显示「生效中」——正是下方注释说不许出现的静默形态（OCR 批 5C C3 中危）。
+pub(crate) const RING_INNER_RADIUS_MAX: f64 = 160.0;
+pub(crate) const RING_THICKNESS_MIN: f64 = 1.0;
+pub(crate) const RING_THICKNESS_MAX: f64 = 40.0;
+pub(crate) const RING_AMPLITUDE_MAX: f64 = 0.5;
+pub(crate) const RING_LOBES_MAX: f64 = 24.0;
+/// 脚本产出的 `alpha` 与颜色 AA 都是 0..1，不算额外约束，写在这里只为两条通道同一处取值。
+pub(crate) const ALPHA_MAX: f64 = 1.0;
+
 pub fn style_from_json(v: &Value) -> (RingStyle, RippleStyle, Vec<String>) {
     let mut ring = RingStyle::default();
     let mut ripple = RippleStyle::default();
@@ -78,15 +92,15 @@ pub fn style_from_json(v: &Value) -> (RingStyle, RippleStyle, Vec<String>) {
         obj,
         KEY_INNER_RADIUS,
         0.0,
-        160.0,
+        RING_INNER_RADIUS_MAX as f32,
         &mut ring.inner_radius_logical,
         &mut notes,
     );
     read_clamped(
         obj,
         KEY_THICKNESS,
-        1.0,
-        40.0,
+        RING_THICKNESS_MIN as f32,
+        RING_THICKNESS_MAX as f32,
         &mut ring.thickness_logical,
         &mut notes,
     );
@@ -94,12 +108,12 @@ pub fn style_from_json(v: &Value) -> (RingStyle, RippleStyle, Vec<String>) {
         obj,
         KEY_AMPLITUDE,
         0.0,
-        0.5,
+        RING_AMPLITUDE_MAX as f32,
         &mut ring.amplitude,
         &mut notes,
     );
-    read_clamped(obj, KEY_LOBES, 0.0, 24.0, &mut ring.lobes, &mut notes);
-    read_clamped(obj, KEY_FREQUENCY, 0.0, 24.0, &mut ring.lobes, &mut notes);
+    read_clamped(obj, KEY_LOBES, 0.0, RING_LOBES_MAX as f32, &mut ring.lobes, &mut notes);
+    read_clamped(obj, KEY_FREQUENCY, 0.0, RING_LOBES_MAX as f32, &mut ring.lobes, &mut notes);
     // 设置页（settings.ts:56）与 PRD:159 用的是 frequency，所以它必须排在 lobes 之后：
     // 同帧两者都在时以 frequency 为准，别让别名把用户改的值盖掉。
     read_clamped(

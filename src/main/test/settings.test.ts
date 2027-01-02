@@ -8,7 +8,15 @@ import { mkdtempSync, existsSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { SETTING_DEFAULTS, SETTING_ENUMS, sanitizeSettings, settingFieldRange, type SettingKey } from "@guidesense/shared";
+import {
+	FX_SCRIPT_SOURCE_MAX_BYTES,
+	SETTING_DEFAULTS,
+	SETTING_ENUMS,
+	sanitizeSettings,
+	settingFieldRange,
+	utf8ByteLength,
+	type SettingKey,
+} from "@guidesense/shared";
 import { SettingsStore, loadSettingsFrom, saveSettingsTo } from "../src/settings.js";
 
 const dirs: string[] = [];
@@ -114,6 +122,62 @@ describe("sanitizeSettings", () => {
 		const bad = sanitizeSettings({ schemaVersion: "two" });
 		expect(bad.settings.schemaVersion).toBe(SETTING_DEFAULTS.schemaVersion);
 		expect(bad.issues.some((i) => i.key === "schemaVersion")).toBe(true);
+	});
+
+	// 批 5C C3：`fx.script` 是首个「布尔 + 长文本」的对象型键。正文属用户内容，
+	// 任何 issue 都不得带出正文（AGENTS.md 安全基线；issue 会随 IPC 回渲染层并可能进日志）。
+	it("fx.script 合法值原样往返，不产生 issue", () => {
+		const src = "function frame(t, dx, dy, speed, click) { return { color: '#57c1ff' }; }";
+		const { settings, issues } = sanitizeSettings({ "fx.script": { enabled: true, source: src } });
+		expect(settings["fx.script"]).toEqual({ enabled: true, source: src });
+		expect(issues).toEqual([]);
+	});
+
+	it("fx.script 出厂默认 = 关 + 空正文", () => {
+		expect(SETTING_DEFAULTS["fx.script"]).toEqual({ enabled: false, source: "" });
+		expect(sanitizeSettings({}).settings["fx.script"]).toEqual({ enabled: false, source: "" });
+	});
+
+	it("fx.script 布尔子字段类型不符 → invalid 并回落默认（旧对象键没有布尔分支，这里补上）", () => {
+		const { settings, issues } = sanitizeSettings({ "fx.script": { enabled: "yes", source: "" } });
+		expect(settings["fx.script"].enabled).toBe(false);
+		expect(issues.some((i) => i.key === "fx.script" && i.reason === "invalid")).toBe(true);
+	});
+
+	it("正文超字节上限整份拒绝（不截断装载），issue 只报字节数", () => {
+		const big = "x".repeat(FX_SCRIPT_SOURCE_MAX_BYTES + 1);
+		const { settings, issues } = sanitizeSettings({ "fx.script": { enabled: true, source: big } });
+		expect(settings["fx.script"].source).toBe("");
+		// reason 取 `invalid` 而非 `clamped`：超限是**整份丢弃**（装载的是空串），不是截断到上限；
+		// `to` 写实际结果值，设置页据此显示「已回退为空」，别让「夹取到 262144」这种文案骗人（批 5C C3 OCR）。
+		const issue = issues.find((i) => i.key === "fx.script" && i.reason === "invalid");
+		expect(issue).toBeDefined();
+		expect(issue!.from).toBe(`${FX_SCRIPT_SOURCE_MAX_BYTES + 1} bytes`);
+		expect(issue!.to).toBe("");
+		expect(JSON.stringify(issues)).not.toContain("xxxx");
+	});
+
+	it("上限内的多字节正文按 UTF-8 计长放行（中文脚本不被误拒）", () => {
+		const src = "// 中文注释\nfunction frame(){return{};}";
+		expect(utf8ByteLength(src)).toBeGreaterThan(src.length);
+		const { settings, issues } = sanitizeSettings({ "fx.script": { enabled: true, source: src } });
+		expect(settings["fx.script"].source).toBe(src);
+		expect(issues).toEqual([]);
+	});
+
+	it("整键收到非对象（正文字符串）时 issue 不回显内容", () => {
+		const { settings, issues } = sanitizeSettings({ "fx.script": "秘密正文" });
+		expect(settings["fx.script"]).toEqual({ enabled: false, source: "" });
+		const issue = issues.find((i) => i.key === "fx.script");
+		expect(issue?.reason).toBe("invalid");
+		expect(issue?.from).toBe("non-object:string");
+		expect(JSON.stringify(issues)).not.toContain("秘密正文");
+	});
+
+	it("子字段收到对象（里面可能有正文）时 issue 也只报类型", () => {
+		const { issues } = sanitizeSettings({ "fx.script": { source: { inner: "秘密正文" } } });
+		expect(issues.some((i) => i.key === "fx.script" && i.reason === "invalid")).toBe(true);
+		expect(JSON.stringify(issues)).not.toContain("秘密正文");
 	});
 
 	it("对象项逐字段合并：未知字段丢弃、负数夹到 0、类型不符记 invalid", () => {

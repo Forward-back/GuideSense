@@ -3,12 +3,12 @@
  * 从 index.ts 拆出——index 只做生命周期与接线，可读写的运行时状态集中在这里。
  */
 
-import { DRAW_STYLE, SETTING_DEFAULTS, translate, type Locale, type SettingIssue } from "@guidesense/shared";
+import { DRAW_STYLE, SETTING_DEFAULTS, translate, utf8ByteLength, type Locale, type SettingIssue } from "@guidesense/shared";
 import { IPC_CHANNELS, okIssueWrap, type IpcDeps } from "./ipc.js";
 import { resolveToolbarVisibility } from "./toolbar-policy.js";
 import { SPOT_BAND_REASSERT_MS, needsTopmostBandReassert, spotEdgeKey } from "./spotlight-policy.js";
 import type { HotkeyHandlers } from "./hotkeys.js";
-import type { AppSnapshotDto, SidecarSnapshotDto, ToolStateDto } from "@guidesense/preload/out/channels.js";
+import type { AppSnapshotDto, ScriptStatusDto, SidecarSnapshotDto, ToolStateDto } from "@guidesense/preload/out/channels.js";
 import type { AnnotationHistory } from "./annotation/history.js";
 import type { SettingsStore } from "./settings.js";
 import type { SidecarSupervisor } from "./sidecar/supervisor.js";
@@ -48,6 +48,7 @@ export function offlineSnapshot(): SidecarSnapshotDto {
 		appVersion: null,
 		windowsEdition: null,
 		degraded: [],
+		scriptStatus: null,
 	};
 }
 
@@ -116,6 +117,55 @@ export function onSettingsChanged(settings: AppSnapshotDto["settings"]): void {
 	else cancelBandReassert(); // 关聚光/关总开关：撤掉还没跑的待办，别为已销毁的压暗层白排一次层序
 	// 样式整体下发（含 frequency；sidecar 侧夹取并回 Degrade）。副本是为防调用方后续改对象。
 	appState.sidecar?.sendFxStyle({ ...settings["fx.ringParams"] });
+	// 批 5C C3：脚本走专用消息，且只在**生效值**变化时下发（见 `dispatchScript` 注释）。
+	dispatchScript(settings);
+	emitState();
+}
+
+/**
+ * 上一次下发给 sidecar 的**生效脚本正文**（批 5C C3）。`null` = 本进程还没发过任何 `script.set`。
+ * 记的是生效值（关掉开关时恒为 `""`），不是 `{enabled, source}` 两个字段：
+ * 「关着改文本」生效值不变，不该发（否则每敲一个键发一帧）；「开着改文本」与
+ * 「开关翻转（文本没动）」都会让生效值变化 ⇒ 发（owner 第九轮问答卡：`enabled=false` 发空串）。
+ */
+let lastScriptWanted: string | null = null;
+
+/** 批 5C C3：`fx.script` → `script.set`。校验/装载/超时停用都在 Rust 侧，这里只决定发不发。 */
+function dispatchScript(settings: AppSnapshotDto["settings"]): void {
+	const cur = settings["fx.script"];
+	// 只有空白的正文按空串处理：Rust 侧也是这么归一的（`fxjsslots.rs:24` 的 `!s.trim().is_empty()`），
+	// 控制面同口径才不会为「敲了个空格」发一帧、也不会让 outbox 里留着一条非 null 的空脚本。
+	const wanted = cur.enabled && cur.source.trim() !== "" ? cur.source : "";
+	if (wanted === lastScriptWanted) return;
+	// 出厂即关（从没发过 + 生效值为空）不发无谓帧：新起的 sidecar 本来就没有脚本。
+	// 这条也保证「启动回放 onSettingsChanged」（index.ts 上线时）不会为默认设置发一帧空脚本。
+	if (lastScriptWanted === null && wanted === "") {
+		lastScriptWanted = "";
+		return;
+	}
+	lastScriptWanted = wanted;
+	// 日志只落长度，不落正文（AGENTS.md 安全基线；`script.rs:3-8` 同口径）。
+	// 字节数用 shared 的 `utf8ByteLength`（与设置页计数同一口径，不再每次 new TextEncoder）。
+	// 必须打在 `sendScript` **之后**并看返回值：能力闸门关掉时对面根本不支持，一帧都没发出去，
+	// 先打「bytes=…」会把排障带偏成「已下发」（OCR 批 5C C3 收口轮）。
+	if (appState.sidecar?.sendScript(wanted)) {
+		console.log(`[main] script.set bytes=${utf8ByteLength(wanted)}`);
+	}
+}
+
+/** 测试/重开总开关时的复位口：清掉「上次生效值」，让下一次提交按需要重发。 */
+export function resetScriptDispatchState(): void {
+	lastScriptWanted = null;
+}
+
+/**
+ * 批 5C C3：sidecar 回报脚本装载结果（`script.status` 边沿）→ 转发给渲染层。
+ * 提示只落设置页（owner 第九轮问答卡）：这里不弹提示、不做工具条黄点，也**不落脚本内容与原因**
+ * （`reason` 可能含源码片段，见 `native/crates/gs-protocol/src/script.rs:7`）——日志由 `index.ts` 只打状态位。
+ * 两条路都给数据：专用通道给「已打开的设置页」实时刷新，快照给「稍后才打开的设置页」补上原因。
+ */
+export function onScriptStatus(info: ScriptStatusDto): void {
+	appState.windows?.broadcast(IPC_CHANNELS.scriptStatusChanged, info);
 	emitState();
 }
 

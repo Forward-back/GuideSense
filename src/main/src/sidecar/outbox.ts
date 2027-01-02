@@ -12,7 +12,24 @@
 
 import { MessageType } from "./frames.js";
 import type { SidecarClient } from "./client.js";
-import type { FxSetBody, FxStyleBody, MagnifierSetBody, RenderAnnotation, RegisteredWindow, ShapeSetBody } from "./types.js";
+import type { FxSetBody, FxStyleBody, MagnifierSetBody, RenderAnnotation, RegisteredWindow, ShapeSetBody, ScriptSetBody } from "./types.js";
+
+/**
+ * 送给 sidecar 的设置快照：**剥掉 `fx.script`**（批 5C C3）。
+ *
+ * 为什么必须剥：脚本正文是用户内容，而 `config.update` / `hello.settings` 这两条载荷会被
+ * sidecar 与控制面诊断整份写进运行日志——AGENTS.md 安全基线「日志不落屏幕内容与标注内容」
+ * 覆盖用户脚本（定案与推论见 `native/crates/gs-protocol/src/script.rs:3-8`）。owner 第九轮
+ * 问答卡因此把脚本单独走 `script.set`（0x13）。剥在这里而不是在调用方剥：`lastConfig` 一旦
+ * 带过正文，`resend()` 就会在重连时把它再发一遍，静默漏。
+ * 返回浅拷贝——不改动调用方传进来的设置对象（那是主进程的活动快照，还要进渲染层快照）。
+ */
+export function sidecarSettingsSnapshot(settings: Record<string, unknown>): Record<string, unknown> {
+	if (!("fx.script" in settings)) return settings;
+	const rest: Record<string, unknown> = { ...settings };
+	delete rest["fx.script"];
+	return rest;
+}
 
 export class Outbox {
 	private client: SidecarClient | null = null;
@@ -33,12 +50,35 @@ export class Outbox {
 	/** 最后一次形状请求（批 5C C1）。放大镜/特效形状存在 sidecar 线程里，重启即失忆，
 	 *  与放大镜同属「不补发就静默漂移」的一类，故这里记账、`resend()` 补发。 */
 	private lastShape = new Map<ShapeSetBody["target"], ShapeSetBody>();
+	/** 最后一次脚本请求（批 5C C3）。单槽合并同 `fxStyle`：快速连改只留最后一份，
+	 *  重连补发也只补最后一份——脚本正文可能几十 KB，逐份补发既没意义又白占控制队列。 */
+	private lastScript: ScriptSetBody | null = null;
+	/** `script.set` 的代际分配器（协议要求控制面自增，`gs-protocol/src/script.rs:29`）。
+	 *  **只在 `scriptSet()` 里加**，`resend()` 补的是同一份内容、必须沿用原 gen，
+	 *  否则重连补发会把 sidecar 已回报的那一代顶成新代，迟到的旧状态反而被判成新鲜。 */
+	private scriptGen = 0;
+	/** 本条连接上**真的发出去过**的脚本代际（OCR 批 5C C3 中危）。`null` = 这条连接还没发过。
+	 *  `resend()` 用它去重：online 边沿上 `dispatchScript()` 会先直发一次，紧接着的补发若不再查重，
+	 *  就等于把最多 256 KiB 的正文在管道上跑两遍，而且第一遍还抢在 `config.update`/`fx.style.params`
+	 *  之前——与下方补发顺序的注释正好相反。换绑连接时清零（`setClient`）。 */
+	private scriptSentGen: number | null = null;
+	/** 对面是否带 `script.set`（批 5C C3，OCR 中危 2）。由 `SidecarSupervisor` 在收到 `hello_ack`
+	 *  时按 `capabilities.scriptSandbox === true` 定档；默认放行，因为首连前根本没有对面可发。
+	 *  关掉时 `scriptSet()` 直接不动槽、不加代际——一份发不出去也不该记账的脚本，
+	 *  留着只会让「升级到带脚本能力的 sidecar」之后重放一个用户早已丢弃的草稿。 */
+	private scriptAllowed = true;
 	private pendingAcks = new Map<number, string>();
 
 	/** 换绑当前连接；tx seq 每客户端从 0 重启，旧连接的在途回执记账一律作废。 */
 	setClient(client: SidecarClient | null): void {
 		this.client = client;
 		this.pendingAcks.clear();
+		this.scriptSentGen = null;
+	}
+
+	/** 由 supervisor 在 `hello_ack` 后调用：对面不带脚本能力就掐掉这条通道（防 `Fatal` 断连）。 */
+	setScriptAllowed(allowed: boolean): void {
+		this.scriptAllowed = allowed;
 	}
 
 	private track(seq: number | null | undefined, label: string): void {
@@ -47,13 +87,17 @@ export class Outbox {
 
 	/** online 才直写；否则静默丢弃。凡被丢弃后又必须长期生效的消息，都要像下面几个方法一样留快照，
 	 * 由 resend() 补发——否则「静默丢弃」就变成「状态永久漂移」（config / render.sync / textFocus 三处）。 */
-	private send(code: number, kindTag: string, body: Record<string, unknown>): void {
-		if (!this.client || this.client.currentState !== "online") return;
+	private send(code: number, kindTag: string, body: Record<string, unknown>): boolean {
+		if (!this.client || this.client.currentState !== "online") return false;
 		this.track(this.client.sendKind(code, kindTag, body), kindTag);
+		return true;
 	}
 
-	updateConfig(settings: Record<string, unknown>): void {
+	updateConfig(raw: Record<string, unknown>): void {
 		this.configVersion += 1;
+		// 批 5C C3：剥掉 `fx.script` 再记账——`lastConfig` 同时是 `resend()` 的补发载荷，
+		// 脚本正文只能经 `scriptSet()` 走 `script.set`（理由见 `sidecarSettingsSnapshot`）。
+		const settings = sidecarSettingsSnapshot(raw);
 		this.lastConfig = settings;
 		this.send(MessageType.ConfigUpdate, "config.update", {
 			version: this.configVersion,
@@ -143,6 +187,37 @@ export class Outbox {
 		return hit ? structuredClone(hit) : null;
 	}
 
+	/**
+	 * 用户特效脚本（批 5C C3，专用消息 `script.set`，不进 config.update）。返回值表示**闸门是否
+	 * 放行**（不等于已写进管道：未 online 时 `send()` 丢弃并留给 `resend()`），调用方据此决定
+	 * 要不要打「已下发」日志——别让日志说没有发生过的事。
+	 * 合并口径同 `fxStyle`：单槽只留最后一份，重连补发也只补最后一份。
+	 * `source` 传空串即「回内置样式」——这里归一成 `null`（协议里 None 才是停用，
+	 * `""` 靠 sidecar 的 `trim` 兜底；显式发 null 让两条路径都落在同一个线上值）。
+	 */
+	scriptSet(source: string): boolean {
+		// 能力位闸门（批 5C C3，OCR 中危 2 的正解）：不带 `script.set` 的老 sidecar 收到 0x13 会
+		// 解码失败回 `Fatal{InvalidJson}` **断连**——比脚本不生效严重得多。闸门只放这一处：
+		// 设置页隐藏（`script-panel.tsx`）是体验，这里才是防断连的那道。
+		// 默认放行（首连前的设置改动照常入槽，ack 定档后由 `resend()` 决定发不发）。前提是靠
+		// `supervisor.ts` 的 ack 处理把 `setScriptAllowed()` 排在 `setStatus("online")` **之前**——
+		// `setStatus` 是同步 emit，online 边沿会立刻跑 `dispatchScript()`，顺序颠倒这道闸门就被绕过（OCR 批 5C C3 高危）。
+		if (!this.scriptAllowed) return false;
+		this.scriptGen += 1;
+		this.lastScript = { source: source === "" ? null : source, gen: this.scriptGen };
+		// 只有真的写进这条连接才记账：`send()` 在未 online 时静默丢弃，那种情况必须留给
+		// `resend()` 补（否则「离线时改的脚本」就永久丢了）。
+		const written = this.send(MessageType.ScriptSet, "script.set", this.lastScript);
+		if (written) this.scriptSentGen = this.scriptGen;
+		return true;
+	}
+
+	/** 最近一次脚本请求（返回副本，理由同 `lastMagnifierPayload`）。`gen` 让调用方能把
+	 *  回传的 `script.status` 对回「哪一次保存」（协议里的用途，`script.rs:27-28`）。 */
+	lastScriptPayload(): ScriptSetBody | null {
+		return this.lastScript ? { ...this.lastScript } : null;
+	}
+
 	acked(replyTo: number): void {
 		this.pendingAcks.delete(replyTo); // 送达确认（骨架只做簿记）
 	}
@@ -183,6 +258,22 @@ export class Outbox {
 			const payload = this.lastShape.get(target);
 			if (payload) {
 				this.send(MessageType.ShapeSet, "shape.set", payload);
+			}
+		}
+		// 批 5C C3：本分支是脚本补发的**兜底位**，排在固定序最末（config → render.sync → textFocus
+		// → magnifier → fx → fxStyle → shape → **script**），设计意图是「先发样式再发脚本」——
+		// 装载要读已就位的环半径/环宽做基准（`fxjs.rs` 的 `frame()`）。
+		// 但**重连路径上通常轮不到这里**：`index.ts` 的 online 边沿监听器先跑 `resetScriptDispatchState()`
+		// + `onSettingsChanged()` → `dispatchScript()` → `scriptSet()`，那一帧已经发出去并把
+		// `scriptSentGen` 追平，故本分支当场是无操作（OCR 批 5C C3 收口轮点出的注释与实现不一致）。
+		// 于是线上真实序往往是 `script.set` 抢在 `windows.register` / `config.update` 之前，
+		// 且每重连一次 `scriptGen` 自增一次（`scriptSet()` 干的），不是「沿用旧 gen」。
+		// 这无害：`fxloop.rs` 是逐帧把脚本结果并进当前 `RingStyle`，不依赖补发次序；renderer 也不拿
+		// `gen` 做匹配。真正需要本分支的是「离线期间改了脚本」——那次 `scriptSet()` 的 `send()` 返回
+		// false、`scriptSentGen` 没追平，上线后由这里按**同一个 gen**补发（同一次保存保持为同一次保存）。
+		if (this.scriptAllowed && this.lastScript && this.scriptSentGen !== this.lastScript.gen) {
+			if (this.send(MessageType.ScriptSet, "script.set", this.lastScript)) {
+				this.scriptSentGen = this.lastScript.gen;
 			}
 		}
 	}

@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { Outbox } from "../src/sidecar/outbox.js";
+import { Outbox, sidecarSettingsSnapshot } from "../src/sidecar/outbox.js";
 import { MessageType } from "../src/sidecar/frames.js";
 import type { ClientState, SidecarClient } from "../src/sidecar/client.js";
 
@@ -290,6 +290,135 @@ describe("形状请求（批 5C C1）", () => {
 		outbox.resend();
 		expect(sent.filter((s) => s.code === MessageType.ShapeSet)).toHaveLength(0);
 		expect(outbox.lastShapePayload()).toBeNull();
+	});
+});
+
+/**
+ * 批 5C C3：用户特效脚本。专用消息 `script.set`（0x13），单槽合并、进重连固定序的末尾，
+ * 且**正文不得跟着 `config.update` 一起进日志**（AGENTS.md 安全基线，`script.rs:3-8`）。
+ */
+describe("脚本请求（批 5C C3）", () => {
+	it("scriptSet 落帧：type/kind 标签正确，载荷是 {source, gen}", () => {
+		const { outbox, sent } = bind("online");
+		outbox.scriptSet("function frame(){return{};}");
+		expect(sent).toHaveLength(1);
+		expect(sent[0]!.code).toBe(MessageType.ScriptSet);
+		expect(sent[0]!.kind).toBe("script.set");
+		expect(sent[0]!.body).toEqual({ source: "function frame(){return{};}", gen: 1 });
+		expect(outbox.lastScriptPayload()).toEqual({ source: "function frame(){return{};}", gen: 1 });
+	});
+
+	it("空串编成 source:null（协议里 None 才是停用，别让 sidecar 靠 trim 猜）", () => {
+		const { outbox, sent } = bind("online");
+		outbox.scriptSet("function frame(){}");
+		outbox.scriptSet("");
+		expect(sent[1]!.body).toEqual({ source: null, gen: 2 });
+		expect(outbox.lastScriptPayload()).toEqual({ source: null, gen: 2 });
+	});
+
+	it("连发改脚本只补最后一份（合并去重），gen 用那次保存的", () => {
+		// 场景：sidecar 重启期间用户连改三版 → 补发三份会让 QuickJS 白装载两次
+		const { outbox } = bind("handshaking");
+		outbox.scriptSet("v1");
+		outbox.scriptSet("v2");
+		outbox.scriptSet("v3");
+		const late: Sent[] = [];
+		outbox.setClient(makeOnline(late));
+		outbox.resend();
+		const scripts = late.filter((s) => s.code === MessageType.ScriptSet);
+		expect(scripts).toHaveLength(1);
+		expect(scripts[0]!.body).toEqual({ source: "v3", gen: 3 });
+	});
+
+	it("重连补发不重分配 gen：补的是「同一次保存」，不是新的一次", () => {
+		const { outbox } = bind("online");
+		outbox.scriptSet("only");
+		const late: Sent[] = [];
+		outbox.setClient(makeOnline(late));
+		outbox.resend();
+		outbox.resend();
+		// 同一条连接上第二次 `resend()` 不再重放正文（256 KiB 双跑，且对面已经有了）；
+		// 记账口径是「这条连接已收到 gen N」，换连接时 `setClient()` 会清账 → 见下一例。
+		expect(late.filter((s) => s.code === MessageType.ScriptSet).map((s) => s.body.gen)).toEqual([1]);
+		expect(outbox.lastScriptPayload()!.gen).toBe(1);
+	});
+
+	it("换到新连接（sidecar 重启）后必须重放正文，gen 仍是同一次保存的 1", () => {
+		const { outbox } = bind("online");
+		outbox.scriptSet("only");
+		const first: Sent[] = [];
+		outbox.setClient(makeOnline(first));
+		outbox.resend();
+		expect(first.filter((s) => s.code === MessageType.ScriptSet)).toHaveLength(1);
+		// 对面进程换了，旧连接上「已收到」的账不能带过去。
+		const second: Sent[] = [];
+		outbox.setClient(makeOnline(second));
+		outbox.resend();
+		expect(second.filter((s) => s.code === MessageType.ScriptSet).map((s) => s.body.gen)).toEqual([1]);
+	});
+
+	it("从未发过脚本时 resend() 不多发一帧（出厂默认关，不该把空串当成用户意图）", () => {
+		const { outbox, sent } = bind("online");
+		outbox.resend();
+		expect(sent.filter((s) => s.code === MessageType.ScriptSet)).toHaveLength(0);
+		expect(outbox.lastScriptPayload()).toBeNull();
+	});
+
+	it("重连固定序：shape 之后才补 script，脚本排在最末", () => {
+		const { outbox } = bind("handshaking");
+		outbox.updateConfig({ "zoom.minScale": 1 });
+		outbox.fxSet(true, true, true);
+		outbox.fxStyle({ innerRadiusLogicalPx: 30 });
+		outbox.shapeSet("magnifier", { kind: "circle", cornerRadiusLogical: 0, starPoints: 5, starInnerRatio: 0.5, vertices: [] });
+		outbox.scriptSet("function frame(){}");
+		const late: Sent[] = [];
+		outbox.setClient(makeOnline(late));
+		outbox.resend();
+		const codes = late.map((s) => s.code);
+		expect(codes.indexOf(MessageType.ShapeSet)).toBeLessThan(codes.indexOf(MessageType.ScriptSet));
+		expect(codes.indexOf(MessageType.FxStyleParams)).toBeLessThan(codes.indexOf(MessageType.ScriptSet));
+		expect(codes[codes.length - 1]).toBe(MessageType.ScriptSet);
+	});
+
+	it("载荷读取器返回副本：改副本不得污染 resend 的补发内容", () => {
+		const { outbox } = bind("online");
+		outbox.scriptSet("real");
+		const p = outbox.lastScriptPayload();
+		p!.source = "篡改";
+		p!.gen = 999;
+		const late: Sent[] = [];
+		outbox.setClient(makeOnline(late));
+		outbox.resend();
+		expect(late.find((s) => s.code === MessageType.ScriptSet)!.body).toEqual({ source: "real", gen: 1 });
+	});
+
+	it("config.update 的载荷被剥掉 fx.script，其余键照旧（正文只走 script.set）", () => {
+		const { outbox, sent } = bind("online");
+		outbox.updateConfig({ enabled: true, "fx.script": { enabled: true, source: "秘密脚本正文" }, "zoom.minScale": 1 });
+		const cfg = sent[0]!.body.config as Record<string, unknown>;
+		expect(Object.hasOwn(cfg, "fx.script")).toBe(false);
+		expect(cfg["enabled"]).toBe(true);
+		expect(cfg["zoom.minScale"]).toBe(1);
+		expect(JSON.stringify(sent[0]!.body)).not.toContain("秘密脚本正文");
+	});
+
+	it("重连补发的 config 也是剥过的（同一份记账载荷，漏一次就等于把正文写进日志）", () => {
+		const { outbox } = bind("online");
+		outbox.updateConfig({ enabled: true, "fx.script": { enabled: true, source: "秘密" }, "zoom.minScale": 1 });
+		const late: Sent[] = [];
+		outbox.setClient(makeOnline(late));
+		outbox.resend();
+		const cfg = late.find((s) => s.code === MessageType.ConfigUpdate)!.body.config as Record<string, unknown>;
+		expect(Object.hasOwn(cfg, "fx.script")).toBe(false);
+		expect(JSON.stringify(late)).not.toContain("秘密");
+	});
+
+	it("sidecarSettingsSnapshot 不改原对象（主进程那份 settings 仍要有正文）", () => {
+		const raw = { enabled: true, "fx.script": { enabled: true, source: "x" } };
+		const cut = sidecarSettingsSnapshot(raw);
+		expect(Object.hasOwn(cut, "fx.script")).toBe(false);
+		expect(Object.hasOwn(raw, "fx.script")).toBe(true);
+		expect(sidecarSettingsSnapshot({ enabled: false })).toEqual({ enabled: false });
 	});
 });
 

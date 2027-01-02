@@ -245,6 +245,79 @@ input[type="color"]::-webkit-color-swatch {
 	width: 76px;
 }
 
+/* —— 「自定义特效脚本」区（批 5C C3）：只用本页已有令牌，与 `.subgrid`/`.subfield` 同族。
+   `.rowStack`：这一行右侧是多行块（开关 + 输入 + 状态），沿用 `.row` 的垂直居中会让左侧
+   字段名飘在半空，改成顶对齐。 —— */
+.rowStack {
+	align-items: flex-start;
+}
+
+.script {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-end;
+	gap: var(--gs-space-sm);
+	width: 420px;
+	min-width: 0;
+}
+
+.script .subfield {
+	align-items: flex-end;
+	width: 100%;
+}
+
+/* 输入面跟 `input[type="text"]` 同款（surface 底 + hairline + radius.md；focus 环由 raycast.css
+   的 :focus-visible 覆盖 textarea）。字号取 caption-md 13：阶梯上没有 11px，规范也明确不许低于
+   12（docs/05 §15），代码再小就读不动。等宽：令牌表里没有 mono 字体族（docs/05 全文无等宽令牌），
+   故只在本块用系统等宽栈，不动全局 `--gs-font-ui`——这条偏差要在批 5C C3 的批次报告里点名。 */
+.script textarea.scriptSource {
+	width: 100%;
+	min-height: 150px;
+	resize: vertical;
+	padding: var(--gs-space-sm);
+	background: var(--gs-surface);
+	border: 1px solid var(--gs-hairline);
+	border-radius: var(--gs-radius-md);
+	color: var(--gs-ink);
+	font-family: ui-monospace, Consolas, "Courier New", monospace;
+	font-size: var(--gs-text-caption-md);
+	line-height: 1.5;
+	transition: border-color 120ms ease;
+}
+
+.script textarea.scriptSource:hover {
+	border-color: var(--gs-hairline-strong);
+}
+
+.script textarea.scriptSource::placeholder {
+	color: var(--gs-ash);
+}
+
+/* 装载结果 / 字节数：三级文字，状态色只走文字、不做彩色底块（同 `.label .raw.issue` 的纪律）。 */
+.scriptNote {
+	font-size: var(--gs-text-caption-sm);
+	line-height: 1.4;
+	color: var(--gs-mute);
+	text-align: right;
+	word-break: break-word;
+}
+
+.scriptNote.ok {
+	color: var(--gs-success);
+}
+
+.scriptNote.bad {
+	color: var(--gs-danger);
+}
+
+/* 字节计数 / 「未保存」那一行是次要信息：颜色与 `.scriptNote` 基态相同（本来就是 mute 色），
+ * 差别只在与上面那条裁决行同屏时要更退一层。不写这条的话 `mute` 这个类名等于没定义
+ * （OCR 批 5C C3 收口轮）。 */
+.scriptNote.mute {
+	color: var(--gs-mute);
+	opacity: 0.78;
+}
+
 /* —— 顶部提示条：warning soft（15% 底 + 主色文字），红色斜纹带是 hero 专属，此处禁用 —— */
 .banner {
 	margin-bottom: var(--gs-space-lg);

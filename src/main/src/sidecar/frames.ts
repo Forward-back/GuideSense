@@ -3,7 +3,7 @@
  *
  * ⚠ 本文件 MessageType 是 TS 侧唯一枚举处，必须与
  *   native/crates/gs-protocol/src/{kind.rs(MsgKind::code),consts.rs} 逐值一致：
- *   0x01..=0x12 上行（Electron → sidecar），0x80..=0x8A 下行（sidecar → Electron）。
+ *   0x01..=0x13 上行（Electron → sidecar），0x80..=0x8B 下行（sidecar → Electron）。
  *   漂移由 scripts/check-protocol.mjs 与 tests/integration/sidecar.test.ts 拦截。
  *   新增消息只允许在既有表追加编码值，已分配值永不复用（线兼容）。
  *
@@ -16,6 +16,7 @@
  */
 
 import { HEADER_BYTES, MAX_PAYLOAD_BYTES, PROTOCOL_MAGIC, PROTOCOL_VERSION } from "@guidesense/shared";
+import type { ScriptState } from "@guidesense/shared";
 
 /** 帧头 type 字节码表（键 = camel 名，值 = native MsgKind::code()）。 */
 export const MessageType = {
@@ -37,6 +38,8 @@ export const MessageType = {
 	WindowsRegister: 0x10,
 	Shutdown: 0x11,
 	ShapeSet: 0x12,
+	/** 批 5C C3：用户特效脚本装载（`script.set`，kind.rs:101）。正文只走这条，不进 config.update。 */
+	ScriptSet: 0x13,
 	HelloAck: 0x80,
 	InputShortcut: 0x81,
 	InputPassthrough: 0x82,
@@ -48,6 +51,8 @@ export const MessageType = {
 	Health: 0x88,
 	Fatal: 0x89,
 	FxSpotShown: 0x8a,
+	/** 批 5C C3：脚本装载结果边沿（`script.status`，kind.rs:113；只在边沿推，非每拍）。 */
+	ScriptStatus: 0x8b,
 } as const;
 export type MessageTypeId = (typeof MessageType)[keyof typeof MessageType];
 
@@ -76,6 +81,7 @@ const WIRE_NAMES: Readonly<Record<number, string>> = {
 	0x10: "windows.register",
 	0x11: "shutdown",
 	0x12: "shape.set",
+	0x13: "script.set",
 	0x80: "hello_ack",
 	0x81: "input.shortcut",
 	0x82: "input.passthrough",
@@ -87,6 +93,7 @@ const WIRE_NAMES: Readonly<Record<number, string>> = {
 	0x88: "health",
 	0x89: "fatal",
 	0x8a: "fx.spot.shown",
+	0x8b: "script.status",
 };
 export function wireName(code: number): string | undefined {
 	return WIRE_NAMES[code];
@@ -223,4 +230,38 @@ export function spotShownFromPayload(
 	const { shown, gen } = msg as { shown?: unknown; gen?: unknown };
 	if (typeof shown !== "boolean") return null;
 	return { shown, gen: typeof gen === "number" && Number.isFinite(gen) ? gen : 0 };
+}
+
+/** `script.status` 的三态（真相源 `native/crates/gs-protocol/src/script.rs:35` 的 `ScriptState`，
+ *  生成物 `src/shared/src/protocol/generated/ScriptState.ts`，经 `@guidesense/shared` 再导出，
+ *  本文件只引用不派生：Rust 侧增删变体时生成物变化会在这里变成编译错误，而不是运行时静默丢帧
+ *  （OCR 批 5C C3 低危）。**没有** idle/ok：「恢复内置」sidecar 不回帧（`fxloop.rs` 只丢引擎并清
+ *  边沿记忆），未启用态由设置页自述。 */
+export const SCRIPT_STATES: readonly ScriptState[] = ["running", "rejected", "disabled"];
+export type { ScriptState };
+
+/** `reason` 送进 IPC 前的防御性上限。sidecar 已按 `SCRIPT_REASON_MAX_CHARS`=200 char 截
+ *  （script.rs:19/`clamp_reason`），这里取 2×：只防旧进程或漂移把整份脚本顶进渲染层，
+ *  不做二次语义处理——**`reason` 可能含源码片段，一律不得落运行日志**（script.rs:7）。 */
+const SCRIPT_REASON_IPC_MAX = 400;
+
+/**
+ * 读取 `script.status` 的载荷（批 5C C3）。口径同 `spotShownFromPayload`：帧体是从管道解出来的
+ * 外部输入，在编解码层收口成强类型，不让 `unknown` 渗进事件层。
+ * `state` 不在三态之内 ⇒ `null`（协议漂移时宁可什么都不显示，也不能猜成 `running` 骗用户「脚本生效了」）。
+ */
+export function scriptStatusFromPayload(
+	msg: Record<string, unknown>,
+): { state: ScriptState; gen: number; reason: string | null } | null {
+	const { state, gen, reason } = msg as { state?: unknown; gen?: unknown; reason?: unknown };
+	if (typeof state !== "string" || !(SCRIPT_STATES as readonly string[]).includes(state)) return null;
+	let text: string | null = null;
+	if (typeof reason === "string" && reason.length > 0) {
+		// 按**码点**截：`slice` 切 UTF-16 码元，400 恰好落在代理对中间（脚本回显的 emoji /
+		// 补充平面汉字）就会留下半个代理项，渲染层显示成替换字符。sidecar 侧也是按 char 截的
+		// （`clamp_reason`），两边口径一致（OCR 批 5C C3 低危）。
+		const cps = Array.from(reason);
+		text = cps.length > SCRIPT_REASON_IPC_MAX ? `${cps.slice(0, SCRIPT_REASON_IPC_MAX).join("")}…` : reason;
+	}
+	return { state: state as ScriptState, gen: typeof gen === "number" && Number.isFinite(gen) ? gen : 0, reason: text };
 }

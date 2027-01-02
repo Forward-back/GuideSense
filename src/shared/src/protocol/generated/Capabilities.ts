@@ -26,4 +26,18 @@ tracking: boolean,
  * 输入钩子已装且可用（`WH_MOUSE_LL` + `WH_KEYBOARD_LL`，批 3：随总开关装/摘）。
  * 为 false 时控制平面必须继续用 `globalShortcut` 兜底快捷键，避免两边都不生效。
  */
-inputHooks: boolean, };
+inputHooks: boolean, 
+/**
+ * 用户特效脚本沙箱可用（批 5C C3，`script.set`/`script.status` 这条通道）。
+ * 本版本随 QuickJS 一起编入，恒 true；位存在的意义在**跨版本**：老 sidecar 不带这个字段，
+ * 控制面必须把「读不到」当 false——设置页据此隐藏自定义脚本区，别把脚本发给不认的进程。
+ *
+ * 类型取 `Option<bool>` 而不是 `bool`，为的是**入站**方向：老 sidecar 的 `hello_ack` 里根本
+ * 没有这个键，`bool` 会在 serde 反序列化时直接报错（缺字段），整条 `hello_ack` 解析失败；
+ * `Option<bool>` + `#[serde(default)]` 才允许「读不到」。注意生成物是
+ * `scriptSandbox: boolean | null`——ts-rs 把 `Option` 出成**必填可空**，不是 TS 的可选属性，
+ * 所以类型层并不会强迫调用方判空，真正的纪律在那头：**消费方一律写 `=== true`**
+ * （`src/main/src/sidecar/types.ts:27` 的手写镜像声明才标 `?:`），别把 `null`/`undefined`
+ * 当默认可用（OCR 批 5C C3 中危）。
+ */
+scriptSandbox: boolean | null, };

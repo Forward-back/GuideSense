@@ -27,6 +27,13 @@ export type Settings = {
     smoothness: number;
     color: string;
   };
+  /**
+   * 批 5C C3：用户特效脚本沙箱。`enabled` 是**总闸**（关=不发脚本，sidecar 卸掉回到内置样式），
+   * `source` 是脚本文本，`""` 表示「用内置样式」（sidecar 侧把空白串也归一成 None）。
+   * 脚本只经专用消息 `script.set` 下发，**不进** `config.update` / hello 快照（剥离口 =
+   * `src/main/src/sidecar/outbox.ts` 的 `sidecarSettingsSnapshot`）。
+   */
+  "fx.script": { enabled: boolean; source: string };
   "capture.excludeFromCapture": boolean;
   "capture.sessionMode": "auto" | "alwaysOn";
   "system.launchAtLogin": boolean;
@@ -64,6 +71,10 @@ export const SETTING_DEFAULTS: Settings = {
     smoothness: 0.6,
     color: "#FF9500"
   },
+  // 批 5C C3 出厂默认：脚本关闭、正文空（owner 第九轮问答卡；PRD FR-06 是可选增强，
+  // 默认不开才符合「不写代码的讲解者一切照旧」）。关掉时控制面发 `source:null` 让 sidecar 卸引擎
+  // 回内置样式，`source` 里的内容仍留在设置里，用户重新打开即回上次那份。
+  "fx.script": { enabled: false, source: "" },
   "capture.excludeFromCapture": false,
   "capture.sessionMode": "auto",
   "system.launchAtLogin": false,
@@ -73,6 +84,42 @@ export const SETTING_DEFAULTS: Settings = {
 export type SettingKey = keyof Settings;
 
 export const SETTING_KEYS = Object.keys(SETTING_DEFAULTS) as SettingKey[];
+
+/**
+ * 脚本正文的 UTF-8 字节上限（批 5C C3）。与 sidecar 的
+ * `native/crates/gs-protocol/src/script.rs:15` `SCRIPT_SOURCE_MAX_BYTES` 同值：超限**整份拒绝**
+ * 回落空串，不截断装载——截断后的脚本语法多半已坏，明确拒绝比偷改用户代码诚实（同该文件注释的理由）。
+ * 控制面先夹一道是为了让设置页当场回报，而不是等 sidecar 回 `rejected`。
+ */
+export const FX_SCRIPT_SOURCE_MAX_BYTES = 256 * 1024;
+
+/** 复用的编码器：本函数在设置页每次按键与每次写入都会被调用，正文可达 256 KiB，
+ *  每调一次 `new TextEncoder()` 只是白增分配压力（OCR 批 5C C3 收口轮）。 */
+const UTF8_ENCODER = new TextEncoder();
+
+/** UTF-8 字节数（`TextEncoder` 在主进程与 renderer 都可用，不引依赖）。 */
+export function utf8ByteLength(text: string): number {
+  return UTF8_ENCODER.encode(text).length;
+}
+
+/**
+ * 只判「是否超过 `cap`」用的字节数（批 5C C3 收口轮）：累计一旦越过 `cap` 立即返回，不再整份
+ * 重编码。设置页的字节计数挂在 textarea 上，**每敲一个字都要跑一遍**，正文上限 256 KiB——
+ * 全量 `encode()` 在贴一大份脚本时会明显卡手，而 UI 只需要知道「超了没」。
+ * 返回值语义：`<= cap` 时是精确字节数；超过 `cap` 时是**越界处的**字节数（可能大于真实值截断点，
+ * 调用方只该用来判超限，别当精确长度显示）。需要精确值的地方（写盘校验、日志）用 [`utf8ByteLength`]。
+ */
+export function utf8ByteLengthCapped(text: string, cap: number): number {
+  // 每个 UTF-16 码元至少贡献 1 字节，故码元数已超上限就不必再算。
+  if (text.length > cap) return cap + 1;
+  let bytes = 0;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 0;
+    bytes += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+    if (bytes > cap) return bytes;
+  }
+  return bytes;
+}
 
 /**
  * 有取值范围的项：越界值在加载与写入时都要夹紧，不能直接透传给 sidecar。
@@ -194,13 +241,24 @@ export function sanitizeSettings(input: unknown): { settings: Settings; issues: 
         out[k] = raw;
       }
     } else if (
-      (k === "magnifier.sizeLogicalPx" || k === "fx.ringParams") &&
+      // 对象型键按 `typeof def` 判，不再手抄键名清单（抄的是 `magnifier.sizeLogicalPx` /
+      // `fx.ringParams` / `fx.script` 三个，与出厂值形态完全等价）。手抄的害处：以后新增对象型
+      // 设置项而忘了补进清单，它会静默掉进 `else` 分支被报成 `non-object`（OCR 批 5C C3 收口轮）。
+      typeof def === "object" &&
+      def !== null &&
       raw !== null &&
       typeof raw === "object"
     ) {
       out[k] = mergeShaped(def, raw, k, issues);
     } else if (raw !== undefined) {
-      issues.push({ key: k, reason: "invalid", from: raw, to: def });
+      // 对象型键收到非对象时，`from` 只报类型：脚本正文可能被当成 `fx.script` 递进来，
+      // 而 issue 会随 IPC 回到渲染层并可能被写进日志——安全基线要求不落用户内容（批 5C C3）。
+      issues.push({
+        key: k,
+        reason: "invalid",
+        from: typeof def === "object" ? `non-object:${typeof raw}` : raw,
+        to: def
+      });
     }
   }
   return { settings: out as unknown as Settings, issues };
@@ -230,9 +288,33 @@ function mergeShaped(
         out[field] = field === "color" ? value : Math.max(0, value);
       }
     } else if (typeof d === "string" && typeof value === "string") {
+      // 批 5C C3：`fx.script.source` 走同一条 string 分支，但正文受字节上限约束——超限整份拒绝
+      // 回落默认空串（sidecar 的 `SCRIPT_SOURCE_MAX_BYTES` 同口径，见 `script.rs:13-15`）。
+      // issue 的 `from` **不放正文**（可能几十 KB 且属用户内容，安全基线不落日志），只报字节数。
+      if (key === "fx.script" && field === "source") {
+        const bytes = utf8ByteLength(value);
+        if (bytes > FX_SCRIPT_SOURCE_MAX_BYTES) {
+          // 语义是「整份拒绝、回落默认空串」（下面 `continue` 不赋值），不是夹紧到 256 KiB。
+          // 报 `clamped` + `to: 262144 bytes` 会让用户以为「脚本被截到上限并已生效」
+          // （OCR 批 5C C3 中危）；`to` 给实际结果值（空串）。
+          issues.push({ key, reason: "invalid", from: `${bytes} bytes`, to: "" });
+          continue;
+        }
+      }
       out[field] = value;
-    } else if (typeof d === "number" || typeof d === "string") {
-      issues.push({ key, reason: "invalid", from: value, to: d });
+    } else if (typeof d === "boolean" && typeof value === "boolean") {
+      // 批 5C C3 新增：`fx.script` 是首个带布尔子字段的对象型设置。原先没有这条分支，
+      // 布尔子字段会静默落到「既不匹配也不报错」的空档（旧对象键的子字段全是 number/string）。
+      out[field] = value;
+    } else if (typeof d === "number" || typeof d === "string" || typeof d === "boolean") {
+      // `fx.script` 的子字段类型不符时，`from` 也只报类型：塞进来的可能是对象（里面装着正文），
+      // 而 issue 会随 IPC 回渲染层并可能被写进日志（安全基线，同 :227 的顶层口径）。
+      issues.push({
+        key,
+        reason: "invalid",
+        from: key === "fx.script" ? `${field}:${typeof value}` : value,
+        to: d
+      });
     }
   }
   return out;

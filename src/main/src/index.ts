@@ -28,9 +28,11 @@ import {
 	buildIpcDeps,
 	emitState,
 	onAnnotationsChanged,
+	onScriptStatus,
 	onSettingsChanged,
 	onSpotShownEdge,
 	resetSpotEdgeState,
+	resetScriptDispatchState,
 	t,
 	updateSettings,
 } from "./state.js";
@@ -110,6 +112,11 @@ function bootstrap(): void {
 				// 新连接（或新进程）的 `fx.spot.shown` 代际从头计，先清掉上一轮的去重键，
 				// 否则第一条边沿会被当成重复丢掉（见 `state.ts` 的 `resetSpotEdgeState`）。
 				resetSpotEdgeState();
+				// 脚本派发同理：新连接上的 sidecar 没有脚本，`lastScriptWanted` 若还留着上一次的
+				// 生效值，`dispatchScript` 会一直早退、这条连接就再也发不出 `script.set`
+				// （OCR 批 5C C3 低危）。重连补发目前靠 `Outbox.resend()` 兜着，但那是隐性耦合，
+				// 这里显式复位（见 `state.ts` 的 `resetScriptDispatchState`）。
+				resetScriptDispatchState();
 				onSettingsChanged(appState.store?.get() ?? SETTING_DEFAULTS);
 			}
 		});
@@ -127,6 +134,12 @@ function bootstrap(): void {
 			// 就说明还是 120ms 兜底在起作用。日志不落屏幕内容，只有两个状态位。
 			console.log(`[main] fx.spot.shown shown=${shown} gen=${gen}`);
 			onSpotShownEdge(shown, gen);
+		});
+		// 批 5C C3：脚本装载结果（`script.status`）只推设置页显示，不做工具条黄点、不弹提示。
+		// 日志刻意不打 `reason`——它可能含用户的脚本源码片段（AGENTS.md 安全基线：日志不落屏幕内容）。
+		appState.sidecar.on("scriptStatus", (info) => {
+			console.log(`[main] script.status state=${info.state} gen=${info.gen}`);
+			onScriptStatus(info);
 		});
 		appState.sidecar.start();
 	} else {

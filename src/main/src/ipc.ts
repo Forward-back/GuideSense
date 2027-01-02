@@ -94,7 +94,12 @@ export function registerIpc(deps: IpcDeps): () => void {
 	// 返回注销函数（quit 路径对称清理）
 	return () => {
 		for (const ch of Object.values(IPC_CHANNELS)) {
-			if (ch === IPC_CHANNELS.stateChanged || ch === IPC_CHANNELS.sidecarStatusChanged) continue;
+			// 推送通道没有 handler，跳过（否则 removeHandler 抛 "No handler registered"）。
+			if (
+				ch === IPC_CHANNELS.stateChanged ||
+				ch === IPC_CHANNELS.sidecarStatusChanged ||
+				ch === IPC_CHANNELS.scriptStatusChanged
+			) continue;
 			ipcMain.removeHandler(ch);
 		}
 	};

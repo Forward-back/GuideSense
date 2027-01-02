@@ -42,7 +42,7 @@ use crate::stage::{self, StageControl};
 use gs_win::capture::CaptureProbe;
 
 use crate::server_degrade::decode_inbound;
-use crate::{server_degrade, server_fx, server_lens, server_zoom};
+use crate::{server_config, server_degrade, server_fx, server_lens, server_zoom};
 
 /// 降级真值表拆在 `server_degrade.rs`，仍经 `server::` 路径供臂模块、`server_conn.rs` 与测试的 `use super::*` 取用（`decode_inbound`/`kind_name_of` 同文件但不必再导出，只有 `server_degrade` 自己用）。
 pub(crate) use crate::server_degrade::{fx_degrade_detail, fx_effective, magnifier_degrade_detail};
@@ -104,9 +104,11 @@ pub(crate) struct Session {
     /// 最近一次 `config.update` 的原样留档（供 status/以后观测）。缩放相关键已在
     /// 批 4 接进热路径（`snapshot::parse_zoom` → StageControl + input 原子），
     /// 其余键（capture.*/fx.*/toolbar.*）仍由控制平面自释义，这里只留档不消费。
+    /// 批 5C C3：臂体搬去 `server_config.rs` 后这两个字段要跨模块写，故 `pub(crate)`
+    /// （`Session` 本身仍私有于本模块，外部拿不到实例）。
     #[allow(dead_code)]
-    config: Option<serde_json::Value>,
-    config_version: u64,
+    pub(crate) config: Option<serde_json::Value>,
+    pub(crate) config_version: u64,
     render_seq: u64,
     render_count: u64,
     render_latest: Option<serde_json::Value>,
@@ -327,58 +329,9 @@ impl Server {
                     }
                 }
                 SidecarInbound::ConfigUpdate(msg) => {
-                    // 批 4：全量快照接进热路径。缩放参数交给 StageControl（driver 每 tick
-                    // 拉取后喂 ZoomMachine），触发键交给 input 的进程级原子（钩子回调
-                    // 即时读，不重装钩子）。接纳的快照另留一份在 Session 里供观测。
-                    let snap = crate::snapshot::parse_zoom(&msg.config);
-                    // 只有版本号前进才应用（缩放参数与触发键一起）：重连重发的旧快照若也
-                    // 应用，一份「只带部分键」的快照会把已生效参数覆盖回出厂值。
-                    if !stage.set_zoom_params(msg.version, snap.params) {
-                        eprintln!(
-                            "[sidecar-server] config v{} 不比已应用的更新，忽略该快照",
-                            msg.version
-                        );
-                    } else {
-                        let prev_button = crate::input::hold_button_id();
-                        if !crate::input::set_hold_button(snap.hold_button) {
-                            // parse_zoom 只会给出 XBUTTON1/XBUTTON2；走到这里说明解析跑偏。
-                            eprintln!(
-                                "[sidecar-server] 触发键 {:?} 无法应用，保持 {prev_button:?}",
-                                snap.hold_button
-                            );
-                        }
-                        if prev_button != crate::input::hold_button_id() {
-                            // 正按着旧触发键的按压再也等不到匹配的 up（钩子只认新键），
-                            // 请求 driver 喂一次 Release，免得 machine 卡在 HOLD（批 4）。
-                            stage.request_release();
-                        }
-                        eprintln!(
-                            "[sidecar-server] config v{} 已落：按压 {:.2}x 范围 {:.2}–{:.2}x 步进 {:.2}x 触发键 {:?}",
-                            msg.version,
-                            snap.params.idle_target,
-                            snap.params.wheel_min,
-                            snap.params.wheel_max,
-                            snap.params.wheel_step,
-                            crate::input::hold_button_id()
-                        );
-                        // 记账必须与「是否应用」同源（OCR 批4 中危）：`Health.config_version`
-                        // 的契约是**已应用**的版本（gs-protocol messages.rs 注释）。原先无条件
-                        // 记账会让被忽略的旧快照把版本号写成未生效的那一份——Main 进程重启后
-                        // outbox 从 1 重新起算时尤其明显：health 报 v1、实际跑 v7 参数，
-                        // 控制面/集成测试按 config_version 判「配置已生效」会得假阳性。
-                        let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
-                        s.config = Some(msg.config);
-                        s.config_version = msg.version;
-                    }
-                    let h = build_health(
-                        session,
-                        &self.view_state,
-                        self.started,
-                        &self.frames_emitted,
-                        Some(f.seq),
-                    );
-                    send_outbound(tx, &SidecarOutbound::Health(h), FLAG_REPLY, f.seq)?;
-                    ArmOutcome::Continue
+                    // 批 5C C3：整片搬到 `server_config.rs`（本文件此前恰好 500 行贴线，
+                    // 加 `script.set` 臂前要先让出预算）。行为逐字不变。
+                    server_config::on_config_update(&mut ctx, f.seq, msg)?
                 }
                 SidecarInbound::AnnotationRenderSync(msg) => {
                     {
@@ -428,6 +381,7 @@ impl Server {
                     server_fx::on_fx_style_params(&mut ctx, f.seq, msg)?
                 }
                 SidecarInbound::ShapeSet(msg) => server_lens::on_shape_set(&mut ctx, f.seq, msg)?,
+                SidecarInbound::ScriptSet(msg) => server_fx::on_script_set(&mut ctx, f.seq, msg)?,
                 other => server_degrade::on_other(&mut ctx, f.seq, other)?,
             };
             match outcome {
@@ -498,3 +452,8 @@ mod lens_tests;
 #[cfg(test)]
 #[path = "server_fx_tests.rs"]
 mod fx_tests;
+
+/// 批 5C C3 的用户脚本臂（`script.set`）用例：同样挂成本模块子模块，私有项照常可见。
+#[cfg(test)]
+#[path = "server_script_tests.rs"]
+mod script_tests;

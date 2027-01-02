@@ -30,6 +30,8 @@ pub enum MsgKind {
     FxStyleParams,
     /// shape.set（0x12）
     ShapeSet,
+    /// script.set（0x13，用户 JS 特效脚本正文，只在保存时发）
+    ScriptSet,
     /// annotation.addAnchor（0x09）
     AnnotationAddAnchor,
     /// annotation.releaseAnchor（0x0A）
@@ -70,6 +72,8 @@ pub enum MsgKind {
     Fatal,
     /// fx.spot.shown（下行 0x8A，聚光压暗层上屏/下屏边沿）
     FxSpotShown,
+    /// script.status（下行 0x8B，脚本装载结果/停用原因，只送设置页）
+    ScriptStatus,
 }
 
 impl MsgKind {
@@ -94,6 +98,7 @@ impl MsgKind {
             MsgKind::WindowsRegister => 0x10,
             MsgKind::Shutdown => 0x11,
             MsgKind::ShapeSet => 0x12,
+            MsgKind::ScriptSet => 0x13,
             MsgKind::HelloAck => 0x80,
             MsgKind::InputShortcut => 0x81,
             MsgKind::InputPassthrough => 0x82,
@@ -105,6 +110,7 @@ impl MsgKind {
             MsgKind::Health => 0x88,
             MsgKind::Fatal => 0x89,
             MsgKind::FxSpotShown => 0x8A,
+            MsgKind::ScriptStatus => 0x8B,
         }
     }
 
@@ -129,6 +135,7 @@ impl MsgKind {
             0x10 => MsgKind::WindowsRegister,
             0x11 => MsgKind::Shutdown,
             0x12 => MsgKind::ShapeSet,
+            0x13 => MsgKind::ScriptSet,
             0x80 => MsgKind::HelloAck,
             0x81 => MsgKind::InputShortcut,
             0x82 => MsgKind::InputPassthrough,
@@ -140,6 +147,7 @@ impl MsgKind {
             0x88 => MsgKind::Health,
             0x89 => MsgKind::Fatal,
             0x8A => MsgKind::FxSpotShown,
+            0x8B => MsgKind::ScriptStatus,
             _ => return None,
         })
     }
@@ -165,6 +173,7 @@ impl MsgKind {
             MsgKind::WindowsRegister => "windows.register",
             MsgKind::Shutdown => "shutdown",
             MsgKind::ShapeSet => "shape.set",
+            MsgKind::ScriptSet => "script.set",
             MsgKind::HelloAck => "hello_ack",
             MsgKind::InputShortcut => "input.shortcut",
             MsgKind::InputPassthrough => "input.passthrough",
@@ -176,6 +185,7 @@ impl MsgKind {
             MsgKind::Health => "health",
             MsgKind::Fatal => "fatal",
             MsgKind::FxSpotShown => "fx.spot.shown",
+            MsgKind::ScriptStatus => "script.status",
         }
     }
 
@@ -189,7 +199,7 @@ impl MsgKind {
 mod tests {
     use super::*;
 
-    const ALL: [MsgKind; 29] = [
+    const ALL: [MsgKind; 31] = [
         MsgKind::Hello,
         MsgKind::ConfigUpdate,
         MsgKind::MasterSet,
@@ -208,6 +218,7 @@ mod tests {
         MsgKind::WindowsRegister,
         MsgKind::Shutdown,
         MsgKind::ShapeSet,
+        MsgKind::ScriptSet,
         MsgKind::HelloAck,
         MsgKind::InputShortcut,
         MsgKind::InputPassthrough,
@@ -219,6 +230,7 @@ mod tests {
         MsgKind::Health,
         MsgKind::Fatal,
         MsgKind::FxSpotShown,
+        MsgKind::ScriptStatus,
     ];
 
     /// code ↔ from_code 双射，且上行/下行段不许串门。

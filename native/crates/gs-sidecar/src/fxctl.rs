@@ -144,6 +144,16 @@ pub struct FxShared {
     /// 上行通道；`None` = 还没接上管道（`serve()` 之前）或单测里压根不发消息。
     /// 未接时 [`Self::report_spot_shown`] 静默跳过——特效层照画，只是控制面收不到边沿。
     pub(crate) out: Mutex<Option<FxOut>>,
+    /// 用户特效脚本源码槽（`script.set`，批 5C C3）。`None`/空串 = 用内置样式。
+    /// 与聚光形状同理：带 `String` 不是 `Copy`，不进 [`FxReq`]，靠 [`Self::script_seq`]
+    /// 计数让特效线程知道「换脚本了」。**JS 引擎对象不在这里**——`Ctx` 非 `Send`，
+    /// `Runtime` 必须在特效线程内建（见 `fxloop.rs` 的 `FxLoop::js`）。
+    pub(crate) script: Mutex<(Option<String>, u64)>,
+    /// 内部投递计数：每调一次 `set_script` 自增，**与槽在同一把锁里写**，所以「换脚本必然换计数」。
+    /// 线程判「要不要重取槽」用它，不用线上 `ScriptSet.gen`（`script.rs:29` 允许 `gen:0`，
+    /// 于是 `0` 既像「从没下发过」又可能是真值，哨兵法会永久漏掉那次装载；OCR 批 5C C3 收口轮）。
+    /// 槽里那个 `u64` 才是线上 `gen`，只用来让 `script.status` 回指「哪一次保存」。
+    pub(crate) script_seq: AtomicU64,
 }
 
 impl FxShared {
@@ -264,6 +274,10 @@ impl FxShared {
                 .clone(),
         }
     }
+
+    // 脚本槽的三个方法（`set_script` / `script` / `report_script_status`）写在 `fxjs.rs`
+    // 里（同 crate 可对 `FxShared` 做 inherent impl）：本文件加完聚光接线已逼近 500 行上限，
+    // 而脚本这条通道自成一件事。
 }
 
 /// 特效线程入口（`fn` 指针，可被测试替换成无窗 fake）。
@@ -305,7 +319,9 @@ pub use crate::fxstyle::*;
 
 /// 控制面句柄（`Server` 持有，生命周期 = 一次连接）。
 pub struct FxCtl {
-    shared: Arc<FxShared>,
+    /// `pub(crate)`：批 5C C3 的脚本投递/读取方法写在 `fxjs.rs`（本文件已到 500 行预算边上，
+    /// 同 crate 可对 `FxCtl` 另起 inherent impl）。线程句柄、launcher、`stop` 仍只归本模块。
+    pub(crate) shared: Arc<FxShared>,
     thread: Mutex<Option<JoinHandle<()>>>,
     launcher: FxLauncher,
 }
@@ -339,7 +355,9 @@ impl FxCtl {
         true
     }
 
-    fn spawn(&self) {
+    /// `pub(crate)`：`fxjs.rs` 的脚本投递也要拉线程（只发过脚本、还没开过任何特效时，
+    /// 装载与状态回传都得靠它）。
+    pub(crate) fn spawn(&self) {
         self.shared.stop.store(false, Ordering::SeqCst);
         self.shared.running.store(true, Ordering::SeqCst);
         let shared = Arc::clone(&self.shared);

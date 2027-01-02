@@ -13,10 +13,12 @@ import {
 	FrameCodecError,
 	FrameReader,
 	MessageType,
+	SCRIPT_STATES,
 	decodeFrames,
 	encodeFrame,
 	nextSeq,
 	wireName,
+	scriptStatusFromPayload,
 	spotShownFromPayload,
 } from "../src/sidecar/frames.js";
 
@@ -44,11 +46,12 @@ describe("帧头布局（§9.2，小端）", () => {
 });
 
 describe("kind 码表（镜像 native kind.rs）", () => {
-	it("上行 0x01..0x12、下行 0x80..0x8A，值唯一", () => {
+	it("上行 0x01..0x13、下行 0x80..0x8B，值唯一", () => {
 		const codes = Object.values(MessageType);
-		expect(new Set(codes).size).toBe(29);
+		// 批 5C C3：+script.set(0x13) / +script.status(0x8b)
+		expect(new Set(codes).size).toBe(31);
 		expect(codes.filter((c) => c >= 0x01 && c <= 0x12).length).toBe(18);
-		expect(codes.filter((c) => c >= 0x80).length).toBe(11);
+		expect(codes.filter((c) => c >= 0x80).length).toBe(12);
 	});
 
 	it("wireName 点号消息名与 §9.3 表格抽查一致，未分配值为 undefined", () => {
@@ -58,11 +61,16 @@ describe("kind 码表（镜像 native kind.rs）", () => {
 		expect(wireName(0x0f)).toBe("input.textFocus.set");
 		expect(wireName(0x11)).toBe("shutdown");
 		expect(wireName(0x12)).toBe("shape.set");
+		// 批 5C C3：用户特效脚本的专用消息（不搭 config.update，理由见 script.rs:3-8）
+		expect(MessageType.ScriptSet).toBe(0x13);
+		expect(wireName(0x13)).toBe("script.set");
 		expect(wireName(0x80)).toBe("hello_ack");
 		expect(wireName(0x84)).toBe("view.frame");
 		expect(wireName(0x88)).toBe("health");
 		// 批 5C C2.5：特效线程的聚光上屏/下屏事件（主进程据此重排置顶带）
 		expect(wireName(0x8a)).toBe("fx.spot.shown");
+		expect(MessageType.ScriptStatus).toBe(0x8b);
+		expect(wireName(0x8b)).toBe("script.status");
 		expect(wireName(0x00)).toBeUndefined();
 		expect(wireName(0x40)).toBeUndefined();
 		expect(wireName(0xfe)).toBeUndefined();
@@ -217,5 +225,92 @@ describe("fx.spot.shown 载荷解析", () => {
 			shown: true,
 			gen: 0,
 		});
+	});
+});
+
+/**
+ * 批 5C C3：`script.set`（0x13）是 JSON 帧，风格同 config.update / fx.set / shape.set。
+ * 断言的是与 `native/crates/gs-protocol/src/script.rs:21` 共享的线格式事实。
+ */
+describe("script.set 帧编码（批 5C C3）", () => {
+	// 出线路径：Outbox.scriptSet → client.sendKind(0x13, "script.set", body) → 帧体 = {kind, ...body}
+	const body = { kind: "script.set", source: "function frame(){return{};}", gen: 4 };
+	const payload = Buffer.from(JSON.stringify(body), "utf8");
+	const buf = encodeFrame(MessageType.ScriptSet, 0x01020304, payload, 0x0000);
+
+	it("帧头字段：type=0x13、magic/version、flags/seq/payloadLen 小端，body 原样跟在头后", () => {
+		expect(buf.length).toBe(HEADER_BYTES + payload.length);
+		expect(buf.subarray(0, 2).toString("latin1")).toBe("GS");
+		expect(buf[2]).toBe(1); // protocol version
+		expect(buf[3]).toBe(0x13); // script.set
+		expect(buf.readUInt16LE(4)).toBe(0x0000); // flags：单帧请求不带 REPLY
+		expect(buf.readUInt32LE(6)).toBe(0x01020304); // seq LE
+		expect(buf.readUInt32LE(10)).toBe(payload.length); // payloadLen LE
+		expect(buf.subarray(HEADER_BYTES).toString("utf8")).toBe(JSON.stringify(body));
+	});
+
+	it("encode→decode 往返：kind 标签与 source/gen 字段都在（空串停用 = source:null）", () => {
+		const f = decodeFrames(buf)[0]!;
+		expect(f.type).toBe(MessageType.ScriptSet);
+		expect(JSON.parse(f.payload.toString("utf8"))).toEqual(body);
+		const off = decodeFrames(
+			encodeFrame(MessageType.ScriptSet, 1, Buffer.from(JSON.stringify({ kind: "script.set", source: null, gen: 9 }))),
+		)[0]!;
+		expect(JSON.parse(off.payload.toString("utf8"))).toEqual({ kind: "script.set", source: null, gen: 9 });
+	});
+
+	it("正文按 UTF-8 计长：中文脚本的 payloadLen 是字节数而不是字符数", () => {
+		const src = "// 中文注释";
+		const b = encodeFrame(MessageType.ScriptSet, 2, Buffer.from(JSON.stringify({ kind: "script.set", source: src, gen: 1 })));
+		expect(b.readUInt32LE(10)).toBe(Buffer.byteLength(JSON.stringify({ kind: "script.set", source: src, gen: 1 }), "utf8"));
+		expect(b.readUInt32LE(10)).toBeGreaterThan(src.length);
+	});
+});
+
+/**
+ * `script.status`（0x8B）载荷解析。口径同 `fx.spot.shown`：帧体是外部输入，在编解码层收口，
+ * 协议漂移时宁可什么都不显示，也不能猜成「生效中」骗用户（真机上看不到环才知道是真是假）。
+ */
+describe("script.status 载荷解析（批 5C C3）", () => {
+	it("三态原样取回，reason 缺省归 null", () => {
+		expect(scriptStatusFromPayload({ state: "running", gen: 3 })).toEqual({ state: "running", gen: 3, reason: null });
+		expect(scriptStatusFromPayload({ state: "rejected", gen: 4, reason: "SyntaxError: line 2" })).toEqual({
+			state: "rejected",
+			gen: 4,
+			reason: "SyntaxError: line 2",
+		});
+		expect(scriptStatusFromPayload({ state: "disabled", gen: 5, reason: "" })).toEqual({
+			state: "disabled",
+			gen: 5,
+			reason: null,
+		});
+	});
+
+	it("state 缺失/未知/非字符串 → null（不猜态，也不把 idle 之类旧命名当生效）", () => {
+		expect(scriptStatusFromPayload({})).toBeNull();
+		expect(scriptStatusFromPayload({ state: "ok", gen: 1 })).toBeNull();
+		expect(scriptStatusFromPayload({ state: "Idle", gen: 1 })).toBeNull();
+		expect(scriptStatusFromPayload({ state: 1, gen: 1 })).toBeNull();
+	});
+
+	it("gen 非有限数 → 0；reason 非字符串 → null 且超长截断（防旧进程把整份脚本顶进渲染层）", () => {
+		expect(scriptStatusFromPayload({ state: "running", gen: "7" })).toEqual({ state: "running", gen: 0, reason: null });
+		expect(scriptStatusFromPayload({ state: "running", gen: Number.NaN, reason: 123 })).toEqual({
+			state: "running",
+			gen: 0,
+			reason: null,
+		});
+		const long = scriptStatusFromPayload({ state: "rejected", gen: 1, reason: "x".repeat(5000) })!;
+		expect(long.reason).toHaveLength(401); // 400 字 + 省略号
+		expect(long.reason!.endsWith("…")).toBe(true);
+	});
+
+	it("手写三态与生成物 `ScriptState` 字面量集合相等（改 Rust 枚举后 gen:protocol 即红）", () => {
+		const repoRoot = path.resolve(fileURLToPath(import.meta.url), "../../../..");
+		const gen = readFileSync(path.join(repoRoot, "src/shared/src/protocol/generated/ScriptState.ts"), "utf8");
+		const union = gen.match(/export type ScriptState\s*=\s*([^;]+);/);
+		expect(union, "生成物里找不到 ScriptState 联合，检查 gen:protocol 是否跑过").not.toBeNull();
+		const literals = [...new Set((union![1].match(/"[^"]+"/g) ?? []).map((s) => s.slice(1, -1)))].sort();
+		expect([...SCRIPT_STATES].sort()).toEqual(literals);
 	});
 });

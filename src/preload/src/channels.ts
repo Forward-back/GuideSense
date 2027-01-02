@@ -6,7 +6,7 @@
  * preload 包，`src/main/src/ipc.ts` 从这里 import——仍是"单一 const 对象"。
  */
 
-import type { SettingIssue, Settings } from "@guidesense/shared";
+import type { ScriptState, SettingIssue, Settings } from "@guidesense/shared";
 
 export const IPC_CHANNELS = {
 	stateGet: "state.get",
@@ -23,6 +23,8 @@ export const IPC_CHANNELS = {
 	overlaySetInteractive: "overlay.setInteractive",
 	sidecarStatus: "sidecar.status",
 	sidecarStatusChanged: "sidecar.status.changed",
+	/** 批 5C C3：`script.status` 边沿转发（只推给设置页显示；正文与原因一律不落日志）。 */
+	scriptStatusChanged: "script.status.changed",
 	zoomMirrorToggle: "zoom.mirror.toggle",
 	magnifierToggle: "magnifier.toggle",
 } as const;
@@ -66,6 +68,12 @@ export interface CapabilitiesDto {
 	tracking: boolean;
 	// 批 3：输入钩子在场位（与主进程 Capabilities 同步，OCR 批 3 #12）
 	inputHooks: boolean;
+	/**
+	 * 批 5C C3：用户特效脚本沙箱在场（真源 `native/crates/gs-protocol/src/messages.rs` 的
+	 * `script_sandbox: Option<bool>`）。**可选**是刻意的：老 sidecar 不带这个键 → `undefined`，
+	 * 设置页判据必须是 `=== true` 才开自定义脚本区（OCR 批 5C C3 中危）。
+	 */
+	scriptSandbox?: boolean;
 }
 
 export interface SidecarSnapshotDto {
@@ -78,12 +86,29 @@ export interface SidecarSnapshotDto {
 	windowsEdition: string | null;
 	/** DegradeInfo 原样透传（feature/reason 为点号消息名/错误码，渲染层按 i18n 提示）。 */
 	degraded: DegradeInfoDto[];
+	/** 批 5C C3：最近一次脚本装载结果；`null` = 这条连接还没回过（含「没启用脚本」）。 */
+	scriptStatus: ScriptStatusDto | null;
 }
 
 export interface DegradeInfoDto {
 	feature: string;
 	reason: string;
 	detail: string;
+}
+
+/**
+ * 最近一次脚本装载结果（批 5C C3）。三态真相源 `native/crates/gs-protocol/src/script.rs:35`：
+ * `running`=生效中、`rejected`=装载失败（画面已回落内置样式）、`disabled`=连续超时被自动停用。
+ * **没有 idle/ok**：「未启用」由设置页按 `fx.script.enabled` 自述（回内置时 sidecar 不回帧）。
+ * `reason` 可能含脚本源码片段——只渲染给用户看，不得写进任何日志（`script.rs:7`）。
+ */
+export interface ScriptStatusDto {
+	// 用生成物 `ScriptState`（`@guidesense/shared` 再导出）而不是手写三态串：Rust 侧增删变体时
+	// 这里要跟着编译报错——DTO 的本意就是镜像线契约（OCR 批 5C C3 低危）。
+	state: ScriptState;
+	/** 对应哪一次 `script.set`（控制面自增，用于把报错对回那次保存）。 */
+	gen: number;
+	reason: string | null;
 }
 
 export interface AppSnapshotDto {
@@ -122,6 +147,7 @@ export const RENDERER_METHODS = [
 	"setOverlayInteractive",
 	"getSidecarStatus",
 	"onSidecarStatus",
+	"onScriptStatusChanged",
 	"toggleMirrorZoom",
 	"toggleMagnifier",
 ] as const;

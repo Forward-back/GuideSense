@@ -13,14 +13,14 @@ import { EventEmitter } from "node:events";
 import { spawn, type ChildProcess } from "node:child_process";
 import { PROTOCOL_VERSION } from "@guidesense/shared";
 import { SidecarClient } from "./client.js";
-import { FrameCodecError, MessageType, shortcutFromPayload, spotShownFromPayload } from "./frames.js";
+import { FrameCodecError, MessageType, scriptStatusFromPayload, shortcutFromPayload, spotShownFromPayload } from "./frames.js";
 import { ReconnectBudget } from "./backoff.js";
-import { Outbox } from "./outbox.js";
+import { Outbox, sidecarSettingsSnapshot } from "./outbox.js";
 import { tokenToU64 } from "./token.js";
 import { degradeFromMessage, mergeDegraded, upsertDegrade } from "./degrade.js";
 import type { Capabilities, DegradeInfo, RenderAnnotation, ShapeSetBody } from "./types.js";
 import type { ErrorCode } from "@guidesense/shared";
-import type { SidecarSnapshot, SidecarStatus, SupervisorDeps, SupervisorEvents } from "./status.js";
+import type { ScriptStatusInfo, SidecarSnapshot, SidecarStatus, SupervisorDeps, SupervisorEvents } from "./status.js";
 
 /**
  * Fatal 中只有这三类是「配置或版本层面」的拒绝，重连不会自愈，停在 rejected 等人工处理。
@@ -47,6 +47,9 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 		null;
 	/** 运行期 degrade 帧台账（hello_ack.degraded 之外的部分）；换连接即作废，等新 hello_ack 重报。 */
 	private liveDegrades: DegradeInfo[] = [];
+	/** 批 5C C3：最近一次 `script.status`（设置页的回显真相）。换连接/换进程清零——
+	 *  新 sidecar 还不知道脚本好坏，留着旧值会让设置页在最坏情况下显示「生效中」。 */
+	private scriptStatus: ScriptStatusInfo | null = null;
 	private readonly budget = new ReconnectBudget();
 	private readonly outbox = new Outbox();
 	private restartTimer: NodeJS.Timeout | null = null;
@@ -64,12 +67,19 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 			appVersion: this.ack?.appVersion ?? null,
 			windowsEdition: this.ack?.windowsEdition ?? null,
 			degraded: mergeDegraded(this.ack?.degraded ?? [], this.liveDegrades),
+			scriptStatus: this.scriptStatus,
 		};
 	}
 
 	private setStatus(status: SidecarStatus, detail: string): void {
 		this.status = status;
 		this.detail = detail;
+		// 批 5C C3 收口轮（OCR 中危）：脚本装载结果的作废**集中在这里**，不能只写在
+		// `handleFailure()` 里——terminal fatal（`TERMINAL_FATAL_CODES`）、GSIP 握手被拒、
+		// `protocolVersion` 不符这几条分支都只调 `setStatus("rejected", …)` 就走人，
+		// 于是 `getSnapshot()` 会带着**上一连接**的 `scriptStatus`（很可能是 `running`）
+		// 交给设置页，sidecar 都死了还显示「生效中」——正是本字段注释要避免的情形。
+		if (status !== "online") this.scriptStatus = null;
 		this.emit("status", this.getSnapshot());
 	}
 
@@ -77,6 +87,7 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 		this.stopping = false;
 		this.budget.reset();
 		this.liveDegrades = [];
+		this.scriptStatus = null;
 		this.spawnChild();
 		this.scheduleConnect(0);
 	}
@@ -167,6 +178,13 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 				windowsEdition: ack.windowsEdition,
 				degraded: ack.degraded,
 			};
+			// 能力位定档必须**早于** `setStatus("online")`：`setStatus` 是同步 `emit("status")`，
+			// `index.ts` 的 online 边沿监听器当场就会跑 `resetScriptDispatchState()` +
+			// `onSettingsChanged()` → `dispatchScript()` → `outbox.scriptSet()`；而此刻
+			// `client.state` 已是 online（`client.ts` 的 `onAck` 先置状态再 emit ack），帧真会写进管道。
+			// 顺序错了闸门就等于没装：对面是不带 `scriptSandbox` 的老 sidecar 时第一条 `0x13`
+			// 照发 → `Fatal{InvalidJson}` → 白多一轮 restarting + 重连（OCR 批 5C C3 高危）。
+			this.outbox.setScriptAllowed(ack.capabilities.scriptSandbox === true);
 			this.setStatus("online", "");
 			// 断线恢复补发（§9.4）：窗口注册 → 全量配置 → 最近批注快照
 			this.registerWindows();
@@ -198,6 +216,16 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 				// 旧连接的迟到边沿不得重排新连接的层序。
 				const ev = spotShownFromPayload(msg as unknown as Record<string, unknown>);
 				if (ev) this.emit("fxSpotShown", ev.shown, ev.gen);
+			} else if (msg.kind === "script.status") {
+				// 批 5C C3：脚本装载结果（0x8B，只在边沿推）。与 `fx.spot.shown` 同一套口径：
+				// 本层只收口字段 + 记账 + 转发，「怎么提示」由消费侧（设置页）决定。
+				// 日志只落 `state`/`gen`——`reason` 可能含脚本源码片段，AGENTS.md 安全基线
+				// 把它与屏幕内容归同类（`gs-protocol/src/script.rs:7`），不得进运行日志。
+				const st = scriptStatusFromPayload(msg as unknown as Record<string, unknown>);
+				if (st) {
+					this.scriptStatus = st;
+					this.emit("scriptStatus", st);
+				}
 			} else if (msg.kind === "input.shortcut") {
 				// 批 3：钩子解析出的快捷键动作（Rust 是真相源，动作表漂移由单测钉住）。
 				// 抬起沿也转发：是否只在按下沿触发由消费侧（hotkeys.dispatchHotkeyAction）决定，
@@ -240,7 +268,9 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 			helloBody: {
 				appVersion: this.deps.appVersion,
 				pid: process.pid,
-				settings: this.deps.buildHelloSettings(),
+				// 批 5C C3：hello 快照同样剥掉 `fx.script`——脚本正文只走 `script.set`，
+				// 而 hello 的 settings 字段会被 sidecar 整份记进诊断/日志（安全基线：不落用户内容）。
+				settings: sidecarSettingsSnapshot(this.deps.buildHelloSettings()),
 			},
 		});
 	}
@@ -248,6 +278,7 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 	private handleFailure(detail: string): void {
 		this.ack = null;
 		this.liveDegrades = []; // 旧连接的降级不跨连接存活：重连后由新 hello_ack + 新 degrade 帧重报
+		this.scriptStatus = null; // 同上：新进程还没装载过脚本，旧结果不得回显
 		const delay = this.budget.planFailure();
 		if (delay === null) {
 			this.setStatus("offline", `${detail}; retries exhausted in window, use tray→retry`);
@@ -311,6 +342,15 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 	/** 批 5B：特效样式，载荷形状取设置页 `fx.ringParams`；越界夹取在 sidecar 侧并回 Degrade。 */
 	sendFxStyle(params: Record<string, unknown>, error: string | null = null): void {
 		this.outbox.fxStyle(params, error);
+	}
+
+	/**
+	 * 批 5C C3：用户特效脚本，专用消息 `script.set`（0x13）。`source` 传空串 = 停用并回内置样式
+	 * （owner 第九轮问答卡：不塞进 `config.update`；空串在 outbox 里编成协议的 `source:null`）。
+	 * 校验、装载、超时停用都在 Rust 侧，本层不判 JS 语法，也不落正文（见上面 `script.status` 注释）。
+	 */
+	sendScript(source: string): boolean {
+		return this.outbox.scriptSet(source);
 	}
 
 	/**

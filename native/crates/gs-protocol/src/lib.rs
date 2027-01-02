@@ -16,6 +16,7 @@ pub mod frame_record;
 pub mod handshake;
 pub mod kind;
 pub mod messages;
+pub mod script;
 
 pub use codec::{
     encode_binary_frame, encode_json_frame, read_frame, write_frame, write_header, Frame,
@@ -26,3 +27,4 @@ pub use frame_record::{ViewFrameRecord, VIEW_FRAME_SIZE};
 pub use handshake::{HandshakeAck, HandshakeReq, HandshakeStatus, TransportError};
 pub use kind::MsgKind;
 pub use messages::*;
+pub use script::*;

@@ -13,6 +13,7 @@ import type { Hello } from "./Hello.js";
 import type { InputTextFocusSet } from "./InputTextFocusSet.js";
 import type { MagnifierSet } from "./MagnifierSet.js";
 import type { MasterSet } from "./MasterSet.js";
+import type { ScriptSet } from "./ScriptSet.js";
 import type { SessionEnd } from "./SessionEnd.js";
 import type { ShapeSet } from "./ShapeSet.js";
 import type { Shutdown } from "./Shutdown.js";
@@ -23,4 +24,4 @@ import type { ZoomReset } from "./ZoomReset.js";
 /**
  * 上行联合。变体名 = Rust 类型名；serde rename 给出 §9.3 点号消息名。
  */
-export type SidecarInbound = { "kind": "hello" } & Hello | { "kind": "config.update" } & ConfigUpdate | { "kind": "master.set" } & MasterSet | { "kind": "magnifier.set" } & MagnifierSet | { "kind": "fx.set" } & FxSet | { "kind": "zoom.enabled.set" } & ZoomEnabledSet | { "kind": "zoom.reset" } & ZoomReset | { "kind": "fx.style.params" } & FxStyleParams | { "kind": "shape.set" } & ShapeSet | { "kind": "annotation.addAnchor" } & AnnotationAddAnchor | { "kind": "annotation.releaseAnchor" } & AnnotationReleaseAnchor | { "kind": "annotation.restoreAnchor" } & AnnotationRestoreAnchor | { "kind": "annotation.clear" } & AnnotationClear | { "kind": "session.end" } & SessionEnd | { "kind": "annotation.render.sync" } & AnnotationRenderSync | { "kind": "input.textFocus.set" } & InputTextFocusSet | { "kind": "windows.register" } & WindowsRegister | { "kind": "shutdown" } & Shutdown;
+export type SidecarInbound = { "kind": "hello" } & Hello | { "kind": "config.update" } & ConfigUpdate | { "kind": "master.set" } & MasterSet | { "kind": "magnifier.set" } & MagnifierSet | { "kind": "fx.set" } & FxSet | { "kind": "zoom.enabled.set" } & ZoomEnabledSet | { "kind": "zoom.reset" } & ZoomReset | { "kind": "fx.style.params" } & FxStyleParams | { "kind": "shape.set" } & ShapeSet | { "kind": "script.set" } & ScriptSet | { "kind": "annotation.addAnchor" } & AnnotationAddAnchor | { "kind": "annotation.releaseAnchor" } & AnnotationReleaseAnchor | { "kind": "annotation.restoreAnchor" } & AnnotationRestoreAnchor | { "kind": "annotation.clear" } & AnnotationClear | { "kind": "session.end" } & SessionEnd | { "kind": "annotation.render.sync" } & AnnotationRenderSync | { "kind": "input.textFocus.set" } & InputTextFocusSet | { "kind": "windows.register" } & WindowsRegister | { "kind": "shutdown" } & Shutdown;

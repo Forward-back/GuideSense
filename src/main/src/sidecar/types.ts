@@ -19,6 +19,13 @@ export interface Capabilities {
 	capture: boolean;
 	tracking: boolean;
 	/**
+	 * 用户特效脚本沙箱可用（批 5C C3，`script.set`/`script.status` 通道）。
+	 * **可选**：老 sidecar 的 `hello_ack` 不带这个键，读出来就是 `undefined`；
+	 * 消费方（`script-panel.tsx`）必须按「非 true 即不可用」处理，别把缺字段当能力位
+	 * （OCR 批 5C C3 中危；真源 `native/crates/gs-protocol/src/messages.rs` 的 `script_sandbox: Option<bool>`）。
+	 */
+	scriptSandbox?: boolean;
+	/**
 	 * 输入钩子在场（`WH_MOUSE_LL` + `WH_KEYBOARD_LL`，批 3 随总开关装/摘）。
 	 * false ⇒ 主进程的 `globalShortcut` 必须继续兜底快捷键（两边都不生效是最坏组合）。
 	 */
@@ -127,6 +134,21 @@ export type ShapeSpecBody = {
 	starPoints: number;
 	starInnerRatio: number;
 	vertices: number[];
+};
+
+/**
+ * `script.set` 载荷（批 5C C3；真相源 `native/crates/gs-protocol/src/script.rs:24` 的 `ScriptSet`，
+ * serde camelCase 镜像）。`source: null` = 停用脚本、回内置样式（空串/纯空白在 sidecar 侧
+ * 归一成 None，见 `fxjsslots.rs:24`，所以控制面把「空脚本」统一编码成 null，别依赖对方 trim）。
+ * `gen` 由控制面自增（`Outbox.scriptSet()`），sidecar 原样随 `script.status` 回传，
+ * 用于丢弃迟到的旧结果 + 让设置页把报错对回那次保存。
+ * 写成 type 别名而不是 interface（`Outbox.send()` 需要隐式索引签名，见上条注释）。
+ * 对向的 `script.status`（下行 0x8B）与 `fx.spot.shown` 同口径：入站载荷不在这里建镜像类型，
+ * 由 `frames.ts` 的 `scriptStatusFromPayload()` 在编解码层收口成强类型（批 5C C3）。
+ */
+export type ScriptSetBody = {
+	source: string | null;
+	gen: number;
 };
 
 export interface ZoomEnabledSetBody {

@@ -10,6 +10,7 @@ import {
 	type AppSnapshotDto,
 	type IpcResultDto,
 	type SettingIssueLike,
+	type ScriptStatusDto,
 	type SidecarSnapshotDto,
 	type ToolStateDto,
 } from "./channels.js";
@@ -50,6 +51,10 @@ const api = {
 	getSidecarStatus: (): Promise<SidecarSnapshotDto> => ipcRenderer.invoke(IPC_CHANNELS.sidecarStatus),
 	onSidecarStatus: (cb: (s: SidecarSnapshotDto) => void): Unsub =>
 		on(IPC_CHANNELS.sidecarStatusChanged, (p) => cb(p as SidecarSnapshotDto)),
+
+	/** 批 5C C3：脚本装载结果边沿（`script.status`）。设置页据此显示「生效中/装载失败/已停用+原因」。 */
+	onScriptStatusChanged: (cb: (i: ScriptStatusDto) => void): Unsub =>
+		on(IPC_CHANNELS.scriptStatusChanged, (p) => cb(p as ScriptStatusDto)),
 
 	toggleMirrorZoom: (): Promise<IpcResultDto> => ipcRenderer.invoke(IPC_CHANNELS.zoomMirrorToggle),
 	toggleMagnifier: (): Promise<IpcResultDto> => ipcRenderer.invoke(IPC_CHANNELS.magnifierToggle),

@@ -3,7 +3,7 @@
  * sanitize 回传的 issues 就近显示在字段行上；主进程同时推送 config.update 给侧车。
  */
 
-import { useCallback, useEffect, useState, type JSX } from "react";
+import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import {
 	SETTING_DEFAULTS,
 	SETTING_RANGES,
@@ -15,6 +15,7 @@ import {
 	type Settings,
 } from "@guidesense/shared";
 import { FIELD_ENUMS, FIELD_LABEL_KEYS, SECTION_ORDER, sectionKeyOf, type FieldIssue } from "./form-schema.js";
+import { FX_SCRIPT_KEY, ScriptPanel } from "./script-panel.js";
 
 type FieldValue = string | number | boolean | Record<string, string | number>;
 
@@ -74,6 +75,37 @@ export function App() {
 		[commit, settings],
 	);
 
+	// 批 5C C3 收口轮（OCR 高危）：`fx.script` 的两个子字段会在同一帧内紧邻提交两次——
+	// 用户在代码框写完直接去点「启用脚本」，顺序是 textarea `blur` 提交 `{source}`、
+	// 紧接着 checkbox `change` 提交 `{enabled:true}`。若两次都以**渲染闭包里的**
+	// `settings[FX_SCRIPT_KEY]` 为基底（那一刻回声还没回来，仍是旧值），第二次就会带着
+	// 旧 `source` 把第一次的正文冲掉，随后 `useEffect([savedSource])` 把草稿重置成空串——
+	// 用户的脚本无声消失。故基底走 ref：本窗口有未回声的提交时以 ref 为准，
+	// store 回声追上后回读 store（外部改值——恢复备份、另一窗口——仍能生效）。
+	const scriptBase = useRef<Settings[typeof FX_SCRIPT_KEY] | null>(null);
+	const scriptPending = useRef(false);
+	useEffect(() => {
+		if (!settings) return;
+		const cur = settings[FX_SCRIPT_KEY];
+		const base = scriptBase.current;
+		if (base && cur.enabled === base.enabled && cur.source === base.source) {
+			scriptPending.current = false;
+		} else if (!scriptPending.current) {
+			scriptBase.current = cur;
+		}
+	}, [settings]);
+	const commitScript = useCallback(
+		(patch: Partial<Settings[typeof FX_SCRIPT_KEY]>): void => {
+			const base = scriptBase.current ?? settings?.[FX_SCRIPT_KEY];
+			if (!base) return;
+			const next = { ...base, ...patch };
+			scriptBase.current = next;
+			scriptPending.current = true;
+			void commit(FX_SCRIPT_KEY, next);
+		},
+		[commit, settings],
+	);
+
 	// 标题栏两个分支都要渲染（批 1 OCR）：窗口是 titleBarStyle:"hidden"，加载中的那一屏
 	// 若没有 drag 区就完全拖不动，IPC 万一不返回则永久卡在不可移动的窗口里。
 	const titlebar = (loc: "zh-CN" | "en") => (
@@ -118,6 +150,23 @@ export function App() {
 	};
 
 	const renderField = (key: string, value: FieldValue): JSX.Element => {
+		// 批 5C C3：`fx.script` 是「开关 + 多行脚本 + 装载结果」三件套，必须在这里特判——
+		// 下面的通用嵌套展开只认 number 与「其余当颜色」，脚本正文会被渲染成取色器。
+		// 值直接取 `settings["fx.script"]`（`settings.ts:36` 已定型为 `{enabled,source}`），不走 `value`
+		// 那条 `FieldValue` 宽联合——从宽联合窄化到具体形状要么靠断言、要么靠 `unknown` 中转，
+		// 都不如按权威类型读。也**别**写成 `settings[FX_SCRIPT_KEY as SettingKey]`：`SettingKey`
+		// 是全部键的宽联合，索引结果立刻退回 `FieldValue`，`v.enabled` 当场编译不过（批 5C C3 首轮 tsc）。
+		if (key === FX_SCRIPT_KEY) {
+			const v = settings[FX_SCRIPT_KEY];
+			return (
+				<ScriptPanel
+					enabled={v.enabled}
+					savedSource={v.source}
+					locale={locale}
+					onCommit={commitScript}
+				/>
+			);
+		}
 		if (typeof value === "boolean") {
 			return (
 				<input type="checkbox" aria-label={key} checked={value} onChange={(e) => void commit(key, e.target.checked)} />
@@ -211,7 +260,8 @@ export function App() {
 						const lab = labelFor(key, locale);
 						const errs = issuesFor(key);
 						return (
-							<div className="row" key={key}>
+							// `fx.script` 那一行右侧是多行块（开关+输入+状态），跟其它行一样垂直居中会飘，改顶对齐。
+							<div className={key === FX_SCRIPT_KEY ? "row rowStack" : "row"} key={key}>
 								<span className="label">
 									{lab.raw ? <span className="raw">{lab.text}</span> : lab.text}
 									{errs.length > 0 && (

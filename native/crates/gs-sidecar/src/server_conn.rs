@@ -377,6 +377,12 @@ impl Server {
                 capture: probe.supported,
                 tracking: false,
                 input_hooks: hooks_up(),
+                // 批 5C C3：QuickJS 随本 crate 无条件编入（`Cargo.toml` 的 `rquickjs`），
+                // 没有运行期探测——能起来就支持。真正的把关在设置页：拿不到这个位（老 sidecar）
+                // 一律按 false 处理，不发送 `script.set`。
+                // `Some(true)`：本版本随 QuickJS 编入。控制面（`script-panel.tsx`）只在明确读到
+                // `true` 时才开自定义脚本区，`undefined`/`false` 一律按不可用隐藏（OCR 批 5C C3 中危）。
+                script_sandbox: Some(true),
             },
             windows_edition: self.cfg.windows_edition.clone(),
             degraded,

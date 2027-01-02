@@ -2,6 +2,8 @@
 
 pub mod driver;
 pub mod fxctl;
+pub mod fxjs;
+pub mod fxjsslots;
 pub mod fxloop;
 pub mod fxspot;
 pub mod fxstyle;
@@ -12,6 +14,7 @@ pub mod lensctl;
 pub mod lensgeom;
 pub mod server;
 pub mod server_conn;
+pub mod server_config;
 pub mod server_degrade;
 pub mod server_fx;
 pub mod server_lens;

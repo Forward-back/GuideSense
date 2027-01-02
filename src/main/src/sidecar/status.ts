@@ -5,7 +5,21 @@
  */
 
 import type { SidecarStatusWire } from "@guidesense/shared";
+import type { ScriptState } from "./frames.js";
 import type { Capabilities, DegradeInfo, RenderAnnotation, RegisteredWindow } from "./types.js";
+
+/**
+ * 最近一次 `script.status`（批 5C C3，下行 0x8B 的收口结果）。
+ * 字段即协议里的三态 + 代际 + 说明；**没有** idle/ok：「恢复内置」sidecar 不回帧
+ * （`native/crates/gs-sidecar/src/fxloop.rs:104-110` 只丢引擎、清边沿记忆），
+ * 「未启用」由设置页按 `fx.script.enabled` 自述。`null` = 这条连接还没回过结果。
+ * ⚠ `reason` 可能含脚本源码片段（`script.rs:7`）：只送设置页，**不得进运行日志**。
+ */
+export interface ScriptStatusInfo {
+	state: ScriptState;
+	gen: number;
+	reason: string | null;
+}
 
 /**
  * 状态清单的真相源在 shared（`SIDECAR_STATUSES` 运行时数组）：渲染层要给每个状态配文案，
@@ -21,6 +35,12 @@ export interface SidecarSnapshot {
 	appVersion: string | null;
 	windowsEdition: string | null;
 	degraded: DegradeInfo[];
+	/**
+	 * 批 5C C3：最近一次脚本装载结果（`null` = 这条连接还没回过）。挂在快照上而不是只走事件，
+	 * 是为了让「sidecar 早就报过语法错、用户这才打开设置页」这种情况也能看到原因——
+	 * 设置页初值读快照，之后靠 `fxScriptStatus` 事件刷新。换连接时在 supervisor 里清零。
+	 */
+	scriptStatus: ScriptStatusInfo | null;
 }
 
 export interface SupervisorDeps {
@@ -53,4 +73,12 @@ export interface SupervisorEvents {
 	 * 重启归 1）。层序重排的判定在消费侧（`state.onSpotShownEdge`），本层只转发。
 	 */
 	fxSpotShown: [shown: boolean, gen: number];
+	/**
+	 * 批 5C C3：sidecar 回报脚本装载结果（`script.status` 0x8B 的边沿）。与 `fxSpotShown`
+	 * 同口径——本层只收口字段并转发，「怎么显示、要不要提示用户」由消费侧（设置页）决定。
+	 * 只在状态**变化**时到一条（`fxjs.rs` 的边沿口径），不会每拍刷。
+	 * 消费点：`index.ts` 订阅后 ① 原样 broadcast 到 `script.status.changed`，② `emitState()`
+	 * 让快照里的 `scriptStatus` 也跟着走一遍（设置页两条路都能拿到，不挑时机）。
+	 */
+	scriptStatus: [info: ScriptStatusInfo];
 }

@@ -7,6 +7,7 @@
 
 use gs_protocol::consts::FLAG_REPLY;
 use gs_protocol::messages::{Degrade, ErrorCode, FxSet, FxStyleParams, SidecarOutbound};
+use gs_protocol::script::{clamp_reason, ScriptSet, ScriptState, ScriptStatus, SCRIPT_SOURCE_MAX_BYTES};
 
 use crate::fxctl::{hide_flag_from_json, spot_style_from_json, style_from_json};
 use crate::server::{build_health, fx_effective, send_outbound, ArmOutcome, MsgCtx, ServeError};
@@ -24,6 +25,65 @@ pub(crate) fn on_fx_set(
     ctx.fx_base.ripple = msg.ripple;
     ctx.fx_base.spotlight = msg.spotlight;
     ctx.fx.set(fx_effective(ctx.fx_base, *ctx.master_on));
+    let h = build_health(
+        ctx.session,
+        ctx.view_state,
+        ctx.started,
+        ctx.frames,
+        Some(seq),
+    );
+    send_outbound(ctx.tx, &SidecarOutbound::Health(h), FLAG_REPLY, seq)?;
+    Ok(ArmOutcome::Continue)
+}
+
+/// `SidecarInbound::ScriptSet` 臂（批 5C C3，用户特效脚本）。
+pub(crate) fn on_script_set(
+    ctx: &mut MsgCtx<'_>,
+    seq: u32,
+    msg: ScriptSet,
+) -> Result<ArmOutcome, ServeError> {
+    // 正文超长在进槽前挡掉：`fxjs::load` 里还会用同一个常量再挡一次（装载是最终防线），
+    // 但在这里挡能当场回一条带建议的 `Degrade`，设置页不必等异步状态帧就知道「这份太大」。
+    // detail **只报字节数**：脚本正文属用户内容，不进日志、不进诊断帧（`script.rs:1-8`）。
+    if let Some(src) = &msg.source {
+        if src.len() > SCRIPT_SOURCE_MAX_BYTES {
+            let detail = format!(
+                "脚本 {} 字节，超过上限 {} 字节，未装载",
+                src.len(),
+                SCRIPT_SOURCE_MAX_BYTES
+            );
+            let d = SidecarOutbound::Degrade(Degrade {
+                feature: gs_protocol::messages::CapabilityId::Overlay,
+                reason: ErrorCode::InvalidJson,
+                detail: detail.clone(),
+                suggestion: "把脚本精简到上限以内，或关掉自定义特效回到内置样式".into(),
+            });
+            send_outbound(ctx.tx, &d, FLAG_REPLY, seq)?;
+            // 超限**不投递正文，但必须让特效线程停掉手上那份旧脚本**：投递计数只在
+            // `set_script` 里自增，直接早返回就等于「这条被忽略了」——线程会继续每拍求值
+            // 上一次保存的脚本并照常报 `Running`，于是超限那条没生效、旧那条又还挂着，
+            // 与刚回给主进程的「已拒绝」直接矛盾（OCR 批 5C C3 收口轮高危）。
+            // `receive_script(None, …)` 走的是与「恢复内置」完全相同的那条路径。
+            ctx.fx.receive_script(None, msg.gen);
+            // 同时补一条 `script.status{Rejected}`：设置页只读状态帧（`script-panel.tsx` 不看
+            // `Degrade`），光清槽不给裁决的话面板会一直挂着**上一份**脚本的「生效中」
+            // （OCR 批 5C C3 中危）。gen 原样回传，让设置页能把报错对回那次保存。
+            let st = SidecarOutbound::ScriptStatus(ScriptStatus {
+                state: ScriptState::Rejected,
+                gen: msg.gen,
+                reason: Some(clamp_reason(&detail)),
+            });
+            // 第二条**不带** `FLAG_REPLY`：一个 `seq` 只能回一次，两帧都带应答标志会让主进程
+            // 把后到的那条也当成对同一请求的回复去清账（`supervisor.ts` 的 `lastError` 路径）。
+            send_outbound(ctx.tx, &st, 0, seq)?;
+            return Ok(ArmOutcome::Continue);
+        }
+    }
+    // 投递即返回：QuickJS 只在特效线程上碰（`Ctx` 非 `Send`），语法检查、装载试跑、连续超时
+    // 停用都在那里发生，结果按边沿走 `script.status`（0x8B）。本拍这条 `Health` 的含义与
+    // `fx.set` 完全一致：**参数已收下**，不代表脚本可用。
+    // `source: None` = 停用并回内置样式（设置页「恢复内置」）。
+    ctx.fx.receive_script(msg.source, msg.gen);
     let h = build_health(
         ctx.session,
         ctx.view_state,
