@@ -11,7 +11,7 @@ import { useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { DRAW_STYLE, type Locale } from "@guidesense/shared";
 import { paletteLabel } from "./palette.js";
-import { degradeLabel, sidecarStatusLabel, tr } from "./i18n.js";
+import { degradeLabel, sidecarStatusLabel, stageSourceLabel, tr } from "./i18n.js";
 import { Glyph } from "./icons.js";
 
 type Snapshot = Awaited<ReturnType<typeof window.guideSense.getState>>;
@@ -68,6 +68,16 @@ export function App() {
 			return d.detail ? `${label}${colon}${d.detail}` : label;
 		})
 		.join(sep);
+	// 批 6E：舞台源标签（ADR-0009 补充 1/3/6）。三点口径：
+	// 1) 能力位判 `=== true` 才渲染，老 sidecar 缺键时这里整段不存在，界面与旧版一字不差；
+	// 2) 只显示 hwnd 尾 4 位，不显示窗口标题（标题属屏幕内容，工具条按零新数据面处理）；
+	// 3) 失效原因靠快照里的 windowInvalidated 驱动，下一次状态推送自然消失——不弹窗、不加按钮、
+	//    不做下拉（补充 1 明确工具条不嵌选择器）。裁决在 shared 的纯函数里，可单测。
+	const source = stageSourceLabel(locale, {
+		capable: sidecar.capabilities?.windowTarget === true,
+		windowTarget: sidecar.windowTarget ?? null,
+		invalidReason: sidecar.windowInvalidated?.reason ?? null
+	});
 
 	return (
 		<div
@@ -184,9 +194,18 @@ export function App() {
 				</button>
 			</div>
 			<div className="gs-bar-divider" aria-hidden="true" />
-			<div className={`status gs-badge ${badgeTone}`}>
+			{/* title 兜住让位的文字：宽度只够一段（styles.css 的撤除阶梯），源标签被芯片顶掉时
+			    它的全口径仍挂在容器 title 上，鼠标悬停可读——不靠猜，也不为了腾位置把信息丢掉。 */}
+			<div className={`status gs-badge ${badgeTone}`} title={source ? `${statusLabel}${sep}${source.title}` : statusLabel}>
 				<span className={`dot ${dotClass}`} />
 				<span className="status-text">{statusLabel}</span>
+				{source && (
+					/* 不带 .status-text 类：那一类归连接文案，让位规则由 styles.css 按优先级单独定。
+					   title/aria 给全口径（原因 + 已回退 + 改动入口），可见文案只留最短一段。 */
+					<span className={`source${source.invalid ? " invalid" : ""}`} title={source.title} aria-label={source.title}>
+						{source.text}
+					</span>
+				)}
 				{sidecar.degraded.length > 0 && (
 					<span className="reasons" title={degradeText} aria-label={degradeText}>
 						<Glyph name="alert" />

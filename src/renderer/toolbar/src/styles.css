@@ -175,3 +175,51 @@ button {
 		display: none;
 	}
 }
+
+/* —— 批 6E：舞台源标签（ADR-0009 补充 1/3「工具条只显示当前舞台源与原因，不做下拉」）——
+   源标签刻意不带 .status-text 类：apple.css:286 那条「有降级芯片就撤 .status-text」会把它一起
+   撤掉，而这里的让位次序要自己定——舞台源失效 > 降级芯片 > 普通舞台源 > 连接文案。
+   选择器统一 `.gs-bar.bar` 起手抬一级特异性：本文件 @import 排在 apple.css 之后，顺序上已经能赢，
+   但「界面有没有字」不该由打包顺序决定，所以显式压过。
+   宽度账沿用上面那段：状态区在 860 窗下可用 796−655 = 141px。
+     文案位 = 圆点 8 + 间距 4 + 7 字 ×12 = 96（源标签与连接文案同宽，换字不换宽度）；
+     降级态 = 圆点 8 + 间距 4 + 芯片 118 = 130（撤掉源标签后与今天一字不差）。
+   141px 里任何时刻只放得下一段文字，所以下面三条互斥不是装饰，是不让芯片顶出圆角、不留「自动：当…」半截字。 */
+
+/* 省略号链同 .status-text（本文件 :118）：空间不足时裁尾巴而不是顶宽胶囊 */
+.gs-bar.bar .status .source {
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* 失效态走警示色（同降级芯片）：只改颜色，不动字号行高，胶囊高度一字不变——
+   「不得新增行、不得撑高」在这条上是被色值满足的，不靠加第二个标记元素。 */
+.gs-bar.bar .status .source.invalid {
+	color: var(--gs-warning);
+}
+
+/* 源失效是当下最紧急的一条（钉着的窗口没了）：撤降级芯片让位。芯片全清单在 title 与设置页 */
+.gs-bar.bar .status:has(.source.invalid) .reasons {
+	display: none;
+}
+
+/* 普通源标签与降级芯片挤不下两个：芯片优先（它说明的是「功能为什么少」，跨会话常驻） */
+.gs-bar.bar .status:has(.reasons) .source:not(.invalid) {
+	display: none;
+}
+
+/* 源标签接管文案位，撤连接文案：在线与否仍有圆点色 + status 的 title */
+.gs-bar.bar .status:has(.source) .status-text {
+	display: none;
+}
+
+/* 撤除阶梯：源标签占的就是文案位，所以跟连接文案同一档（750）一起撤——
+   那一档内容盒只剩 750−655 = 95px，装不下 8 + 4 + 96，宁可只留圆点。 */
+@container gs-bar (max-width: 750px) {
+	.gs-bar.bar .status .source {
+		display: none;
+	}
+}

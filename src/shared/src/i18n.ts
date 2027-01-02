@@ -1,7 +1,7 @@
 /** 文案键：zh-CN 与 en 必须同时齐全，缺失由单元测试挡住（tests/unit/i18n.test.ts）。 */
 
 import type { SidecarStatusWire } from "./constants.js";
-import type { CapabilityId } from "./protocol/index.js";
+import type { CapabilityId, WindowInvalidReason } from "./protocol/index.js";
 
 export const MESSAGES = {
   "zh-CN": {
@@ -23,6 +23,19 @@ export const MESSAGES = {
     "toolbar.toggleMagnifier": "局部放大镜",
     "toolbar.toggleMirrorZoom": "整屏放大",
     "toolbar.cycleHighlightMode": "切换高亮模式",
+    // 批 6E：工具条「舞台源」标签（ADR-0009 补充 1/3：工具条只显示当前舞台源与原因，不做下拉）。
+    // 状态区是整条唯一的弹性项，860×76 下实际只剩约 141px（算账见 toolbar/src/styles.css 末段注释），
+    // 所以可见文案一律最短口径，完整说明进 title/aria（note.*）。`invalid.*` 键名与生成物
+    // WindowInvalidReason 字面量一一对应（同步约束口径同上 window.unfit/invalid 注释）。
+    // 与设置页的分工：这里能省则省——acquisitionFailed 用「采不到画面」而不是设置页的
+    // 「该窗口采不到画面」，差的 4 个字正是工具条放不下的预算；标题一律不显示（补充 6）。
+    "toolbar.source.auto": "自动：当前前台",
+    "toolbar.source.locked": "已锁定",
+    "toolbar.source.invalid.closed": "窗口已关闭",
+    "toolbar.source.invalid.minimized": "已暂停",
+    "toolbar.source.invalid.acquisitionFailed": "采不到画面",
+    "toolbar.source.note.reverted": "已回到跟随前台",
+    "toolbar.source.note.settings": "设置页「演示窗口」可改",
     "status.sidecar.online": "渲染服务已连接",
     "status.sidecar.stopped": "渲染服务未启动",
     "status.sidecar.starting": "正在连接渲染服务…",
@@ -139,6 +152,13 @@ export const MESSAGES = {
     "toolbar.toggleMagnifier": "Magnifier",
     "toolbar.toggleMirrorZoom": "Screen zoom",
     "toolbar.cycleHighlightMode": "Cycle highlight mode",
+    "toolbar.source.auto": "Auto: foreground",
+    "toolbar.source.locked": "Locked",
+    "toolbar.source.invalid.closed": "Window closed",
+    "toolbar.source.invalid.minimized": "Paused",
+    "toolbar.source.invalid.acquisitionFailed": "No capture",
+    "toolbar.source.note.reverted": "Back to following the foreground window",
+    "toolbar.source.note.settings": "Change it in Settings → Demo window",
     "status.sidecar.online": "Render service connected",
     "status.sidecar.stopped": "Render service not started",
     "status.sidecar.starting": "Connecting to render service…",
@@ -283,4 +303,69 @@ const STATUS_KEYS: Record<SidecarStatusWire, MessageKey> = {
 
 export function sidecarStatusLabel(locale: Locale, status: string): string {
   return translate(locale, STATUS_KEYS[status as SidecarStatusWire] ?? "status.sidecar.offline");
+}
+
+/**
+ * 批 6E：工具条「舞台源」标签的裁决（ADR-0009 补充 1/3）。抽成 shared 纯函数的理由同
+ * `degradeLabel`：纯 locale 逻辑放进渲染层包就进不了 vitest 快测面（tests/unit 与 renderer
+ * 属不同 tsconfig 项目，跨项目 import 会被 composite 拦），而两态 + 三个失效原因的组合在真机上
+ * 要凑齐现场才能逐条目视验，靠测守住比靠手搓场景便宜得多。
+ *
+ * 口径：
+ * - 能力位由调用侧按 `capabilities.windowTarget === true` 判等后传入（老 sidecar 缺键是
+ *   undefined，不能当可用）。不可用返回 null：工具条整段不渲染，界面与旧版完全一致。
+ * - 未钉住 → 「自动：当前前台」；已钉住 → 「已锁定：#尾4」（补充 3 要求两态必须读得出区别）。
+ *   只显示 hwnd 尾 4 位，**不显示窗口标题**：标题属屏幕内容（补充 6），工具条按零新数据面处理，
+ *   尾数写法同 settings/src/window-picker.tsx:78。
+ * - `window.invalidated` 优先于两态：同一段改显原因短文案。失效即已回退自动源，所以这里
+ *   不再带旧句柄——留着会读成「仍然锁在这个窗口上」，与事实相反。下一次状态推送自然消失
+ *   （主进程推 window.invalidated 的同刻已 emitState，改钉/重连会把 windowInvalidated 清零）。
+ * - 未知 reason 回落原文、不空不崩（口径同 `degradeLabel`）。主进程解码已把未知值整帧丢掉
+ *   （src/main/src/sidecar/frames.ts:403 按 WINDOW_INVALID_REASONS 白名单校验，真相源
+ *   native/crates/gs-protocol/src/window.rs:90），界面几乎收不到第四个值——这里仍兜底，
+ *   是不假设解码侧永远比渲染侧先升级。
+ * - 入参刻意不含窗口标题与进程名：类型层面就挡住了「顺手显示标题」，也就没有新数据面。
+ */
+const SOURCE_INVALID_KEYS: Record<WindowInvalidReason, MessageKey> = {
+  closed: "toolbar.source.invalid.closed",
+  minimized: "toolbar.source.invalid.minimized",
+  acquisitionFailed: "toolbar.source.invalid.acquisitionFailed"
+};
+
+export interface StageSourceSnapshot {
+  /** `capabilities.windowTarget === true` 的判定结果。 */
+  readonly capable: boolean;
+  /** 钉住的舞台源句柄（真相源 Outbox.lastWindowTarget）；null = 未钉住，跟随前台。 */
+  readonly windowTarget: number | null;
+  /** 最近一次 window.invalidated 的 reason；null = 无失效。未知值原样透传。 */
+  readonly invalidReason: string | null;
+}
+
+export interface StageSourceLabel {
+  /** 胶囊内可见的短文案（宽度预算全花在这里）。 */
+  readonly text: string;
+  /** title / aria 的全口径：短文案 + 回退说明 + 改动入口。 */
+  readonly title: string;
+  /** 失效态：工具条据此走警示色（同降级芯片的色）。 */
+  readonly invalid: boolean;
+}
+
+export function stageSourceLabel(locale: Locale, snapshot: StageSourceSnapshot): StageSourceLabel | null {
+  if (!snapshot.capable) return null;
+  // 标点按 locale 走，同工具条既有拼接口径（src/renderer/toolbar/src/App.tsx:63-64）：
+  // 全角冒号/分号会出现在英文界面里。
+  const colon = locale === "zh-CN" ? "：" : ": ";
+  const sep = locale === "zh-CN" ? "；" : "; ";
+  const where = translate(locale, "toolbar.source.note.settings");
+  if (snapshot.invalidReason !== null) {
+    const key = SOURCE_INVALID_KEYS[snapshot.invalidReason as WindowInvalidReason];
+    const text = key === undefined ? snapshot.invalidReason : translate(locale, key);
+    return { text, title: `${text}${sep}${translate(locale, "toolbar.source.note.reverted")}${sep}${where}`, invalid: true };
+  }
+  if (snapshot.windowTarget !== null) {
+    const text = `${translate(locale, "toolbar.source.locked")}${colon}#${String(snapshot.windowTarget).slice(-4)}`;
+    return { text, title: `${text}${sep}${where}`, invalid: false };
+  }
+  const text = translate(locale, "toolbar.source.auto");
+  return { text, title: `${text}${sep}${where}`, invalid: false };
 }
