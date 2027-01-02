@@ -19,6 +19,13 @@ export type Settings = {
   "fx.highlightRing": boolean;
   "fx.clickRipple": boolean;
   "fx.spotlight": boolean;
+  /**
+   * 批 5C C4：聚光参数（PRD FR-06「聚光在 MVP 保持内置样式（仅开关与参数）」里的“参数”）。
+   * 数值经 `fx.style.params` 的 `spotlight` 子对象下发（构造点 `src/main/src/shape-policy.ts`），
+   * 上下限与 `native/crates/gs-win/src/spotmask.rs` 的 `SPOT_*` 常量同口径。
+   * 形状仍不可选：`shape.set{target:"spotlight"}` 已通，但 PRD 要聚光保持内置样式，故本批不接 UI。
+   */
+  "fx.spotParams": { dim: number; radiusLogicalPx: number; featherLogicalPx: number };
   "fx.ringParams": {
     innerRadiusLogicalPx: number;
     thicknessLogicalPx: number;
@@ -56,6 +63,9 @@ export const SETTING_DEFAULTS: Settings = {
   "fx.highlightRing": true,
   "fx.clickRipple": false,
   "fx.spotlight": false,
+  // 出厂值取 spotmask.rs 的默认三元组（半径 160 逻辑像素、压暗 0.55、羽化 32 逻辑像素），
+  // 与「用户没碰过滑杆时看到的画面」完全一致——控制面不预设第二套观感值。
+  "fx.spotParams": { dim: 0.55, radiusLogicalPx: 160, featherLogicalPx: 32 },
   "fx.ringParams": {
     // 出厂值以 PRD 为准（批 5B owner 问答卡条目 ③）：`docs/01-产品需求文档.md:159` 写的是
     // 内径约 40 逻辑像素、环厚约 2 逻辑像素、边缘波动约 ±2px @ 0.3Hz（3 秒一次呼吸）。
@@ -171,6 +181,14 @@ export const SETTING_OBJECT_RANGES: Partial<
     amplitude: [0, 0.5, 0.05],
     frequency: [0, 24],
     smoothness: [0, 1, 0.05]
+  },
+  // 批 5C C4：与 `native/crates/gs-win/src/spotmask.rs:25-33` 逐字同口径
+  // （`SPOT_RADIUS_MIN/MAX = 40/800`、`SPOT_DIM_MIN/MAX = 0/0.9`、`SPOT_FEATHER_MIN/MAX = 0/160`）。
+  // 控制面先夹一遍是为了让设置页看得见「你写的值被改了」，sidecar 的 `SpotStyle::clamped()` 是最后防线。
+  "fx.spotParams": {
+    dim: [0, 0.9, 0.05],
+    radiusLogicalPx: [40, 800, 10],
+    featherLogicalPx: [0, 160, 5]
   }
 };
 

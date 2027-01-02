@@ -50,6 +50,9 @@ beforeEach(() => {
 		sendMagnifier: () => {},
 		sendFx: () => {},
 		sendFxStyle: () => {},
+		// 批 5C C4：`onSettingsChanged` 现在还会发形状帧。本文件只关心脚本触发边界，
+		// fake 补一个空实现即可（缺了它会 TypeError，而不是「脚本没发」——别被红点带偏）。
+		sendShape: () => {},
 		sendScript: (source: string) => {
 			sent.push(source);
 		},

@@ -117,6 +117,22 @@ describe("sanitizeSettings", () => {
 		}
 	});
 
+	// 批 5C C4：`fx.spotParams` 是第二个「纯数值」对象型键。逐字段区间来自
+	// SETTING_OBJECT_RANGES，且必须与 native/crates/gs-win/src/spotmask.rs 的 SPOT_* 常量同口径
+	// （半径 40..800、压暗 0..0.9、羽化 0..160）。
+	it("fx.spotParams 逐字段夹紧并记 clamped，合法值无 issue", () => {
+		const { settings, issues } = sanitizeSettings({
+			"fx.spotParams": { dim: 1.4, radiusLogicalPx: 20, featherLogicalPx: 900 },
+		});
+		expect(settings["fx.spotParams"]).toEqual({ dim: 0.9, radiusLogicalPx: 40, featherLogicalPx: 160 });
+		expect(issues.length).toBe(3);
+		expect(issues.every((i) => i.key === "fx.spotParams" && i.reason === "clamped")).toBe(true);
+		const clean = sanitizeSettings({
+			"fx.spotParams": { dim: 0.55, radiusLogicalPx: 160, featherLogicalPx: 32 },
+		});
+		expect(clean.issues).toEqual([]);
+	});
+
 	it("schemaVersion 保留；损坏为字符串时回退", () => {
 		expect(sanitizeSettings({ schemaVersion: 2 }).settings.schemaVersion).toBe(2);
 		const bad = sanitizeSettings({ schemaVersion: "two" });

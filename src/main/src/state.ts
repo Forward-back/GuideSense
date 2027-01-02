@@ -7,6 +7,7 @@ import { DRAW_STYLE, SETTING_DEFAULTS, translate, utf8ByteLength, type Locale, t
 import { IPC_CHANNELS, okIssueWrap, type IpcDeps } from "./ipc.js";
 import { resolveToolbarVisibility } from "./toolbar-policy.js";
 import { SPOT_BAND_REASSERT_MS, needsTopmostBandReassert, spotEdgeKey } from "./spotlight-policy.js";
+import { magnifierShapeSpec, spotStyleParams } from "./shape-policy.js";
 import type { HotkeyHandlers } from "./hotkeys.js";
 import type { AppSnapshotDto, ScriptStatusDto, SidecarSnapshotDto, ToolStateDto } from "@guidesense/preload/out/channels.js";
 import type { AnnotationHistory } from "./annotation/history.js";
@@ -105,6 +106,8 @@ export function onSettingsChanged(settings: AppSnapshotDto["settings"]): void {
 		settings["fx.clickRipple"],
 		settings["fx.spotlight"],
 	);
+	// 批 5C C4：放大镜形状走统一形状通道，只在形状选项变了时发帧（判据与理由见 dispatchMagnifierShape）。
+	dispatchMagnifierShape(settings);
 	// 批 5C C2：压暗层由特效线程在下一拍建出来并站到置顶带顶部，会把标注层/工具条压暗。
 	// 延后重assert 本进程的两块层（判定与理由见 spotlight-policy.ts）。
 	// 走 `scheduleBandReassert` 而不是裸 `setTimeout`：本函数在每次设置提交时都会跑
@@ -116,7 +119,13 @@ export function onSettingsChanged(settings: AppSnapshotDto["settings"]): void {
 	if (needsTopmostBandReassert(settings.enabled, settings["fx.spotlight"])) scheduleBandReassert();
 	else cancelBandReassert(); // 关聚光/关总开关：撤掉还没跑的待办，别为已销毁的压暗层白排一次层序
 	// 样式整体下发（含 frequency；sidecar 侧夹取并回 Degrade）。副本是为防调用方后续改对象。
-	appState.sidecar?.sendFxStyle({ ...settings["fx.ringParams"] });
+	// 批 5C C4：`fx.spotParams` 并进同一个 `params` 的 `spotlight` 子对象（键名由
+	// `spotStyleParams` 与 `fxstyle.rs` 对齐，别在这里手写字面量）。仍是**一条** `fx.style` 消息：
+	// 样式槽是单槽覆盖，拆两条发等于后一条把前一条冲掉。
+	appState.sidecar?.sendFxStyle({
+		...settings["fx.ringParams"],
+		spotlight: spotStyleParams(settings),
+	});
 	// 批 5C C3：脚本走专用消息，且只在**生效值**变化时下发（见 `dispatchScript` 注释）。
 	dispatchScript(settings);
 	emitState();
@@ -156,6 +165,46 @@ function dispatchScript(settings: AppSnapshotDto["settings"]): void {
 /** 测试/重开总开关时的复位口：清掉「上次生效值」，让下一次提交按需要重发。 */
 export function resetScriptDispatchState(): void {
 	lastScriptWanted = null;
+}
+
+/**
+ * 上一次下发的放大镜**形状**（批 5C C4），取序列化后的载荷做浅比较：`null`（默认圆角矩形）
+ * 与显式形状都是稳定字符串（对象字面量键序固定），所以能直接当变化门用。
+ * `null` 这个初值表示「本进程还没发过形状帧」——默认形状序列化出来是 `"null"`（不是 `null`），
+ * 与初值不同值，所以**首连**的回放会发一条 `shape.set{magnifier, null}`，把设置里的形状与
+ * 「sidecar 刚起的裸矩形」对齐。
+ *
+ * 这道门**有意跨连接保留**，与 `lastScriptWanted` 相反（后者在 `index.ts` 的 online 边沿被
+ * `resetScriptDispatchState()` 清掉）：`Outbox.resend()` 每次上线都无条件重放 `lastShape` 槽
+ * （`outbox.ts:257-262`，形状没有 `scriptSentGen` 那种「本连接已发」记账），新连接已经必然收到
+ * 一份形状；这里再复位就等于同一次上线发两条同样的形状帧（OCR 批 5C C4）。
+ * 脚本之所以必须复位：它的补发分支带 `scriptSentGen` 去重，门不清 ⇒ 早退 ⇒ 补发也判「已发过」
+ * ⇒ 新连接永久拿不到脚本。两边不对称是补发记账方式不同造成的，不是疏漏。
+ * 若将来给形状补发也加去重记账，必须同时把这道门接进 online 边沿，否则退化成「静默漂移」。
+ */
+let lastSentShapeSpec: string | null = null;
+
+/**
+ * 批 5C C4：`magnifier.shape` → `shape.set{target:"magnifier"}`。
+ * 不带 `magnifier.enabled` 判定：形状是宿主窗的属性，透镜关着时发过去也只是让下一拍贴得更快，
+ * 与开关语义无关（开关的唯一真相源仍是 `magnifier.set`）。
+ * 变化门是因为本函数在**每次设置提交**时都会跑：拖聚光滑杆能连发几十次，
+ * 每次都补一条形状帧等于让放大镜线程反复重贴同一个区域（同 `dispatchScript` 的判据）。
+ */
+function dispatchMagnifierShape(settings: AppSnapshotDto["settings"]): void {
+	const spec = magnifierShapeSpec(settings["magnifier.shape"]);
+	const wanted = JSON.stringify(spec);
+	if (wanted === lastSentShapeSpec) return;
+	lastSentShapeSpec = wanted;
+	appState.sidecar?.sendShape("magnifier", spec);
+}
+
+/**
+ * 测试专用复位口（批 5C C4）：清掉形状变化门，让下一次提交按需要重发。
+ * **不要**接进 `index.ts` 的 online 边沿——重连对齐由 `Outbox.resend()` 负责，见上面 `lastSentShapeSpec` 注释。
+ */
+export function resetShapeDispatchState(): void {
+	lastSentShapeSpec = null;
 }
 
 /**
