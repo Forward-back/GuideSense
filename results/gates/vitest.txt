@@ -1,0 +1,37 @@
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - ESM syntax in a file loaded as CommonJS (vitest.config.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v5.1.2 E:/Self_Projects/GuideSense
+
+ ✓ src/main/test/degrade.test.ts (7 tests) 8ms
+ ✓ src/main/test/annotationHistory.test.ts (10 tests) 19ms
+ ✓ src/main/test/spotlight-policy.test.ts (7 tests) 7ms
+ ✓ src/main/test/toolbar-policy.test.ts (3 tests) 5ms
+ ✓ tests/unit/settings-schema-drift.test.ts (5 tests) 8ms
+ ✓ tests/unit/hotkey-actions.test.ts (6 tests) 7ms
+ ✓ src/main/test/outbox.test.ts (19 tests) 15ms
+ ✓ src/main/test/frames.test.ts (15 tests) 16ms
+ ✓ tests/unit/i18n.test.ts (11 tests) 16ms
+stderr | src/main/test/hotkey-dispatch.test.ts > registerHotkeys（globalShortcut 兜底链路） > 按下注册键 ⇒ 走的是同一个处理器闭包；闭包里抛错被吞并告警
+[hotkeys] 无处理器: toggleMaster（忽略）
+[hotkeys] 无处理器: toggleMirrorZoom（忽略）
+[hotkeys] 无处理器: toggleMagnifier（忽略）
+[hotkeys] 无处理器: togglePen（忽略）
+[hotkeys] 无处理器: toggleEraser（忽略）
+[hotkeys] 无处理器: toggleText（忽略）
+[hotkeys] 无处理器: undo（忽略）
+[hotkeys] 无处理器: redo（忽略）
+[hotkeys] 无处理器: clearLayer（忽略）
+[hotkeys] 无处理器: cycleHighlightMode（忽略）
+
+ ✓ src/main/test/hotkey-dispatch.test.ts (13 tests) 16ms
+ ✓ tests/integration/sidecar.test.ts (6 tests | 3 skipped) 6ms
+ ✓ src/main/test/fatal-policy.test.ts (3 tests) 5ms
+ ✓ src/main/test/settings.test.ts (17 tests) 53ms
+
+ Test Files  13 passed (13)
+      Tests  119 passed | 3 skipped (122)
+   Start at  11:53:42
+   Duration  1.43s (transform 60%, import 30%, worker 5%, tests 5%)
+

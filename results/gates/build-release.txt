@@ -1,0 +1,3 @@
+   Compiling gs-win v0.1.0 (E:\Self_Projects\GuideSense\native\crates\gs-win)
+   Compiling gs-sidecar v0.1.0 (E:\Self_Projects\GuideSense\native\crates\gs-sidecar)
+    Finished `release` profile [optimized] target(s) in 10.06s

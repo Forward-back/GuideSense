@@ -1,0 +1,12 @@
+   Compiling gs-protocol v0.1.0 (E:\Self_Projects\GuideSense\native\crates\gs-protocol)
+   Compiling gs-win v0.1.0 (E:\Self_Projects\GuideSense\native\crates\gs-win)
+    Finished `release` profile [optimized] target(s) in 14.93s
+     Running unittests src\lib.rs (native\target\release\build\gs-win/307bddd78f00aa12\out\gs_win-307bddd78f00aa12.exe)
+
+running 1 test
+1920x1080: 单帧 1549µs（16ms 预算占用 9.7%，33ms 占用 4.7%）
+3840x2160: 单帧 3391µs（16ms 预算占用 21.2%，33ms 占用 10.3%）
+test spotmask::spotmask_tests::bench_fullscreen_paint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 160 filtered out; finished in 0.51s
+

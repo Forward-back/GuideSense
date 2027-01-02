@@ -1,0 +1,25 @@
+fix(dev): 热路径默认跑 release，修工具条白屏与 zoom.state 载荷
+
+性能（用户报「放大镜与聚光灯帧率低、鼠标快移卡顿、CPU 占用高」）：
+- scripts/dev.mjs 此前固定 `cargo build -p gs-sidecar`（debug）并写死
+  target/debug/gs-sidecar.exe，把逐帧像素路径按约 50× 放慢。同一帧遮罩基准
+  （gs-win bench_fullscreen_paint，#[ignore]，结果存 results/gates/bench-*.txt）：
+  debug 1080p 76718µs/帧、4K 264124µs/帧；release 1080p 1549µs/帧（16ms 预算的
+  9.7%）、4K 3391µs/帧（21.2%）。dev 默认改 --release，GS_SIDECAR_DEBUG=1 回 debug 供断点。
+
+工具条白屏（批 5C 真机验收阻塞项）：
+- 三页 vite.config 不再预打包 @guidesense/shared：其产物是 CJS 且以 __exportStar
+  转发，esbuild 只认得出 default，具名 import 全为 undefined → toolbar 运行期
+  `sidecarStatusLabel is not a function` 崩在 <App>。改 resolve.alias 直指
+  src/shared/src/index.ts（真 ESM 具名导出，且改 shared 不必再清 .vite）。
+  三页 build 均通过，typecheck 绿。
+
+zoom.state 载荷违例（原被记为 pipe_ipc「抖动」）：
+- driver.rs send_zoom_state 发的是裸 ZoomState，缺联合的内部 tag `kind`，与
+  src/main/src/sidecar/types.ts:209 ZoomStateMsg 的声明不符；tests/pipe_ipc.rs
+  的 parse_outbound 一旦先读到该帧即 panic。改为按 SidecarOutbound::ZoomState 编码。
+  pipe_ipc 3 passed（此前 FAILED 是确定性的，不是环境抖动）。
+- pipe_ipc parse_outbound 失败信息补 kind 与载荷前 120 字节（截断避免落标注几何）。
+
+门禁：cargo workspace 14 套全 ok（gs-sidecar lib 105、pipe_ipc 3）、vitest 13 files
+119 passed / 3 skipped、typecheck exit 0、三页 renderer build 通过。

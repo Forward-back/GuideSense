@@ -12,15 +12,15 @@
   "samples": {
     "calls_config": 500,
     "calls_health": 5000,
-    "config_update_decode_MBps": 14.4,
-    "config_update_decode_ns_per_call": 273914,
-    "config_update_encode_MBps": 14.184,
-    "config_update_encode_ns_per_call": 278086,
+    "config_update_decode_MBps": 18.443,
+    "config_update_decode_ns_per_call": 213875,
+    "config_update_encode_MBps": 23.213,
+    "config_update_encode_ns_per_call": 169920,
     "config_update_json_bytes": 4136,
-    "health_decode_MBps": 23.821,
-    "health_decode_ns_per_call": 6886,
-    "health_encode_MBps": 15.384,
-    "health_encode_ns_per_call": 10662,
+    "health_decode_MBps": 43.72,
+    "health_decode_ns_per_call": 3751,
+    "health_encode_MBps": 27.373,
+    "health_encode_ns_per_call": 5992,
     "health_json_bytes": 172,
     "payload_watermark": {
       "config_update_vs_MAX_PAYLOAD": 0.0,
@@ -38,5 +38,5 @@
     "note": "JSON 文本量级门（非帧吞吐门）：8KiB config.update 单帧远低于 8MiB len 上限",
     "profile": "debug"
   },
-  "ts": "2027-01-01T16:35:48Z"
+  "ts": "2027-01-02T04:39:09Z"
 }

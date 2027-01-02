@@ -1,12 +1,17 @@
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
+import { fileURLToPath } from "node:url";
 import { cspMeta } from "../csp-plugin";
 
 export default defineConfig({
 	plugins: [react(), cspMeta()],
 	base: "./",
 	server: { port: 5175, strictPort: true },
-	// workspace 包产物是 CJS；dev 下必须预打包成 ESM，否则具名 import 直接 SyntaxError（黑屏根因之一）。
-	optimizeDeps: { include: ["@guidesense/shared"] },
+	// 同 toolbar：shared 走源码，避免 CJS 预打包丢具名导出（见 toolbar/vite.config.ts 注释）。
+	resolve: {
+		alias: {
+			"@guidesense/shared": fileURLToPath(new URL("../../shared/src/index.ts", import.meta.url)),
+		},
+	},
 	build: { outDir: "dist", emptyOutDir: true },
 });

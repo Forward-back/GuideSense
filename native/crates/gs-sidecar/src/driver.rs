@@ -134,7 +134,16 @@ pub fn send_zoom_state(
     };
     let seq = seq_alloc.fetch_add(1, Ordering::Relaxed);
     // 整帧一次写入：理由同 write_view_frame（两笔写被 WouldBlock 截断 = 孤儿帧头）
-    let framed = encode_json_frame(MsgKind::ZoomState, 0, seq, &msg).map_err(frame_io_error)?;
+    // 载荷必须走 SidecarOutbound 联合（内部 tag `kind`）：裸 ZoomState 缺 `kind`，与
+    // `src/main/src/sidecar/types.ts:209 ZoomStateMsg` 的声明不符，且会让任何按联合解析
+    // 的读者（tests/pipe_ipc.rs parse_outbound）在此 panic（批 5C C2.5 实测）。
+    let framed = encode_json_frame(
+        MsgKind::ZoomState,
+        0,
+        seq,
+        &SidecarOutbound::ZoomState(msg),
+    )
+    .map_err(frame_io_error)?;
     write_bytes(sink, &framed)
 }
 

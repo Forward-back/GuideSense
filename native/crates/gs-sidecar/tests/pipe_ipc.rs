@@ -42,7 +42,14 @@ fn parse_outbound(f: &Frame) -> Option<SidecarOutbound> {
     if f.kind == MsgKind::ViewFrame.code() {
         return None; // 二进制载荷另行校验
     }
-    Some(serde_json::from_slice(&f.payload).expect("outbound json"))
+    // 失败时把帧类型与载荷开头抖出来：只报 "missing field `kind`" 无法判断是哪条消息（批 5C C2.5 排障）。
+    // 截 120 字节：载荷可能含标注几何，整段抖进 CI 日志不利落。
+    Some(
+        serde_json::from_slice(&f.payload).unwrap_or_else(|e| {
+            let head = String::from_utf8_lossy(&f.payload[..f.payload.len().min(120)]);
+            panic!("outbound json: {e} | kind={:#04x} payload_head={head}", f.kind)
+        }),
+    )
 }
 
 /// 读到第一个满足谓词的控制帧（跳过 zoom.state 等其它 JSON 帧与 view.frame）。

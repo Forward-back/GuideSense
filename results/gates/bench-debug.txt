@@ -1,0 +1,11 @@
+   Compiling gs-win v0.1.0 (E:\Self_Projects\GuideSense\native\crates\gs-win)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.91s
+     Running unittests src\lib.rs (native\target\debug\build\gs-win/f975fb105dc6ed83\out\gs_win-f975fb105dc6ed83.exe)
+
+running 1 test
+1920x1080: 单帧 76718µs（16ms 预算占用 479.5%，33ms 占用 232.5%）
+3840x2160: 单帧 264124µs（16ms 预算占用 1650.8%，33ms 占用 800.4%）
+test spotmask::spotmask_tests::bench_fullscreen_paint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 160 filtered out; finished in 34.44s
+

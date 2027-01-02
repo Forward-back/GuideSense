@@ -277,10 +277,49 @@ fn premultiplied_invariant_holds() {
     }
 }
 
+/// 性能基线（手工跑，非门禁）：整屏遮罩单帧成本。批 5C 的 4K 成本口径就按这条测。
+/// 用法：`cargo test --manifest-path native/Cargo.toml -p gs-win -- --ignored --nocapture`
 #[test]
+#[ignore]
+fn bench_fullscreen_paint() {
+    for (w, h) in [(1920u32, 1080u32), (3840u32, 2160u32)] {
+        let mut buf = vec![0u8; (w as usize) * (h as usize) * 4];
+        let mut scratch = MaskScratch::new();
+        let diamond: Vec<(f32, f32)> = vec![];
+        let p = MaskParams {
+            center: (w as f32 * 0.5, h as f32 * 0.5),
+            radius_phys: 200.0,
+            feather_phys: 40.0,
+            dim_alpha: 190,
+            shape: None,
+        };
+        // 预热一次让分配落地。
+        paint_mask_with(&mut buf, w, h, &p, &mut scratch);
+        let t = std::time::Instant::now();
+        const N: u32 = 100;
+        for i in 0..N {
+            let q = MaskParams {
+                center: (
+                    w as f32 * 0.5 + (i as f32) * 3.0,
+                    h as f32 * 0.5 + (i as f32) * 2.0,
+                ),
+                radius_phys: p.radius_phys,
+                feather_phys: p.feather_phys,
+                dim_alpha: p.dim_alpha,
+                shape: p.shape,
+            };
+            paint_mask_with(&mut buf, w, h, &q, &mut scratch);
+        }
+        let per = t.elapsed().as_micros() as f64 / N as f64;
+        eprintln!("{w}x{h}: 单帧 {per:.0}µs（16ms 预算占用 {:.1}%，33ms 占用 {:.1}%）", per / 16000.0 * 100.0, per / 33000.0 * 100.0);
+        let _ = &diamond;
+    }
+}
+
 /// 跨帧复用暂存必须与「每次新分配」逐像素一致，且**上一帧留下的脏数据不得渗进本帧**：
 /// `SpotLayer` 把 `MaskScratch` 存在层里反复用（每帧新分配在最坏半径下约 14MB，违反热路径
 /// 不分配），这条就是它的安全前提。这里先把暂存撑大并填满非零，再画一帧带软边的多边形洞。
+#[test]
 fn scratch_reuse_matches_fresh_allocation() {
     let w = 96u32;
     let h = 72u32;

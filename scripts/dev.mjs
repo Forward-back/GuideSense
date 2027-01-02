@@ -9,6 +9,13 @@ import { fileURLToPath } from "node:url";
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
 const skipBuild = args.includes("--no-build");
+// 热路径像素循环（放大镜绘制、聚光遮罩、光标特效）对构建档位极其敏感：
+// 实测 1920×1080 一帧遮罩 debug 76.7ms、release 1.55ms（50 倍，见
+// `docs/04-进度记录.md` 2027-01-02 性能条目）。dev 是**给 owner 做真机观感验收**的入口，
+// 用 debug 会把「卡顿」误判成产品问题，故默认 release；只有要断点调试 sidecar 本身时
+// 才 `GS_SIDECAR_DEBUG=1`（首编约 1–2 分钟，增量快）。
+const sidecarDebug = process.env.GS_SIDECAR_DEBUG === "1";
+const sidecarProfile = sidecarDebug ? "debug" : "release";
 const RENDERERS = { overlay: 5173, toolbar: 5174, settings: 5175 };
 const children = [];
 let closing = false;
@@ -76,7 +83,14 @@ const cargo = process.env.GS_CARGO ?? "cargo";
 const electronBin = join(repoRoot, "node_modules", "electron", "dist", "electron.exe");
 
 if (!skipBuild) {
-  run(cargo, ["build", "--manifest-path", join("native", "Cargo.toml"), "-p", "gs-sidecar"]);
+  run(cargo, [
+    "build",
+    "--manifest-path",
+    join("native", "Cargo.toml"),
+    "-p",
+    "gs-sidecar",
+    ...(sidecarDebug ? [] : ["--release"]),
+  ]);
   run(pnpmCmd, pa(["gen:protocol"]));
   run(pnpmCmd, pa(["exec", "tsc", "-b"]));
   // tsc 出的是 per-file preload（含 require("./channels.js")），sandbox:true 下加载即崩；
@@ -89,7 +103,7 @@ if (!existsSync(electronBin)) {
   process.exit(1);
 }
 
-const sidecarExe = join(repoRoot, "native", "target", "debug", "gs-sidecar.exe");
+const sidecarExe = join(repoRoot, "native", "target", sidecarProfile, "gs-sidecar.exe");
 if (!existsSync(sidecarExe)) {
   console.error(`缺少 sidecar 可执行文件: ${sidecarExe}`);
   process.exit(1);
