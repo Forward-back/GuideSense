@@ -48,8 +48,10 @@ windows = { version = "0.101.0", features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     # —— P1 spike 迁移 / M1.5 WGC 捕获与舞台所需（ADR-0007 决策 4；对齐 spikes/stage0/Cargo.toml 实测集）——
-    # 集成收敛（P1）：spike 集里的 Win32_Graphics_Dwm/Win32_UI_Accessibility 经全源码 grep
-    # 无引用已删；Graphics_DirectX 经 capture.rs 实证必要。
+    # 集成收敛（P1）：spike 集里的 Win32_UI_Accessibility 经全源码 grep 无引用已删；
+    # Graphics_DirectX 经 capture.rs 实证必要。`Win32_Graphics_Dwm` 本条**已过时**——它被
+    # 批 6B 的 `windowlist.rs` 按实测需求加回（`DWMWA_CLOAKED`），以本文件上方 :27-29 的
+    # 注释为准。
     "Win32_System_WinRT_Direct3D11",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Direct3D",

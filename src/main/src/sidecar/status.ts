@@ -52,14 +52,18 @@ export interface SidecarSnapshot {
 	 */
 	windowList: WindowListInfo | null;
 	/** 批 6B：最近一次 `window.invalidated`（`null` = 这条连接没报过失效）。只给 UI 清选中态 + 提示原因，
-	 *  载荷不含标题，可整份落日志。换连接清零（同上面的理由）。 */
+	 *  载荷不含标题，可整份落日志。换连接清零（同上面的理由）。用户一旦重新选目标，
+	 *  `supervisor.setWindowTarget()` 会把它清掉——这条通知只对「那一次选定的目标」有意义。 */
 	windowInvalidated: WindowInvalidatedInfo | null;
 	/**
 	 * 批 6B：控制面当前认为钉住的 HWND（`null` = 自动跟随）。真相源是 `Outbox.lastWindowTarget`，
 	 * 不是 sidecar 回报——`WindowListEntry` 里**没有** `pinned` 字段（`window.rs:44`），
-	 * 设置页要还原「哪个条目是选中态」只能从这里读。`window.invalidated` 到后 sidecar 已回退自动，
-	 * 而这一格仍停在旧句柄（那是用户意图，解钉要么由用户点，要么由下一次 `setWindowTarget`），
-	 * 所以消费侧判「已失效」要连着 `windowInvalidated` 一起看，别只信它。
+	 * 设置页要还原「哪个条目是选中态」只能从这里读。
+	 * ⚠ 但**失效事件到达时不要按本字段推断 sidecar 的状态**：`window.invalidated` 自带
+	 * `current`（sidecar 发完事件后的权威钉住值，判定走 CAS，可能因用户刚改选而保持非 0），
+	 * 而本字段是用户意图，故意不随失效清空（清空了用户就不知道刚才选的是哪个）。
+	 * 两者不一致时以 `current` 为准；`supervisor.setWindowTarget()` 会连失效通知一起重置，
+	 * 所以「新目标 + 旧失效提示」这种组合在快照里已不会出现。
 	 */
 	windowTarget: number | null;
 }

@@ -161,6 +161,12 @@ pub fn probe_capture() -> CaptureProbe {
     }
     // 批 6B：钉住时探测的是「即将被捕获的那个窗口」，否则能力位会说谎（前台是别的窗
     // 而实际要捕的是钉住窗）。未钉住 ⇒ 原前台探测逻辑逐字不变。
+    // **但这条在生产里目前不生效**：`ServerConfig::capture_probe` 默认走
+    // `probe_capture_cached`（`server.rs:91`），结果冻在进程级 `OnceLock` 里，而 `hello_ack`
+    // 发生在握手期——那时控制面还没机会发 `window.target.set`，缓存必然是在 `pinned == 0`
+    // 时填的。要让能力位真随目标变化，得把缓存改成按当前目标键控（`RwLock<Option<(i64, CaptureProbe)>>`
+    // 并在 `set_target` 时失效）——那是独立语义改动，本批不改口径，只在此登记（见
+    // `docs/批次报告/批6-舞台源显式选定.md` 的遗留清单）。
     let fg = effective_ptr();
     if !fg.is_null() {
         let p = CapturePipeline::probe_raw(fg as usize);

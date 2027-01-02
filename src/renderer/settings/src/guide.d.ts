@@ -30,8 +30,11 @@ type GdScriptStatus = {
  *  （ADR-0009 决策 3）。`foregroundHwnd` 为 0 = sidecar 当下取不到前台窗口。 */
 type GdWindowList = { windows: WindowListEntry[]; foregroundHwnd: number; seq: number };
 
-/** 钉住目标失效（批 6B）。sidecar 已自行回退自动跟随，本页据此清选中态并给文案。 */
-type GdWindowInvalidated = { hwnd: number; reason: WindowInvalidReason };
+/** 钉住目标失效（批 6B）。sidecar 已自行回退自动跟随，本页据此对齐选中态并给文案。
+ *  `current` = 发完本事件后的**权威**钉住值（0 = 自动跟随）：解除走 CAS，若在判定与解除之间
+ *  用户改选了别的窗口，本次解除落空，这里就是那个新句柄——所以不能无脑当成「已经回自动」。
+ *  形状镜像 `src/main/src/sidecar/frames.ts` 的 `WindowInvalidatedInfo`（生成物 `WindowInvalidated.ts`）。 */
+type GdWindowInvalidated = { hwnd: number; reason: WindowInvalidReason; current: number };
 
 interface GdApi {
 	getSettings(): Promise<{ settings: Settings; issues?: GdIssue[]; backedUpTo?: string }>;

@@ -63,7 +63,11 @@ pub(crate) fn on_window_list_req(
         seq: LIST_SEQ.fetch_add(1, Ordering::Relaxed) + 1,
     });
     send_outbound(ctx.tx, &list, FLAG_REPLY, seq)?;
-    reply_health(ctx, seq)
+    // 一个 seq 只回一次答复（`server_fx.rs:76` 的口径）：`window.list` 已经带了 `FLAG_REPLY`，
+    // 这条 health 只作通用回程，再打应答标志会让控制面把后到的那条也当成同一请求的回复去清账。
+    let h = build_health(ctx.session, ctx.view_state, ctx.started, ctx.frames, Some(seq));
+    send_outbound(ctx.tx, &SidecarOutbound::Health(h), 0, seq)?;
+    Ok(ArmOutcome::Continue)
 }
 
 /// `window.target.set` → 钉住/解除舞台目标。`hwnd: None` 与 `hwnd: Some(0)` 同义（回自动）。
@@ -78,13 +82,20 @@ pub(crate) fn on_window_target_set(
 ) -> Result<ArmOutcome, ServeError> {
     let want = msg.hwnd.unwrap_or(0);
     if want != 0 && matches!(windowlist::state(want as isize), WindowState::Invalid) {
+        // 只拒绝本次请求，**不动**既有钉住值：选择器快照是异步的，用户点到一个刚好关掉的
+        // 条目是可达的，此时把另一个合法选择一起清掉等于替用户做了决定。事件里的 `current`
+        // 带真实钉住值，UI 据此显示选中态，不会把「拒绝」演成「已切回自动跟随」。
+        let current = ctx.stage.target();
         let ev = SidecarOutbound::WindowInvalidated(WindowInvalidated {
             hwnd: want,
             reason: WindowInvalidReason::Closed,
+            current: current as u64,
         });
         send_outbound(ctx.tx, &ev, 0, seq)?;
-        ctx.stage.set_target(0);
-        eprintln!("[sidecar] window.target.set 拒绝 hwnd={want}（窗口已不存在），回退自动跟随前台");
+        eprintln!(
+            "[sidecar] window.target.set 拒绝 hwnd={want}（窗口已不存在），当前钉住={}",
+            if current == 0 { "自动跟随前台".to_string() } else { format!("hwnd={current}") }
+        );
         return reply_health(ctx, seq);
     }
     // 协议侧 hwnd 是 u64（跨进程回传的原始句柄值），stage/Win32 侧统一按 isize/i64 走。
@@ -126,8 +137,12 @@ fn stall_ticks() -> &'static AtomicU32 {
 
 /// 心跳线程每拍调一次：钉住着就查状态，判出失效则解除钉住并回事件（未钉住零 Win32 调用）。
 ///
-/// `session_wanted`/`session_active` 来自 `StageStatus`：两者相背且持续 `WINDOW_STALL_LIMIT`
-/// 个周期，即「这个窗口采不出帧」（WGC 拒绝、或客户区一直为 0）。
+/// `session_wanted` 必须是「舞台**此刻想要**会话」——`StageControl::session_desired()`
+/// （`enabled ∧ session_wanted`，由按住触发键的边沿驱动），**不是** `StageStatus.ready`：
+/// 后者只表示设备/帧池/舞台窗口已开，`zoom.enabled.set=true` 之后连 IDLE 都恒为 true，
+/// 拿它当判据会把「用户选好目标但这一阵没按住放大」判成采集失败，约 3 秒后无故清掉选择。
+/// `session_active` 才是 `StageStatus.session_active`（会话真的在出帧）。两者相背且持续
+/// `WINDOW_STALL_LIMIT` 个周期，即「这个窗口采不出帧」（WGC 拒绝、或客户区一直为 0）。
 pub(crate) fn poll_target(
     stage: &StageControl,
     session_wanted: bool,
@@ -138,6 +153,13 @@ pub(crate) fn poll_target(
         stall_ticks().store(0, Ordering::Relaxed);
         return None;
     }
+    // 先判状态再计数：最小化是暂停，暂停期间不累计停滞数，否则用户恢复窗口的第一拍就会
+    // 带着整段暂停的计数越过阈值，把 ADR-0009 补充 4 承诺的「恢复后自动重起」变成误判失效。
+    let state = windowlist::state(pinned as isize);
+    if matches!(state, WindowState::Minimized) {
+        stall_ticks().store(0, Ordering::Relaxed);
+        return None;
+    }
     let stalled = session_wanted && !session_active;
     let ticks = if stalled {
         stall_ticks().fetch_add(1, Ordering::Relaxed) + 1
@@ -145,13 +167,19 @@ pub(crate) fn poll_target(
         stall_ticks().store(0, Ordering::Relaxed);
         0
     };
-    let reason = target_verdict(windowlist::state(pinned as isize), stalled, ticks)?;
-    // 先解钉住再发事件：反过来的话事件到达时 sidecar 还钉着同一个坏目标，会连发多次失效。
-    stage.set_target(0);
+    let reason = target_verdict(state, stalled, ticks)?;
+    // 条件解除而不是无条件清：反过来的话事件到达时 sidecar 还钉着同一个坏目标，会连发多次失效；
+    // 无条件清又会在「用户刚改选」的竞态里抹掉新选择（见 `StageTarget::clear_if`）。CAS 失败
+    // 说明目标已被用户换掉，本次事件作废。
+    if !stage.clear_target_if(pinned) {
+        return None;
+    }
     stall_ticks().store(0, Ordering::Relaxed);
     Some(WindowInvalidated {
         hwnd: pinned as u64,
         reason,
+        // 已解除，故权威钉住值为 0＝自动跟随前台。
+        current: 0,
     })
 }
 

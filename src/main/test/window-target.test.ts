@@ -137,15 +137,30 @@ describe("resend() 对窗口两条的补发口径（批 6B）", () => {
 		expect(outbox.lastWindowTargetPayload()).toBe(0x55);
 	});
 
-	it("没钉住（含解钉后的 null）时不补发：自动跟随是 sidecar 的默认态，无需声明", () => {
+	it("从没钉过 ⇒ 不补发（别把出厂默认当成用户意图）", () => {
 		const { outbox, sent } = bind("online");
 		outbox.resend();
 		expect(sent.filter((s) => s.code === MessageType.WindowTargetSet)).toEqual([]);
+	});
+
+	it("显式解钉 ⇒ 必须补发 {hwnd:null}：钉住态是 sidecar 的进程级单值，同进程重连不会自己归零", () => {
+		// OCR 中危：条件若写成 `lastWindowTarget !== null`，「从没钉过」与「用户点了自动跟随」被
+		// 合并成同一档 ⇒ 只有钉住会补发，解钉丢失，重连后 UI 显示自动跟随而舞台还钉着旧窗。
+		const { outbox, sent } = bind("online");
 		outbox.windowTargetSet(7);
 		outbox.windowTargetSet(null);
 		sent.length = 0;
 		outbox.resend();
-		expect(sent.filter((s) => s.code === MessageType.WindowTargetSet)).toEqual([]);
+		const replays = sent.filter((s) => s.code === MessageType.WindowTargetSet);
+		expect(replays).toHaveLength(1);
+		expect(replays[0]!.body).toEqual({ hwnd: null });
+	});
+
+	it("离线期间改选照样回 true：意图已入槽，重连由 resend() 送达（把 send() 的 false 透出去会让 UI 回滚乐观态）", () => {
+		const { outbox, sent } = bind("handshaking");
+		expect(outbox.windowTargetSet(0x42)).toBe(true);
+		expect(sent).toHaveLength(0); // 握手期确实没落线
+		expect(outbox.lastWindowTargetPayload()).toBe(0x42); // 但意图记下了
 	});
 
 	it("window.list.req 不进 resend()：列表由用户点「刷新」驱动，补发上个连接的快照只会诱导钉到已消失的窗口", () => {
@@ -252,10 +267,20 @@ describe("window.list 载荷收口（外部输入在编解码层判死，不 thr
 });
 
 describe("window.invalidated 载荷收口", () => {
-	it("三种原因原样取回（真相源 window.rs:90，注意 acquisitionFailed 是 camelCase）", () => {
+	it("三种原因原样取回，并带上权威钉住值 current（真相源 window.rs:90，注意 acquisitionFailed 是 camelCase）", () => {
 		for (const reason of ["closed", "minimized", "acquisitionFailed"] as const) {
-			expect(windowInvalidatedFromPayload({ hwnd: 0x1234, reason })).toEqual({ hwnd: 0x1234, reason });
+			expect(windowInvalidatedFromPayload({ hwnd: 0x1234, reason, current: 0 })).toEqual({
+				hwnd: 0x1234,
+				reason,
+				current: 0,
+			});
 		}
+		// current 可为 0（已回退自动跟随），也可为另一个句柄（判定与解除之间用户改选了）。
+		expect(windowInvalidatedFromPayload({ hwnd: 0x1234, reason: "closed", current: 0x99 })).toEqual({
+			hwnd: 0x1234,
+			reason: "closed",
+			current: 0x99,
+		});
 	});
 
 	it("句柄与原因的越界取值一律判死：宁可不提示，也不凭猜发一条「你的演示窗口没了」", () => {
@@ -265,6 +290,11 @@ describe("window.invalidated 载荷收口", () => {
 		expect(windowInvalidatedFromPayload({ hwnd: 1 })).toBeNull();
 		expect(windowInvalidatedFromPayload({ hwnd: 1, reason: "Minimized" })).toBeNull();
 		expect(windowInvalidatedFromPayload({ hwnd: 1, reason: "acquisition_failed" })).toBeNull();
+		// `current` 缺键或非负判死：缺了就没法把选中态对齐到 sidecar 的权威值（同文件上面的合同）。
+		expect(windowInvalidatedFromPayload({ hwnd: 1, reason: "closed" })).toBeNull();
+		expect(windowInvalidatedFromPayload({ hwnd: 1, reason: "closed", current: -1 })).toBeNull();
+		expect(windowInvalidatedFromPayload({ hwnd: 1, reason: "closed", current: "0" })).toBeNull();
+		expect(windowInvalidatedFromPayload({ hwnd: 1, reason: "closed", current: 1.5 })).toBeNull();
 	});
 });
 
@@ -320,7 +350,7 @@ describe("state.ts 转发与快照（批 6B）", () => {
 	it("window.invalidated → 推 hwnd/reason，state 层不写日志（标题不落是红线，本层连 process 也不打）", () => {
 		const log = vi.spyOn(console, "log").mockImplementation((...a: unknown[]) => logs.push(String(a.join(" "))));
 		const warn = vi.spyOn(console, "warn").mockImplementation((...a: unknown[]) => logs.push(String(a.join(" "))));
-		onWindowInvalidated({ hwnd: 0x1234, reason: "acquisitionFailed" });
+		onWindowInvalidated({ hwnd: 0x1234, reason: "acquisitionFailed", current: 0 });
 		expect(pushes.map((p) => p.channel)).toEqual([IPC_CHANNELS.windowInvalidated, IPC_CHANNELS.stateChanged]);
 		expect(logs).toEqual([]);
 		log.mockRestore();

@@ -433,6 +433,11 @@ export class SidecarSupervisor extends EventEmitter<SupervisorEvents> {
 	 * 一个数字句柄，**不落任何窗口标题**。
 	 */
 	setWindowTarget(hwnd: number | null): boolean {
+		// 新的选定向覆盖上一次的失效通知：`windowInvalidated` 只对「那一次选定的目标」有意义，
+		// 留着会让设置页重开后对着**刚选好的新目标**显示旧的「窗口已失效」（OCR 中危：
+		// `status.ts` 说的「消费侧要连着看」在消费侧并没有实现，故在主进程这一层收口）。
+		// 不清 `Outbox` 的钉住意图，也不清 sidecar 侧的 `PROC_TARGET`——那由 `window.target.set` 自己写。
+		this.windowInvalidated = null;
 		return this.outbox.windowTargetSet(hwnd);
 	}
 

@@ -39,11 +39,22 @@ impl StageTarget {
         self.pinned.store(hwnd, Ordering::SeqCst);
     }
 
+    /// 仅当当前钉住值仍是 `hwnd` 时解除，返回是否真的解除了。失效回退必须走这条而不是
+    /// 无条件 `set_target(0)`：判定与写入之间有用户点选的窗口（心跳线程「先读 pinned
+    /// 再清 0」是 check-then-act），无条件清会把用户刚选的新目标抹掉，还会回一条指向
+    /// **旧**句柄的失效事件，控制面随后就把合法选择显示成失效。
+    pub(crate) fn clear_if(&self, hwnd: i64) -> bool {
+        self.pinned
+            .compare_exchange(hwnd, 0, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
     /// 当前钉住值（`0`＝未钉住＝自动）。
     pub(crate) fn target(&self) -> i64 {
         self.pinned.load(Ordering::SeqCst)
     }
 
+    #[cfg(test)] // 只有表驱动测在调；生产侧一律走 effective()/target()，别让它长成一个没人用的公开口
     pub(crate) fn is_pinned(&self) -> bool {
         self.target() != 0
     }
@@ -80,12 +91,16 @@ pub(crate) fn proc_target() -> &'static StageTarget {
 // （AGENTS.md 500 行上限——stage.rs 已越线，本批不再把它写大）。
 // ---------------------------------------------------------------------------
 
-#[allow(dead_code)] // 本批只落数据面与三处读取点；臂在后续切片接，故当前只有测试在调
 impl crate::stage::StageControl {
     /// 钉住舞台捕获目标；`hwnd = 0`＝解除钉住，回到本批改动前的「自动跟随前台窗口」。
     /// 进程级单份：跨连接、跨 `StageControl` 实例生效（理由见模块头 1~3 条）。
     pub(crate) fn set_target(&self, hwnd: i64) {
         PROC_TARGET.set_target(hwnd);
+    }
+
+    /// 条件解除钉住（`window.invalidated` 的回退路径专用，理由见 [`StageTarget::clear_if`]）。
+    pub(crate) fn clear_target_if(&self, hwnd: i64) -> bool {
+        PROC_TARGET.clear_if(hwnd)
     }
 
     /// 当前钉住值（`0`＝未钉住＝自动跟随前台）。
@@ -94,6 +109,7 @@ impl crate::stage::StageControl {
     }
 
     /// 是否已钉住（`target() != 0`）。
+    #[cfg(test)] // 同上：生产侧读的是 effective()/target()，这里只服务表驱动测
     pub(crate) fn is_pinned(&self) -> bool {
         PROC_TARGET.is_pinned()
     }

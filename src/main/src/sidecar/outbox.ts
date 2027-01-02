@@ -67,10 +67,15 @@ export class Outbox {
 	 *  关掉时 `scriptSet()` 直接不动槽、不加代际——一份发不出去也不该记账的脚本，
 	 *  留着只会让「升级到带脚本能力的 sidecar」之后重放一个用户早已丢弃的草稿。 */
 	private scriptAllowed = true;
-	/** 最后一次钉住的舞台目标（批 6B）。`null` = 从没钉过，或用户显式解钉回自动跟随——
-	 *  两者在 sidecar 侧是同一个状态（`stage_target.rs` 的 `pinned == 0`），故 `resend()` 一并跳过。
+	/** 最后一次钉住的舞台目标（批 6B）。`null` = 从没钉过，或用户显式解钉回自动跟随。
 	 *  ⚠ **不随 `setClient()` 作废**：这是用户意图，要跨连接存活（理由见 `resend()` 里的窗口分支）。 */
 	private lastWindowTarget: number | null = null;
+	/** 用户是否**显式**设过钉住目标（批 6B，OCR 中危）。`lastWindowTarget === null` 把「从没钉过」
+	 *  与「显式解钉」合并成同一档，可这两者对 sidecar 不是一回事：钉住态是**进程级**的
+	 *  `PROC_TARGET`（`stage_target.rs:69`），同进程重连（`Fatal` 只销毁 client、子进程还活着）时
+	 *  它仍停在上次的窗口上。若解钉不补发，就会出现「UI 显示自动跟随、舞台还钉着旧窗」的单向漂移
+	 *  ——钉住会补发、解钉不会。本标志只影响补发，不影响帧本身。 */
+	private windowTargetKnown = false;
 	/** 对面是否带 `window.target.set`（批 6B）。由 `SidecarSupervisor` 在收到 `hello_ack` 时按
 	 *  `capabilities.windowTarget === true` 定档；默认放行，因为首连前根本没有对面可发——
 	 *  口径与理由同上面的 `scriptAllowed`（老 sidecar 收到未知帧头会回 `Fatal{InvalidJson}` 断连）。
@@ -241,7 +246,10 @@ export class Outbox {
 	 */
 	windowListReq(): boolean {
 		if (!this.windowTargetAllowed) return false;
-		return this.send(MessageType.WindowListReq, "window.list.req", {});
+		// 与 `scriptSet()` 同口径：返回值只代表闸门放行，不代表已写进管道。「刚查完 online 就断线」
+		// 的竞态下丢一帧是可接受的（设置页有刷新入口，且本帧故意不进补发槽——见上方注释）。
+		this.send(MessageType.WindowListReq, "window.list.req", {});
+		return true;
 	}
 
 	/**
@@ -254,8 +262,13 @@ export class Outbox {
 	windowTargetSet(hwnd: number | null): boolean {
 		if (!this.windowTargetAllowed) return false;
 		this.lastWindowTarget = hwnd;
+		this.windowTargetKnown = true;
 		const body: WindowTargetSetBody = { hwnd };
-		return this.send(MessageType.WindowTargetSet, "window.target.set", body);
+		// 同上：闸门放行即算成功。未 online 时这帧被丢弃，但意图已入槽，`resend()` 上线后补发——
+		// 若把 `send()` 的 false 透出去，调用方会把「离线期间的改选」当失败回滚，与「意图跨连接存活」
+		// 的设计正好相反（OCR 高危 4）。
+		this.send(MessageType.WindowTargetSet, "window.target.set", body);
+		return true;
 	}
 
 	/** 当前钉住意图（`null` = 自动跟随）。设置页初值与 `resend()` 都读它；标量无需返回副本。 */
@@ -334,7 +347,10 @@ export class Outbox {
 		// 同进程重连时这一帧是幂等重写同一个句柄（`set_target` 单值写入），无害，故不记代际也不去重。
 		// 反过来说 `window.list.req` 不补发（见该方法注释）：请求是「此刻给我一份快照」，
 		// 补一份上个连接的 Z 序列表比不发更糟。
-		if (this.windowTargetAllowed && this.lastWindowTarget !== null) {
+		// 判据用 `windowTargetKnown` 而不是 `lastWindowTarget !== null`：后者会让「用户显式点了
+		// 自动跟随」这次写入丢失——同进程重连时 sidecar 仍钉着旧窗，而 UI 显示自动跟随，
+		// 漂移是单向的（钉住补发、解钉不补发）。`hwnd: null` 在 Rust 侧就是 `set_target(0)`，幂等。
+		if (this.windowTargetAllowed && this.windowTargetKnown) {
 			this.send(MessageType.WindowTargetSet, "window.target.set", { hwnd: this.lastWindowTarget });
 		}
 	}

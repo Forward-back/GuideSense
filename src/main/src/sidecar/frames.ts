@@ -323,10 +323,13 @@ export interface WindowListInfo {
 
 /** 收口后的 `window.invalidated`（批 6B）：sidecar 已判出钉住目标失效并自行回退自动跟随。
  *  形状镜像生成物 `WindowInvalidated.ts`。`hwnd` 是失效那个句柄（供 UI 对回列表条目），
- *  **不带标题**——协议就没发（`window.rs:82`），所以这条载荷天然可以整份落日志。 */
+ *  **不带标题**——协议就没发（`window.rs:82`），所以这条载荷天然可以整份落日志。
+ *  `current` 是 sidecar 发完本事件后的**权威钉住值**（0 = 自动跟随）：判定走 CAS，若在判定与
+ *  解除之间用户改选了别的窗口，本次解除会落空 ⇒ `current` 回到那个新句柄，UI 此时不该清选中态。 */
 export interface WindowInvalidatedInfo {
 	hwnd: number;
 	reason: WindowInvalidReason;
+	current: number;
 }
 
 /** 坐标对收口：Rust 侧是 `(i32,i32)` / `(u32,u32)`，所以必须是**两个整数**。
@@ -395,8 +398,10 @@ export function windowListFromPayload(msg: Record<string, unknown>): WindowListI
 export function windowInvalidatedFromPayload(
 	msg: Record<string, unknown>,
 ): WindowInvalidatedInfo | null {
-	const { hwnd, reason } = msg as { hwnd?: unknown; reason?: unknown };
+	const { hwnd, reason, current } = msg as { hwnd?: unknown; reason?: unknown; current?: unknown };
 	if (typeof hwnd !== "number" || !Number.isSafeInteger(hwnd) || hwnd <= 0) return null;
 	if (typeof reason !== "string" || !(WINDOW_INVALID_REASONS as readonly string[]).includes(reason)) return null;
-	return { hwnd, reason: reason as WindowInvalidReason };
+	// `current` 可为 0（自动跟随），故只要求「非负安全整数」，不能复用条目的 `> 0` 判据。
+	if (typeof current !== "number" || !Number.isSafeInteger(current) || current < 0) return null;
+	return { hwnd, reason: reason as WindowInvalidReason, current };
 }

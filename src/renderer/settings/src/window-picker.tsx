@@ -93,28 +93,63 @@ export function WindowPicker({ locale }: WindowPickerProps): JSX.Element | null 
 	const lastSeq = useRef(-1);
 	// 组件卸载后 `requestWindowList()` / `getSidecarStatus()` 的回执不得再 setState。
 	const alive = useRef(true);
-	useEffect(() => () => { alive.current = false; }, []);
+	// 推送是否已到过：挂载时的快照是「过去某一刻」的读数，若它晚于推送落地，无护栏就会把新状态
+	// 盖回旧值（能力位 `null` 会让整块消失、失效提示会对着新目标复现）。三个字段各自记一次边沿。
+	const edged = useRef({ status: false, invalid: false });
+	// `loading` 的出路：`window.list.req` 有意不进 `resend()`（补发上个连接的 Z 序列表比不发更糟），
+	// 所以「受理后帧没来」（sidecar 恰好崩在这中间）时不会有任何东西来清它——不给兜底，本分区会
+	// 永远停在「正在列出…」，而唯一的自救按钮也正被 `disabled` 掉。取 3s：与 sidecar 侧
+	// `WINDOW_STALL_LIMIT` 折算出的约 3 秒同档，肉眼不觉得卡，又短于用户会放弃等待的时间。
+	const pending = useRef<number | null>(null);
+
+	const clearPending = useCallback((): void => {
+		if (pending.current !== null) {
+			window.clearTimeout(pending.current);
+			pending.current = null;
+		}
+	}, []);
+
+	useEffect(() => {
+		// StrictMode 下挂载会 setup → cleanup → setup **复用同一个组件实例**（ref 不重置）。
+		// 只写 cleanup 分支的话，第二次 setup 时 `alive.current` 仍是 `false`，下面所有异步回调
+		// 一律提前 return，dev 下整个选择器永远不渲染（`supported` 停在 `null`）。
+		alive.current = true;
+		return () => {
+			alive.current = false;
+			clearPending();
+		};
+	}, [clearPending]);
 
 	const request = useCallback((): void => {
 		setLoading(true);
 		setFailed(false);
+		clearPending();
+		pending.current = window.setTimeout(() => {
+			pending.current = null;
+			if (alive.current) {
+				setLoading(false);
+				setFailed(true); // 帧没来：落到与 invoke 失败同一档，给用户一个能点的重试入口。
+			}
+		}, 3000);
 		void window.guideSense
 			.requestWindowList()
 			.then((r) => {
 				// invoke 只回是否受理：`!ok` = 闸门没过/离线 → 直接落失败态给重试入口。
 				// 受理时**不动 loading**——列表不在返回值里，要等 `onWindowListChanged` 到达再收（见文件头）。
 				if (r && !r.ok && alive.current) {
+					clearPending();
 					setFailed(true);
 					setLoading(false);
 				}
 			})
 			.catch(() => {
 				if (alive.current) {
+					clearPending();
 					setFailed(true);
 					setLoading(false);
 				}
 			});
-	}, []);
+	}, [clearPending]);
 
 	useEffect(() => {
 		// 订阅要早于取快照：边沿先到就不再采纳快照，免得用旧状态盖掉刚推来的新状态（同 `script-panel.tsx:94`）。
@@ -122,17 +157,27 @@ export function WindowPicker({ locale }: WindowPickerProps): JSX.Element | null 
 			if (!alive.current || l.seq < lastSeq.current) return;
 			lastSeq.current = l.seq;
 			setList(l);
+			clearPending();
 			setLoading(false);
 			setFailed(false);
 		});
 		const offInvalid = window.guideSense.onWindowInvalidated((i) => {
 			if (!alive.current) return;
-			// sidecar 已自行回退自动跟随 → 清选中态（真相源同为 null）并就地显示原因，不弹窗、不写全局。
-			setTarget(null);
+			edged.current.invalid = true;
+			clearPending();
+			setLoading(false);
+			// 选中态按事件自带的权威 `current` 对齐，而不是无脑清：判定走 CAS，若在判定与解除之间
+			// 用户改选了别的窗口，本次解除会落空、`current` 就是那个新句柄——清掉会把合法选择抹了。
+			setTarget(i.current === 0 ? null : i.current);
 			setInvalid(i);
 		});
 		const offStatus = window.guideSense.onSidecarStatus((s) => {
-			if (alive.current) setSupported(s.capabilities?.windowTarget === true);
+			if (!alive.current) return;
+			edged.current.status = true;
+			setSupported(s.capabilities?.windowTarget === true);
+			// 连接态变化（重连/换进程）后原先在途的列表请求不会再有回执，收掉 loading 免得卡住。
+			clearPending();
+			setLoading(false);
 		});
 		// 快照补历史：能力位 / 当前钉住谁 / 上次列出的候选——刚打开页面先垫上，再发一次新请求。
 		// IPC reject（主进程异常/通道关闭）也要有落点：取不到能力位就当**不支持**（整块收起），
@@ -141,24 +186,29 @@ export function WindowPicker({ locale }: WindowPickerProps): JSX.Element | null 
 			.getSidecarStatus()
 			.then((s) => {
 				if (!alive.current) return;
-				setSupported(s.capabilities?.windowTarget === true);
-				setTarget(s.windowTarget ?? null);
-				if (s.windowInvalidated) setInvalid(s.windowInvalidated);
+				if (!edged.current.status) setSupported(s.capabilities?.windowTarget === true);
+				if (!edged.current.invalid) setTarget(s.windowTarget ?? null);
+				// 失效提示只在「确实已回退自动跟随」时采纳：主进程现在会在用户重新选目标时清掉它，
+				// 但页面打开时拿到的仍可能是上一次选择的旧通知，对着新目标显示会误导。
+				if (s.windowInvalidated && !edged.current.invalid && s.windowTarget === null) {
+					setInvalid(s.windowInvalidated);
+				}
 				if (s.windowList && s.windowList.seq >= lastSeq.current) {
 					lastSeq.current = s.windowList.seq;
 					setList(s.windowList);
 				}
 			})
 			.catch(() => {
-				if (alive.current) setSupported(false);
+				if (alive.current && !edged.current.status) setSupported(false);
 			});
 		request(); // 进入分区即请求一次列表。
 		return () => {
 			offList();
 			offInvalid();
 			offStatus();
+			clearPending();
 		};
-	}, [request]);
+	}, [request, clearPending]);
 
 	// 点选：乐观显示新选中态 → 受理后回读快照，把选中态对齐到**已记录**的钉住意图（真相源）。
 	const pick = useCallback(
@@ -166,6 +216,7 @@ export function WindowPicker({ locale }: WindowPickerProps): JSX.Element | null 
 			const prev = target;
 			setTarget(hwnd);
 			setInvalid(null); // 主动改选即清除上一次失效提示。
+			edged.current.invalid = false; // 用户已重新表态，旧失效不再压制快照里的选中态。
 			void window.guideSense
 				.setWindowTarget(hwnd)
 				.then((r) => {
@@ -176,7 +227,8 @@ export function WindowPicker({ locale }: WindowPickerProps): JSX.Element | null 
 					void window.guideSense
 						.getSidecarStatus()
 						.then((s) => {
-							if (alive.current) setTarget(s.windowTarget ?? null);
+							// 回读只在期间没有失效推送落下时进行，否则会把刚被判定无效的句柄又选回去。
+							if (alive.current && !edged.current.invalid) setTarget(s.windowTarget ?? null);
 						})
 						.catch(() => undefined);
 				})
@@ -235,6 +287,14 @@ export function WindowPicker({ locale }: WindowPickerProps): JSX.Element | null 
 						<div className="scriptNote mute">
 							{loading ? tr(locale, "settings.window.pending") : tr(locale, "settings.window.empty")}
 						</div>
+					)}
+					{/* 没条目时 `<select>` 不在，而它是**唯一**能回自动跟随的控件——此时若用户已经钉着
+					    某个窗口（意图活在 `Outbox.lastWindowTarget`，每次重连都会补发），列表取不到
+					    就再也解不掉了。故空列表也保留一个显式解钉入口。 */}
+					{!hasEntries && target !== null && (
+						<button className="gs-cta" onClick={() => pick(null)} disabled={loading}>
+							{tr(locale, "settings.window.unpin")}
+						</button>
 					)}
 					<button className="gs-cta" onClick={request} disabled={loading}>
 						{failed ? tr(locale, "settings.window.retry") : tr(locale, "settings.window.refresh")}

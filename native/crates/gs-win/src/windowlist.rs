@@ -108,7 +108,9 @@ pub fn state(hwnd: isize) -> WindowState {
     }
     let h = HWND(hwnd as *mut core::ffi::c_void);
     // SAFETY: `IsWindow` 的契约是对任意值（含无效/已销毁句柄）只返回 FALSE，不解引用入参；
-    // 这里已排除 0。跨进程句柄在本进程内同样返回 FALSE（`HWND` 不跨进程有效，决策补充 5）。
+    // 这里已排除 0。句柄数值由控制面从**同一桌面会话**回传，同一会话内 `HWND` 跨进程有效
+    // （本模块枚举的就是别的进程的窗，`IsIconic`/`GetClientRect` 同样照用不误）；只有窗口
+    // 真的销毁后才返回 FALSE——那正是本判据要抓的情形。
     if !unsafe { IsWindow(Some(h)) }.as_bool() {
         return WindowState::Invalid;
     }
@@ -227,6 +229,12 @@ fn probe(h: HWND, c: &Collector) -> Option<WindowInfo> {
     let ex = ex_style(h);
     // 拿不到客户区几何 ⇒ 没有可上报的画面矩形（舞台源矩形要靠它换算），直接剔，不进 facts。
     let ((x, y), (w, hg)) = client_geom(h)?;
+    // 最小化窗的客户区会被系统压成 0×0（`SIZE_MINIMIZED`），若据此标 `ZeroClient` 就让条目
+    // 在 UI 里置灰——可 ADR-0009 补充 4 定的是「最小化 = 暂停，不是不可当选」：选中一个
+    // 最小化的窗是合法意图（恢复后自动重起会话），所以这里把 iconic 单独拎出来，不参与尺寸判据。
+    // 代价是最小化条目带的 `-32000` 占位矩形没有画面意义，UI 只用标题与进程名，不画它。
+    // SAFETY: `h` 由 `EnumWindows` 在本次同步回调里给出，窗口此刻存在；`IsIconic` 只读属性。
+    let minimized = unsafe { IsIconic(h) }.as_bool();
     let facts = WindowFacts {
         unnamed: title.is_empty() && process.is_empty(),
         tool_window: has_ex(ex, WS_EX_TOOLWINDOW),
@@ -234,7 +242,7 @@ fn probe(h: HWND, c: &Collector) -> Option<WindowInfo> {
         excluded: c.exclude.contains(&raw),
         cloaked: is_cloaked(h),
         // 一套口径：`w`/`hg` 就是客户区宽高，不再另查窗口矩形（避免两套判据打架）。
-        zero_size: w == 0 || hg == 0,
+        zero_size: !minimized && (w == 0 || hg == 0),
         no_redirect_bitmap: has_ex(ex, WS_EX_NOREDIRECTIONBITMAP),
     };
     let unfit = verdict(&facts)?;

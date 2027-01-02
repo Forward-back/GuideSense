@@ -2,7 +2,6 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 // `messages::common` 是分片内部模块（6A 拆的，`pub use common::*` 对外），下游一律走 `messages::`。
-use crate::messages::ErrorCode;
 
 /// 窗口目标层（§8.2 显式选定演示窗口，批 6）。
 ///
@@ -76,12 +75,18 @@ pub struct WindowTargetSet {
     pub hwnd: Option<u64>,
 }
 
-/// window.invalidated：sidecar 判出显式目标已失效并已自动回退，通知 UI 清选中态。
+/// window.invalidated：sidecar 判出（或拒绝）显式目标后通知 UI 对齐选中态。
+///
+/// `current` 是 sidecar **发完这条事件之后**的权威钉住值（0 = 自动跟随前台）。带上它是为了
+/// 让控制面不再靠推断对齐：拒绝一次误点时钉住值可能仍是另一个合法窗口，若 UI 一律显示成
+/// 「已切回自动跟随」就是错的（一个事件两个真相）。消费方以 `current` 为准显示选中态，
+/// 失效提示只在 `current != 原钉住值` 且 `reason` 指向用户刚点的那个 HWND 时成立。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowInvalidated {
     pub hwnd: u64,
     pub reason: WindowInvalidReason,
+    pub current: u64,
 }
 
 /// 目标失效原因（诊断与提示文案用）。
@@ -102,17 +107,10 @@ pub enum WindowInvalidReason {
     AcquisitionFailed,
 }
 
-/// 能力协商与窗口目标之间的桥：目标 HWND 无效时回给主进程的降级说明。
-///
-/// 单独放这里是因为它同时被 `Degrade`（`messages/outbound.rs`）与 sidecar 侧的
-/// 诊断构造使用，而 `ErrorCode` 属 common 层。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct WindowTargetError {
-    pub code: ErrorCode,
-    /// 被拒绝的 HWND；0 表示「清空目标」本身失败（少见，只可能出在状态写入）。
-    pub hwnd: u64,
-}
+// 注：曾有 `WindowTargetError { code, hwnd }` 预备作拒绝载体，但 `Degrade` 没有承载它的字段、
+// 全仓亦无引用（`src/shared/src/protocol/generated/index.ts` 因此少导出两个类型）。
+// 拒绝路径最终走 `window.invalidated`（附 `current` 权威钉住值），故删除该死类型——
+// 留着一个没人用的公开类型，比少一个类型更贵。
 
 #[cfg(test)]
 mod tests {
@@ -151,6 +149,7 @@ mod tests {
         let bad = SidecarOutbound::WindowInvalidated(WindowInvalidated {
             hwnd: 0x1234,
             reason: WindowInvalidReason::AcquisitionFailed,
+            current: 0,
         });
         assert_eq!(bad.msg_kind(), MsgKind::WindowInvalidated);
         assert_eq!(MsgKind::WindowInvalidated.code(), 0x8D);

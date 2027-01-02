@@ -306,13 +306,18 @@ impl Server {
                     None => fx_bad = false,
                 }
                 // 批 6B（ADR-0009 决策 4）：钉住目标失效 → 回退自动 + 一次事件。
-                // 与放大镜/特效同一套「只在边沿推」写法；这里天然只报一次（`poll_target` 里
-                // 已把目标清成 0），所以不需要额外的 latch。停滞计数由 `poll_target` 自持。
-                let ss = stage.status_snapshot();
+                // 与放大镜/特效同一套「只在边沿推」写法；这里天然只报一次（`poll_target` 用
+                // CAS 把目标清成 0），所以不需要额外的 latch。停滞计数由 `poll_target` 自持。
+                //
+                // 判据必须用 `session_desired()`（按住触发键、想要会话）**不是** `ready`：
+                // `ready` 只表示设备/帧池/舞台窗口已开，`zoom.enabled.set=true` 后连 IDLE 也恒
+                // 为 true，用它当「想要会话」会把「用户选好了目标、这一阵没按住放大」判成
+                // 采集失败，约 3 秒后无故清掉用户的选择（批 6 OCR 的 critical，已复现）。
+                let session_active = stage.status_snapshot().session_active;
                 if let Some(ev) = crate::server_window::poll_target(
                     &stage,
-                    ss.ready,
-                    ss.session_active,
+                    stage.session_desired(),
+                    session_active,
                 ) {
                     eprintln!(
                         "[sidecar] 钉住舞台目标失效 → WindowInvalidated: {:?}",

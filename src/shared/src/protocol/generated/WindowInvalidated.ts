@@ -4,6 +4,11 @@
 import type { WindowInvalidReason } from "./WindowInvalidReason.js";
 
 /**
- * window.invalidated：sidecar 判出显式目标已失效并已自动回退，通知 UI 清选中态。
+ * window.invalidated：sidecar 判出（或拒绝）显式目标后通知 UI 对齐选中态。
+ *
+ * `current` 是 sidecar **发完这条事件之后**的权威钉住值（0 = 自动跟随前台）。带上它是为了
+ * 让控制面不再靠推断对齐：拒绝一次误点时钉住值可能仍是另一个合法窗口，若 UI 一律显示成
+ * 「已切回自动跟随」就是错的（一个事件两个真相）。消费方以 `current` 为准显示选中态，
+ * 失效提示只在 `current != 原钉住值` 且 `reason` 指向用户刚点的那个 HWND 时成立。
  */
-export type WindowInvalidated = { hwnd: number, reason: WindowInvalidReason, };
+export type WindowInvalidated = { hwnd: number, reason: WindowInvalidReason, current: number, };

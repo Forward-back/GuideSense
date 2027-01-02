@@ -377,13 +377,17 @@ describe("window.list / window.invalidated 载荷解析（批 6B）", () => {
 		expect(windowListFromPayload({ windows: [base, bad], foregroundHwnd: 1, seq: 1 })).toBeNull();
 	});
 
-	it("window.invalidated 收口三因与句柄；未知原因判死", () => {
-		expect(windowInvalidatedFromPayload({ hwnd: 4660, reason: "acquisitionFailed" })).toEqual({
+	it("window.invalidated 收口三因、句柄与权威钉住值；未知原因或缺 current 判死", () => {
+		expect(windowInvalidatedFromPayload({ hwnd: 4660, reason: "acquisitionFailed", current: 0 })).toEqual({
 			hwnd: 4660,
 			reason: "acquisitionFailed",
+			current: 0,
 		});
 		expect(windowInvalidatedFromPayload({ hwnd: 4660, reason: "Acquisition_Failed" })).toBeNull();
 		expect(windowInvalidatedFromPayload({ hwnd: 0, reason: "closed" })).toBeNull();
+		// `current` 是选中态对齐的唯一依据（判定走 CAS，可能因用户改选而保持非 0），缺键即判死。
+		expect(windowInvalidatedFromPayload({ hwnd: 4660, reason: "closed" })).toBeNull();
+		expect(windowInvalidatedFromPayload({ hwnd: 4660, reason: "closed", current: -1 })).toBeNull();
 	});
 
 	it("手写枚举与生成物字面量集合相等（改 Rust 枚举后 gen:protocol 即红，口径同上面的 ScriptState）", () => {

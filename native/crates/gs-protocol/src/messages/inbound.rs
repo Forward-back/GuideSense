@@ -4,8 +4,9 @@ use ts_rs::TS;
 use super::common::{Point2d, RenderAnnotation};
 
 // ---------------------------------------------------------------------------
-// 上行消息（Electron → sidecar，帧头 type 0x01..=0x80——`kind.rs` 里 `OverlayClear = 0x80`
-// 同为上行，联合注释为准；0x81 起为下行）
+// 上行消息（Electron → sidecar，帧头 type 0x01..=0x7F；0x80 起为下行，判据在
+// `kind.rs::is_downstream()`——`0x80` 是 `HelloAck`，不是上行。旧注释引用的
+// `OverlayClear = 0x80` 这个变体在本 crate 里根本不存在，照它路由会把握手回程读反。）
 // ---------------------------------------------------------------------------
 
 /// hello：消息层应用握手（传输层 GSIP 握手成功后第一帧）。
