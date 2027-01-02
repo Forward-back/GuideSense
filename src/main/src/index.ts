@@ -122,7 +122,12 @@ function bootstrap(): void {
 		// 批 5C C2.5：压暗层的「亮了/灭了」边沿。特效层与压暗层都在 sidecar 线程里排，
 		// 只有它自己知道层是否真建起来了；本进程据此重排 Electron 的置顶带（理由见
 		// `state.ts` 的 `onSpotShownEdge`）。重连后层重建会再发一条边沿，不必另设补发。
-		appState.sidecar.on("fxSpotShown", (shown, gen) => onSpotShownEdge(shown, gen));
+		appState.sidecar.on("fxSpotShown", (shown, gen) => {
+			// 真机 A4 验收的对照点（批 5C C2.5）：看到这条才算走的事件路径，没看到而层序仍正确
+			// 就说明还是 120ms 兜底在起作用。日志不落屏幕内容，只有两个状态位。
+			console.log(`[main] fx.spot.shown shown=${shown} gen=${gen}`);
+			onSpotShownEdge(shown, gen);
+		});
 		appState.sidecar.start();
 	} else {
 		console.warn(`[main] sidecar exe 不存在，跳过 spawn: ${env.sidecarExe || "(未设 GS_SIDECAR_EXE)"}`);
