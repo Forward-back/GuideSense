@@ -5,7 +5,7 @@
     "cpus": 16,
     "os": "windows",
     "os_build": "Windows_NT",
-    "profile": "debug"
+    "profile": "release"
   },
   "name": "pump_shutdown_mid_write",
   "pass": true,
@@ -24,7 +24,7 @@
     ],
     "client_write_after_shutdown_returns": true,
     "shutdown_ms": 1,
-    "would_block_retries": 38,
+    "would_block_retries": 39,
     "writer_terminal_error": "pump closed",
     "writer_thread_exit_ms": 61
   },
@@ -35,5 +35,5 @@
     "writer_terminal_error": "pump closed",
     "writer_thread_timeout_ms": 8000
   },
-  "ts": "2026-12-29T08:46:13Z"
+  "ts": "2027-01-02T11:05:32Z"
 }

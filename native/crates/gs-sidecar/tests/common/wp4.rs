@@ -328,7 +328,15 @@ pub fn maybe_write_report(
     if std::env::var("GS_PERF_JSON").is_err() {
         return None;
     }
-    Some(write_report(name, file, samples, thresholds, pass))
+    // 档位隔离（批 6D，同 gs-protocol/tests/codec_throughput.rs 的 write_report）：debug 档数值
+    // 不得占住 canonical 产物名（慢约 50×），一律加 `.debug` 后缀，让 `scripts/check-perf.mjs`
+    // 能按文件名直接筛掉不可判据的产物。
+    let suffixed = if cfg!(debug_assertions) {
+        format!("{}.debug.json", file.trim_end_matches(".json"))
+    } else {
+        file.to_string()
+    };
+    Some(write_report(name, &suffixed, samples, thresholds, pass))
 }
 
 pub fn host_info() -> serde_json::Value {

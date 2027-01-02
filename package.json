@@ -14,7 +14,8 @@
     "build:sidecar": "cargo build --manifest-path native/Cargo.toml -p gs-sidecar",
     "build:preload": "node scripts/build-preload.mjs",
     "gen:protocol": "node scripts/gen-protocol.mjs",
-    "check:protocol": "node scripts/check-protocol.mjs",
+		"check:protocol": "node scripts/check-protocol.mjs",
+		"check:perf": "node scripts/check-perf.mjs",
     "typecheck": "tsc -b",
     "test": "vitest run",
     "test:watch": "vitest"

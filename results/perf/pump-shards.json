@@ -5,17 +5,17 @@
     "cpus": 16,
     "os": "windows",
     "os_build": "Windows_NT",
-    "profile": "debug"
+    "profile": "release"
   },
   "name": "pump_write_4kib_shards",
   "pass": true,
   "samples": {
-    "enqueue_ms": 331,
+    "enqueue_ms": 329,
     "frame_bytes": 6291470,
     "frame_reads": 385,
-    "frame_reassemble_ms": 840,
+    "frame_reassemble_ms": 833,
     "max_io_chunk_bytes": 4096,
-    "min_io_chunk_bytes": 1024,
+    "min_io_chunk_bytes": 464,
     "payload_bytes": 6291456,
     "second_frame_ms": 0,
     "second_frame_shards": 44,
@@ -23,8 +23,8 @@
     "slow_reader_idle_ms": 250,
     "slow_reader_pause_ms": 1,
     "slow_writes_over_1ms": 0,
-    "would_block": 217,
-    "write_shards": 2426
+    "would_block": 219,
+    "write_shards": 2427
   },
   "thresholds": {
     "byte_identical": true,
@@ -34,5 +34,5 @@
     "queue_watermark_must_be_hit": true,
     "reassemble_bounded_ms": 20000
   },
-  "ts": "2026-12-29T08:46:14Z"
+  "ts": "2027-01-02T11:05:33Z"
 }

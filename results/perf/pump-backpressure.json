@@ -5,7 +5,7 @@
     "cpus": 16,
     "os": "windows",
     "os_build": "Windows_NT",
-    "profile": "debug"
+    "profile": "release"
   },
   "name": "pump_full_pipe_backpressure_recover",
   "pass": true,
@@ -15,7 +15,7 @@
     "push_ms": 0,
     "pushed_bytes": 262144,
     "queue_entry_cap": 2048,
-    "receive_ms": 50,
+    "receive_ms": 48,
     "receive_reads": 32,
     "received_bytes": 262144,
     "shard_bytes": 2048,
@@ -27,5 +27,5 @@
     "no_byte_loss": true,
     "shard_bytes_under_io_cap": true
   },
-  "ts": "2026-12-29T08:46:13Z"
+  "ts": "2027-01-02T11:05:32Z"
 }

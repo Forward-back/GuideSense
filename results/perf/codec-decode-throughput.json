@@ -2,10 +2,10 @@
   "host": {
     "arch": "x86_64",
     "cpu_count": 16,
-    "exe": "E:\\Self_Projects\\GuideSense\\native\\target\\debug\\build\\gs-protocol\\328913468a4f9472\\out\\codec_throughput-328913468a4f9472.exe",
+    "exe": "E:\\Self_Projects\\GuideSense\\native\\target\\release\\build\\gs-protocol\\6436ab59566cf600\\out\\codec_throughput-6436ab59566cf600.exe",
     "family": "windows",
     "os": "windows",
-    "profile": "debug"
+    "profile": "release"
   },
   "name": "codec-decode-bgra-frame",
   "pass": true,
@@ -15,8 +15,8 @@
     "height": 256,
     "note": "read_frame 每帧 vec![0u8;len]（分配+清零）再 read_exact 填充；无 CRC（帧头无校验字段）",
     "payload_bytes": 262184,
-    "read_frame_MBps": 20133.517,
-    "read_frame_ns_per_call": 12419,
+    "read_frame_MBps": 23453.536,
+    "read_frame_ns_per_call": 10661,
     "spike_reference": {
       "raw_pipe_MBps": 2103.4,
       "source": "spikes/stage0/RESULTS.md 9.4 S-7"
@@ -26,8 +26,8 @@
   },
   "thresholds": {
     "note": "冒烟地板；端到端（编码 + 泵 + 解码）门见 gs-sidecar/tests/perf_baseline.rs::codec_frame_throughput",
-    "payload_MBps_min": 150.0,
-    "profile": "debug"
+    "payload_MBps_min": 1000.0,
+    "profile": "release"
   },
-  "ts": "2027-01-02T08:10:15Z"
+  "ts": "2027-01-02T11:08:02Z"
 }

@@ -21,7 +21,12 @@
 
 ## 当前状态（2026-12-31 核对）
 
-已有脚本：`dev.mjs`（启动 Electron + Vite + sidecar 的开发编排）、`build-preload.mjs`（esbuild 打包 preload 单文件）、`gen-protocol.mjs`（ts-rs 生成 TS 协议类型）、`check-protocol.mjs`（生成物陈旧检查）。根 `package.json` `scripts`：`dev`、`build`、`build:sidecar`、`build:preload`、`gen:protocol`、`check:protocol`、`typecheck`、`test`、`test:watch`。尚未实现：NSIS/便携打包、许可证检查脚本。
+已有脚本：`dev.mjs`（启动 Electron + Vite + sidecar 的开发编排）、`build-preload.mjs`（esbuild 打包 preload 单文件）、`gen-protocol.mjs`（ts-rs 生成 TS 协议类型）、`check-protocol.mjs`（生成物陈旧检查）、`check-perf.mjs`（`results/perf/*.json` 性能产物门禁，见下）。根 `package.json` `scripts`：`dev`、`build`、`build:sidecar`、`build:preload`、`gen:protocol`、`check:protocol`、`check:perf`、`typecheck`、`test`、`test:watch`。尚未实现：NSIS/便携打包、许可证检查脚本。
+
+### `check-perf.mjs`（批 6D，2027-01-02）
+
+只做三件机械可判的事，**不**代替真机目视与 CPU 采样：① 档位门——默认只认 `host.profile === "release"`，debug 档产物一律判死（同帧遮罩 debug 76718µs vs release 1549µs，差约 50×，见 `docs/04-进度记录.md` 批 5C 性能教训；`--allow-debug` 降为告警，`--profile any` 供 codec 那类「冒烟地板」用例）；② 自述对账——用 `thresholds` 的 `*_min`/`*_max`/`*_must_not_fire` 在 `samples` 上重算并与文件里的 `pass` 比对，拦手写结论；③ 新鲜度——`ts` 超 `--stale-days`（默认 30）报过时。缺目录或无产物 exit 2（**缺产物不等于通过**），有判死项 exit 1。
+取数命令写在脚本头注释里（脚本本身不跑 cargo，避免阈值与命令在两处生长）；schema 真相源是 `native/crates/gs-protocol/tests/codec_throughput.rs:141` 的 `write_report` 注释。取数一律带 `--test-threads=1`（并行跑会互抢核：`config.update` 解码单线程 94–151MB/s、并行掉到 65MB/s，低于 80 地板即假红）。debug 档产物现由 `write_report`/`maybe_write_report` 自动改写成 `*.debug.json`，不再占住 canonical 判据文件名。
 
 ## 后续实现要点
 

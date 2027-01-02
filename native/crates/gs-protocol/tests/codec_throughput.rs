@@ -15,7 +15,12 @@
 //! - **正确性**（恒真）：帧头字段、载荷字节、JSON 往返一致；
 //! - **吞吐地板**（冒烟门）：按构建档位取值——debug 只挡量级回归（意外 O(n²)、新增整帧拷贝），
 //!   release 才按 spike 裸管道量级判。所有数字都写进 `results/perf/codec-*.json` 留痕
-//!   （统一 schema 见 `write_report`）。
+//!   （统一 schema 见 `write_report`；debug 档自动改写 `*.debug.json`，不占住 release 判据名）。
+//!
+//! 取数口径（2027-01-02，批 6D）：**必须** `--release -- --test-threads=1`。三个用例在同一个
+//! test binary 里默认并行，计时线程互抢核——实测 `config.update` 解码从单线程 94–151MB/s 掉到
+//! 并行 65MB/s，低于 80MB/s 地板即假红。`scripts/check-perf.mjs` 按文件名门禁，故并行跑出来的
+//! 脏数值不会静默替换掉 canonical 产物，但结论本身仍不可信，取数时必须单线程。
 //!
 //! **帧完整性说明**：codec 的 14B 帧头只有 magic/version/kind/flags/seq/len，
 //! **没有 CRC 或校验字段**（`consts.rs:70-74` 的自洽断言即 2+1+1+2+4+4；全 crate grep
@@ -171,7 +176,16 @@ fn write_report(
         "thresholds": thresholds,
         "pass": pass,
     });
-    let path = dir.join(file);
+    // 档位隔离（2027-01-02，批 6D）：`cargo test --workspace` 默认跑 debug 档，若让 debug 数值
+    // 直接覆盖同名产物，`results/perf/` 就会混进不可作判据的数字（debug 比 release 慢约 50×，
+    // 见 docs/04-进度记录.md 批 5C 性能教训）。故 debug 档一律改写 `*.debug.json`，canonical
+    // 文件名只由 release 产物占用——`scripts/check-perf.mjs` 因此可以只看 canonical 名。
+    let file = if cfg!(debug_assertions) {
+        format!("{}.debug.json", file.trim_end_matches(".json"))
+    } else {
+        file.to_string()
+    };
+    let path = dir.join(&file);
     std::fs::write(
         &path,
         serde_json::to_string_pretty(&report).expect("serialize report"),
