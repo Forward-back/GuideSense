@@ -3,7 +3,7 @@
  * sanitize 回传的 issues 就近显示在字段行上；主进程同时推送 config.update 给侧车。
  */
 
-import { useCallback, useEffect, useRef, useState, type JSX } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type JSX } from "react";
 import {
 	SETTING_DEFAULTS,
 	SETTING_RANGES,
@@ -16,6 +16,9 @@ import {
 } from "@guidesense/shared";
 import { FIELD_ENUMS, FIELD_LABEL_KEYS, SECTION_ORDER, sectionKeyOf, type FieldIssue } from "./form-schema.js";
 import { FX_SCRIPT_KEY, ScriptPanel } from "./script-panel.js";
+// 演示窗口选择器不是设置键驱动的字段（ADR-0009 补充 5：钉住不跨重启持久化，无对应 SETTING_DEFAULTS 键），
+// 故挂在表单生成器之外——见下方 capture 分区之后。
+import { WindowPicker } from "./window-picker.js";
 
 type FieldValue = string | number | boolean | Record<string, string | number>;
 
@@ -254,33 +257,38 @@ export function App() {
 				<div className="banner">{trSafe(locale, "settings.banner.corruptBackup")}</div>
 			)}
 			{groups.map((g) => (
-				<section key={g.prefix || "general"}>
-					<h2>{g.title}</h2>
-					{g.keys.map((key) => {
-						const lab = labelFor(key, locale);
-						const errs = issuesFor(key);
-						return (
-							// `fx.script` 那一行右侧是多行块（开关+输入+状态），跟其它行一样垂直居中会飘，改顶对齐。
-							<div className={key === FX_SCRIPT_KEY ? "row rowStack" : "row"} key={key}>
-								<span className="label">
-									{lab.raw ? <span className="raw">{lab.text}</span> : lab.text}
-									{errs.length > 0 && (
-										<span className="raw issue">
-											{errs
-												.map((i) => {
-													const what = labelOr(`settings.issue.${i.reason}`, i.reason, locale);
-													return `${what}${colon}${JSON.stringify(i.from)} → ${JSON.stringify(i.to)}`;
-												})
-												.join(sep)}
-										</span>
-									)}
-								</span>
-								{/* 键集来自 SETTING_DEFAULTS（表单生成依据），值取当前 settings */}
-								{renderField(key, settings[key as keyof Settings] as FieldValue)}
-							</div>
-						);
-					})}
-				</section>
+				<Fragment key={g.prefix || "general"}>
+					<section>
+						<h2>{g.title}</h2>
+						{g.keys.map((key) => {
+							const lab = labelFor(key, locale);
+							const errs = issuesFor(key);
+							return (
+								// `fx.script` 那一行右侧是多行块（开关+输入+状态），跟其它行一样垂直居中会飘，改顶对齐。
+								<div className={key === FX_SCRIPT_KEY ? "row rowStack" : "row"} key={key}>
+									<span className="label">
+										{lab.raw ? <span className="raw">{lab.text}</span> : lab.text}
+										{errs.length > 0 && (
+											<span className="raw issue">
+												{errs
+													.map((i) => {
+														const what = labelOr(`settings.issue.${i.reason}`, i.reason, locale);
+														return `${what}${colon}${JSON.stringify(i.from)} → ${JSON.stringify(i.to)}`;
+													})
+													.join(sep)}
+											</span>
+										)}
+									</span>
+									{/* 键集来自 SETTING_DEFAULTS（表单生成依据），值取当前 settings */}
+									{renderField(key, settings[key as keyof Settings] as FieldValue)}
+								</div>
+							);
+						})}
+					</section>
+					{/* 「演示窗口」选择器接在 capture（捕获与可见性）之后：SECTION_ORDER 里没有舞台/Plan B
+					    分区，capture 是最接近的显示类分区；选择器自带能力位闸门，不支持时整块不渲染。 */}
+					{g.prefix === "capture" && <WindowPicker locale={locale} />}
+				</Fragment>
 			))}
 		</div>
 	);
